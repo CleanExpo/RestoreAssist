@@ -116,6 +116,7 @@ afterEach(() => {
 
 describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
   it("copies Xero's AmountPaid and AmountDue onto a paid invoice, in cents", async () => {
+    invoiceTotal = 110_055;
     xeroReturns({
       Status: "PAID",
       AmountPaid: 1100.55,

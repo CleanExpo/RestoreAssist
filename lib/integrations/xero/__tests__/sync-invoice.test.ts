@@ -114,24 +114,6 @@ describe("syncInvoiceToXero", () => {
     expect(result.status).toBe("SUBMITTED");
   });
 
-  it("changes the invoice it made before, by its id and not by its number", async () => {
-    const answer = (InvoiceID: string) => ({ Invoices: [{ InvoiceID, InvoiceNumber: "INV-001", Total: 330 }] });
-    const known = makeInvoice({ externalInvoiceId: "xero-1", externalSyncProvider: "XERO" });
-    const fetchMock = mockFetchOnce(200, answer("xero-1"));
-    vi.stubGlobal("fetch", fetchMock);
-    await syncInvoiceToXero(known, makeIntegration());
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].InvoiceID).toBe("xero-1");
-
-    vi.stubGlobal("fetch", mockFetchOnce(200, answer("another")));
-    await expect(syncInvoiceToXero(known, makeIntegration())).rejects.toThrow(/not xero-1/);
-
-    // Its number in another system is not one in this.
-    const elsewhere = mockFetchOnce(200, answer("xero-2"));
-    vi.stubGlobal("fetch", elsewhere);
-    await syncInvoiceToXero(makeInvoice({ externalInvoiceId: "9", externalSyncProvider: "MYOB" }), makeIntegration());
-    expect(JSON.parse(elsewhere.mock.calls[0][1].body).Invoices[0]).not.toHaveProperty("InvoiceID");
-  });
-
   // RA-7650: the category alone would tax a GST-free Rounding line in Xero.
   it("RA-7650: sends a Rounding line's own GST treatment", async () => {
     const fetchMock = mockFetchOnce(200, {
@@ -170,8 +152,8 @@ describe("syncInvoiceToXero", () => {
       expect(
         sent.map((l: any) => [Number(l.LineAmount), l.TaxAmount, l.TaxType]),
       ).toEqual([
-        [100, undefined, "OUTPUT"],
-        [100, undefined, "NONE"],
+        [100, 10, "OUTPUT"],
+        [100, 0, "NONE"],
         [-10, -1, "OUTPUT"],
         [-10, 0, "NONE"],
         [50, 5, "OUTPUT"],
@@ -179,8 +161,8 @@ describe("syncInvoiceToXero", () => {
       const cents = (field: string) =>
         sent.reduce((sum: number, l: any) => sum + Math.round((l[field] ?? 0) * 100), 0);
       expect(cents("LineAmount")).toBe(adjusted.subtotalExGST);
-      // Xero works out the GST on the first line itself: $10.
-      expect(cents("TaxAmount") + 1000).toBe(adjusted.gstAmount);
+      // All of the GST is given, so Xero has none to round its own way.
+      expect(cents("TaxAmount")).toBe(adjusted.gstAmount);
     },
   );
 
@@ -201,100 +183,111 @@ describe("syncInvoiceToXero", () => {
     expect(sent.map((l: { AccountCode?: string }) => l.AccountCode)).toEqual(["215", undefined, undefined]);
   });
 
-  it("recovers from 409 by updating the existing invoice", async () => {
-    const conflictBody = {
-      Invoices: [{ InvoiceID: "xero-existing-id" }],
-    };
-    const updateBody = {
-      Invoices: [
-        {
-          InvoiceID: "xero-existing-id",
-          InvoiceNumber: "INV-001",
-          Status: "SUBMITTED",
-          Total: 330,
-          AmountDue: 330,
-          DateString: "2026-01-15",
-          DueDateString: "2026-01-29",
-        },
-      ],
-    };
+  describe("one invoice here is one invoice there", () => {
+    const URL_OF = (id: string) => `https://restoreassist.app/dashboard/invoices/${id}`;
+    const there = (over: Record<string, unknown> = {}) => ({
+      InvoiceID: "GUID-1", InvoiceNumber: "INV-001", Type: "ACCREC", Status: "SUBMITTED", Url: URL_OF("inv-1"), ...over,
+    });
+    const linked = (over = {}) => makeInvoice({ id: "inv-1", externalInvoiceId: "guid-1", externalSyncProvider: "XERO", ...over });
+    const writes = (fake: ReturnType<typeof xeroWith>) =>
+      fake.mock.calls.filter(([, init]) => init.method !== "GET").map(([url, init]) => ({
+        to: `${init.method} ${url.split("/2.0/")[1]}`, sent: JSON.parse(String(init.body)).Invoices[0],
+      }));
 
-    const fetchMock = vi
-      .fn()
-      // First call: POST /Invoices — 409 conflict
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 409,
-        statusText: "Conflict",
-        json: () => Promise.resolve(conflictBody),
-      })
-      // Second call: POST /Invoices/{existingId} — update succeeds
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        statusText: "OK",
-        json: () => Promise.resolve(updateBody),
+    /** A Xero that holds these, and takes a number once, as the real one does. */
+    function xeroWith(held: ReturnType<typeof there>[], lose = false) {
+      const fake = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
+        const path = url.split("/2.0/")[1];
+        const id = /^Invoices\/(.+)$/.exec(path)?.[1];
+        if (init.method === "GET") {
+          if (!id) {
+            const number = decodeURIComponent(path.split("InvoiceNumbers=")[1]);
+            // The list leaves the address out: only the invoice itself has it.
+            return Response.json({ Invoices: held.filter((one) => one.InvoiceNumber === number).map(({ Url: _url, ...one }) => one) });
+          }
+          const found = held.find((one) => one.InvoiceID.toLowerCase() === id.toLowerCase());
+          return found ? Response.json({ Invoices: [found] }) : new Response("", { status: 404 });
+        }
+        const [sent] = JSON.parse(String(init.body)).Invoices;
+        if (init.method === "PUT" && held.some((one) => one.InvoiceNumber === sent.InvoiceNumber)) {
+          return Response.json({ Elements: [{ ValidationErrors: [{ Message: "Invoice # must be unique." }] }] }, { status: 400 });
+        }
+        const before = held.find((one) => one.InvoiceID === id);
+        const saved = { InvoiceID: "GUID-new", ...before, ...sent };
+        held.splice(0, held.length, ...held.filter((one) => one !== before), saved);
+        if (lose) throw new TypeError("socket closed");
+        return Response.json({ Invoices: [{ ...saved, Total: 330, AmountDue: 330, CurrencyCode: "AUD" }] });
       });
+      vi.stubGlobal("fetch", fake);
+      return fake;
+    }
 
-    vi.stubGlobal("fetch", fetchMock);
+    it("changes the one it is linked to, and leaves its number and approval as they are there", async () => {
+      const fake = xeroWith([there({ InvoiceNumber: "X-9", Status: "AUTHORISED" })]);
+      const result = await syncInvoiceToXero(linked(), makeIntegration(), "AU");
+      expect(writes(fake)).toMatchObject([
+        { to: "POST Invoices/GUID-1", sent: { InvoiceID: "GUID-1", InvoiceNumber: "X-9", Status: "AUTHORISED", Url: URL_OF("inv-1") } },
+      ]);
+      expect(result).toMatchObject({ invoiceId: "GUID-1", balance: 330, currency: "AUD" });
+    });
 
-    const result = await syncInvoiceToXero(makeInvoice(), makeIntegration());
+    it("finds the one it made when the answer was lost", async () => {
+      const held: ReturnType<typeof there>[] = [];
+      xeroWith(held, true);
+      const mine = makeInvoice({ id: "inv-1" });
+      await expect(syncInvoiceToXero(mine, makeIntegration(), "AU")).rejects.toThrow(/may or may not be there/);
+      expect(held).toHaveLength(1);
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    // Second call should target the specific InvoiceID
-    expect(fetchMock.mock.calls[1][0]).toContain("xero-existing-id");
-    expect(fetchMock.mock.calls[1][1].method).toBe("POST");
-    expect(result.invoiceId).toBe("xero-existing-id");
-  });
+      const fake = xeroWith(held);
+      await syncInvoiceToXero(mine, makeIntegration(), "AU");
+      expect(held).toHaveLength(1);
+      expect(writes(fake).map(({ to }) => to)).toEqual(["PUT Invoices", "POST Invoices/GUID-new"]);
+    });
 
-  it("throws a clear HTTP error when the 409 update sub-request fails", async () => {
-    const conflictBody = {
-      Invoices: [{ InvoiceID: "xero-existing-id" }],
-    };
-    const updateErrorBody = {
-      Detail: "Invoice is locked and cannot be updated",
-    };
+    it.each([
+      ["another job's", { Url: URL_OF("inv-2") }],
+      ["made by hand", { Url: undefined }],
+      ["a bill", { Type: "ACCPAY" }],
+      ["voided", { Status: "VOIDED" }],
+    ])("changes nothing when its number is on one that is %s", async (_name, over) => {
+      const fake = xeroWith([there(over)]);
+      await expect(
+        syncInvoiceToXero(makeInvoice({ id: "inv-1", mayBeThere: true }), makeIntegration(), "AU"),
+      ).rejects.toThrow(/another invoice numbered INV-001/);
+      expect(writes(fake).map(({ to }) => to)).toEqual(["PUT Invoices"]);
+    });
 
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 409,
-        statusText: "Conflict",
-        json: () => Promise.resolve(conflictBody),
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        statusText: "Forbidden",
-        json: () => Promise.resolve(updateErrorBody),
-      });
+    it.each([
+      ["is another job's now", { Url: URL_OF("inv-2") }, /now number INV-001/],
+      ["has another number and no address", { Url: undefined, InvoiceNumber: "X-9" }, /now number X-9/],
+      ["was voided", { Status: "VOIDED" }, /was voided in Xero/],
+      ["is paid there", { Status: "PAID" }, /paid there/],
+    ])("sends nothing when the one it is linked to %s", async (_name, over, message) => {
+      const fake = xeroWith([there(over)]);
+      await expect(syncInvoiceToXero(linked(), makeIntegration(), "AU")).rejects.toThrow(message);
+      expect(writes(fake)).toEqual([]);
+    });
 
-    vi.stubGlobal("fetch", fetchMock);
+    it("makes one in the company connected now when the last was in another", async () => {
+      const fake = xeroWith([]);
+      expect((await syncInvoiceToXero(linked(), makeIntegration(), "AU")).invoiceId).toBe("GUID-new");
+      expect(writes(fake).map(({ to }) => to)).toEqual(["PUT Invoices"]);
+    });
 
-    await expect(
-      syncInvoiceToXero(makeInvoice(), makeIntegration()),
-    ).rejects.toThrow(
-      /Xero update failed \(403\) for InvoiceID xero-existing-id/,
-    );
-  });
+    it("does not take an id from another system for one of Xero's", async () => {
+      const fake = xeroWith([]);
+      await syncInvoiceToXero(linked({ externalInvoiceId: "9", externalSyncProvider: "MYOB" }), makeIntegration(), "AU");
+      expect(fake).toHaveBeenCalledOnce();
+    });
 
-  it("throws when 409 response contains no recoverable InvoiceID", async () => {
-    const conflictBody = { Detail: "Duplicate detected" };
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValueOnce({
-        ok: false,
-        status: 409,
-        statusText: "Conflict",
-        json: () => Promise.resolve(conflictBody),
-      }),
-    );
-
-    await expect(
-      syncInvoiceToXero(makeInvoice(), makeIntegration()),
-    ).rejects.toThrow(/could not recover existing InvoiceID/);
+    it.each([
+      ["it failed after it was asked", new Response("", { status: 503 }), /may or may not be there/],
+      ["it doesn't say which invoice it is", Response.json({ Invoices: [] }), /may or may not be there/],
+      ["it said no", Response.json({ Detail: "bad line" }, { status: 400 }), /non-recoverable.*bad line/],
+    ])("tells no answer from a refusal: %s", async (_name, answer, message) => {
+      vi.stubGlobal("fetch", vi.fn(async () => answer));
+      await expect(syncInvoiceToXero(makeInvoice(), makeIntegration(), "AU")).rejects.toThrow(message);
+    });
   });
 
   it("throws when the credential service reports a missing access token", async () => {

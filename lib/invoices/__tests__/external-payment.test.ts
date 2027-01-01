@@ -39,7 +39,12 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 }));
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: "user-1" } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/auth/redact-money", () => ({ assertMoneyViewer: async () => ({ ok: true }) }));
+vi.mock("@/lib/auth/redact-money", () => ({ assertMoneyViewer: async () => ({ ok: true }), canSeeMoney: async () => true }));
+const told = vi.hoisted(() => vi.fn(async (_notice: { message: string; onceId: string }) => true));
+vi.mock("@/lib/notifications", () => ({ tryCreateNotification: told }));
+vi.mock("@/lib/invoices/invoice-business", () => ({
+  invoiceOwnerId: async () => "user-1", worksFor: async () => true, unlinkedInvoiceOwnsAccount: async () => true,
+}));
 vi.mock("@/lib/auth/assert-tenancy", async (original) => ({
   ...(await original<object>()),
   resolveTotalsReach: async () => ({ ok: true, data: { userId: "user-1" } }),
@@ -130,6 +135,7 @@ beforeEach(async () => {
   for (const table of MODELS) await db.$executeRawUnsafe(`DELETE FROM "${table}"`);
   xero = {};
   expire.mockClear();
+  told.mockClear();
   vi.stubGlobal("fetch", async (url: string) => {
     const path = String(url).split("/api.xro/2.0/")[1];
     const body = xero[path];
@@ -213,6 +219,12 @@ function xeroHolds(
     };
   }
 }
+
+const withReference = (id: string, Reference: string) => {
+  const answer = structuredClone(xero[`Payments/${id}`]) as { Payments: Record<string, unknown>[] };
+  Object.assign(answer.Payments[0], { Reference });
+  return answer;
+};
 
 async function books() {
   const invoice = await db.invoice.findUniqueOrThrow({
@@ -364,8 +376,23 @@ describe("partial payments", () => {
     await seedInvoice({ status: "PARTIALLY_PAID", amountPaid: 40_000, amountDue: 70_000 });
     await handEntered(40_000);
     xeroHolds({ "pay-1": 400 });
+    xero["Payments/pay-1"] = withReference("pay-1", "DEP 77");
+    await db.invoicePayment.updateMany({ data: { reference: "dep 77 " } });
     await paymentCreated("pay-1");
     expect(await books()).toMatchObject({ amountPaid: 40_000, amountDue: 70_000, rows: [["pay-1", 40_000]] });
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it("asks about one of the same amount when nothing shows that it is the same one", async () => {
+    await seedInvoice({ status: "PARTIALLY_PAID", amountPaid: 40_000, amountDue: 70_000 });
+    await handEntered(40_000);
+    xeroHolds({ "pay-1": 400 });
+    expect(await paymentCreated("pay-1")).toMatchObject({ status: "COMPLETED" });
+    await paymentCreated("pay-1");
+    expect(await books()).toMatchObject({ amountPaid: 40_000, amountDue: 70_000, rows: [[null, 40_000]] });
+    expect(told.mock.calls[0][0].message).toMatch(/Xero has a payment of \$400\.00 .*may be the same one/);
+    expect(new Set(told.mock.calls.map(([notice]) => notice.onceId)).size).toBe(1);
+    expect(await db.invoiceAuditLog.count({ where: { action: "payment_not_added" } })).toBe(1);
   });
 
   it.each([[["pay-1", "pay-2"]], [["pay-2", "pay-1"]]])(
@@ -388,8 +415,9 @@ describe("partial payments", () => {
     await handEntered(40_000);
     xeroHolds({ "pay-2": 700 });
     expect(await paymentCreated("pay-2")).toMatchObject({
-      status: "FAILED", errorMessage: expect.stringContaining("cannot be matched"),
+      status: "COMPLETED",
     });
+    expect(told.mock.calls[0][0].message).toMatch(/\$700\.00 .*doesn't fit/);
     expect(await books()).toMatchObject({ amountPaid: 40_000, amountDue: 70_000, rows: [[null, 40_000]] });
   });
 
@@ -636,4 +664,116 @@ describe("Xero's record, not one running total, decides what is written", () => 
     expect(paidDate).toEqual(new Date("2025-12-02T00:00:00.000Z"));
     expect((await db.invoicePayment.findFirstOrThrow({})).paymentDate).toEqual(new Date("2025-12-01T00:00:00.000Z"));
   });
+});
+
+describe("money in Xero that the invoice can't take", () => {
+  it.each(["CANCELLED", "WRITTEN_OFF", "REFUNDED", "DRAFT"] as const)(
+    "leaves one that is %s as it is, and tells the business",
+    async (status) => {
+      await seedInvoice({ status });
+      xeroHolds({ "pay-1": 1100 });
+      await paymentCreated("pay-1");
+      await invoicePaid();
+      expect(await books()).toEqual({ status, amountPaid: 0, amountDue: 110_000, rows: [] });
+      expect(told.mock.calls[0][0].message).toContain(status.replace("_", " ").toLowerCase());
+    },
+  );
+
+  it("says so when more comes for a paid one, and not when the poll counted it already", async () => {
+    await seedInvoice({ status: "PAID", amountPaid: 110_000, amountDue: 0 });
+    await handEntered(110_000);
+    xeroHolds({ "pay-1": 1100, "pay-2": 50 }, 0, { AmountDue: 0 });
+    await paymentCreated("pay-2");
+    expect(await books()).toMatchObject({ status: "PAID", amountPaid: 110_000, rows: [[null, 110_000]] });
+    expect(told.mock.calls[0][0].message).toMatch(/\$50\.00 .*already paid/);
+    expect(await paymentCreated("pay-1")).toMatchObject({ status: "COMPLETED" });
+    expect(await books()).toMatchObject({ amountPaid: 110_000, rows: [["pay-1", 110_000]] });
+  });
+
+  it("doesn't record more than the invoice", async () => {
+    xeroHolds({ "pay-1": 1400 }, 0, { Total: 1400, AmountDue: 0 });
+    await paymentCreated("pay-1");
+    expect(await books()).toMatchObject({ status: "SENT", amountPaid: 0, rows: [] });
+    expect(told.mock.calls[0][0].message).toMatch(/more than is owing/);
+  });
+});
+
+describe("a payment changed in Xero after it was recorded", () => {
+  beforeEach(async () => {
+    xeroHolds({ "pay-1": 400 });
+    await paymentCreated("pay-1");
+  });
+  const updated = () => webhook("payment.updated", "PAYMENT", "pay-1");
+  const change = (fields: Record<string, unknown>) => {
+    Object.assign((xero["Payments/pay-1"] as { Payments: object[] }).Payments[0], fields);
+  };
+
+  it.each([
+    ["removed", { Status: "DELETED" }, /\$400\.00 .*was removed in Xero/],
+    ["corrected", { Amount: 900 }, /\$400\.00 .*is now \$900\.00 in Xero/],
+  ])("tells the business when it was %s, and changes nothing here", async (_name, fields, message) => {
+    change(fields);
+    expect(await updated()).toMatchObject({ status: "COMPLETED" });
+    expect(told.mock.calls[0][0].message).toMatch(message);
+    expect(await books()).toMatchObject({ amountPaid: 40_000, rows: [["pay-1", 40_000]] });
+  });
+
+  it("says nothing when it is as it was", async () => {
+    await updated();
+    expect(told).not.toHaveBeenCalled();
+  });
+
+  it("says so when another payment shows that it is gone", async () => {
+    xeroHolds({ "pay-2": 300 });
+    expect(await paymentCreated("pay-2")).toMatchObject({ status: "COMPLETED" });
+    expect(told.mock.calls[0][0].message).toMatch(/was removed in Xero/);
+  });
+});
+
+describe("which invoice a payment is for", () => {
+  it("finds one that was linked to another system since", async () => {
+    await seedInvoice({ externalInvoiceId: "9", externalSyncProvider: "MYOB" });
+    await db.invoiceAuditLog.create({
+      data: {
+        id: "sync-1", invoiceId: "inv-1", action: "sync_completed", description: "",
+        metadata: { provider: "xero", externalInvoiceId: XERO_INVOICE },
+      },
+    });
+    xeroHolds({ "pay-1": 400 });
+    await paymentCreated("pay-1");
+    expect(await books()).toMatchObject({ status: "PARTIALLY_PAID", amountPaid: 40_000 });
+  });
+
+  it("not one that another business linked", async () => {
+    await seedInvoice({ externalInvoiceId: null, userId: "user-2" });
+    await db.invoiceAuditLog.create({
+      data: {
+        id: "sync-1", invoiceId: "inv-1", action: "sync_completed", description: "",
+        metadata: { provider: "xero", externalInvoiceId: XERO_INVOICE },
+      },
+    });
+    xeroHolds({ "pay-1": 400 });
+    await paymentCreated("pay-1");
+    expect(await books()).toMatchObject({ amountPaid: 0, rows: [] });
+  });
+
+  it("waits while an invoice is being sent, and stops waiting for one that was given up", async () => {
+    await seedInvoice({ externalInvoiceId: null, externalSyncStatus: "PENDING" });
+    xeroHolds({ "pay-1": 400 });
+    expect(await paymentCreated("pay-1")).toMatchObject({ status: "PENDING" });
+    await db.invoice.updateMany({ data: { externalInvoiceId: XERO_INVOICE, externalSyncStatus: "SYNCED" } });
+    await processXeroWebhookBatch();
+    expect(await books()).toMatchObject({ amountPaid: 40_000 });
+
+    await seedInvoice({ externalInvoiceId: null, externalSyncStatus: "PENDING" });
+    await db.$executeRawUnsafe(`UPDATE "Invoice" SET "updatedAt" = '2026-01-01'`);
+    expect(await paymentCreated("pay-1")).toMatchObject({ status: "COMPLETED" });
+  });
+});
+
+it("the poll looks at one the customer has opened", async () => {
+  await seedInvoice({ status: "VIEWED" });
+  xeroHolds({ "pay-1": 1100 });
+  await poll();
+  expect(await books()).toMatchObject({ status: "PAID", amountPaid: 110_000 });
 });

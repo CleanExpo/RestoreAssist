@@ -6,6 +6,7 @@
  *   - invoice.updated  → re-queue the invoice for sync (picks up Xero edits)
  *   - invoice.paid     → mark local invoice as PAID
  *   - payment.created  → mark local invoice as PAID via payment reference
+ *   - payment.updated  → the same, or tell the business when it was removed
  *
  * Called by /api/cron/sync-xero-payments (and directly from tests).
  * Events are marked COMPLETED, SKIPPED or FAILED. A run that dies before it
@@ -19,6 +20,7 @@ import { isReadyOAuthCandidate, OAUTH_CREDENTIAL_PRESENT_WHERE } from "@/lib/ser
 import { MAX_WEBHOOK_CANDIDATES, resolveReadyWebhookIntegration, type NotReadyReason } from "@/lib/integrations/webhook-binding";
 import { reclaimStaleWebhookEvents } from "@/lib/jobs/webhook-reclaim";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
+import { raiseAccountingPayment } from "@/lib/invoices/payment-alerts";
 import { prisma } from "@/lib/prisma";
 import {
   OWNER_NO_INTEGRATION_ACCESS_MESSAGE,
@@ -105,6 +107,48 @@ function invoiceScope(integration: XeroWebhookIntegration, externalInvoiceId: st
   };
 }
 
+/** The invoice isn't linked yet, but one is being sent now. Read it again soon. */
+class LinkOnItsWayError extends Error {}
+
+/** Longer than a sync takes (app/api/invoices/[id]/sync). */
+const SYNCING_MS = 5 * 60_000;
+
+/**
+ * Our invoice for one in Xero, with the scope every later write repeats. One
+ * synced to another system since keeps Xero's id in its history, and money for
+ * that copy is still for it. Xero's ids are GUIDs, so no other company has it.
+ */
+async function findLinkedInvoice(integration: XeroWebhookIntegration, xeroInvoiceId: string) {
+  const owner = { userId: integration.userId, workspaceId: integration.workspaceId };
+  const scope = invoiceScope(integration, xeroInvoiceId);
+  const select = { id: true, status: true } as const;
+  const linked = await prisma.invoice.findFirst({ where: scope, select });
+  if (linked) return { ...linked, scope };
+
+  const before = await prisma.invoiceAuditLog.findFirst({
+    where: {
+      action: { in: ["sync_completed", "sync_failed"] },
+      invoice: owner,
+      metadata: { path: ["externalInvoiceId"], equals: xeroInvoiceId },
+    },
+    select: { invoice: { select } },
+    orderBy: { createdAt: "desc" },
+  });
+  if (before?.invoice) return { ...before.invoice, scope: owner };
+
+  // Xero can tell us before the sync that made it has saved its id here.
+  const sending = await prisma.invoice.findFirst({
+    where: {
+      ...owner,
+      externalSyncStatus: "PENDING",
+      updatedAt: { gt: new Date(Date.now() - SYNCING_MS) },
+    },
+    select: { id: true },
+  });
+  if (sending) throw new LinkOnItsWayError();
+  return null;
+}
+
 /**
  * RA-871: Verify a Xero webhook HMAC-SHA256 signature (timing-safe).
  *
@@ -134,6 +178,8 @@ export function verifyXeroWebhookSignature(
 }
 
 interface XeroWebhookPayload {
+  /** What Xero itself sends. Older stored events have resourceType. */
+  eventCategory?: string;
   eventType?: string;
   resourceType?: string;
   resourceId?: string; // Xero InvoiceID or PaymentID
@@ -236,6 +282,14 @@ export async function processXeroWebhookBatch(
       });
       result.processed++;
     } catch (err) {
+      if (err instanceof LinkOnItsWayError) {
+        await prisma.webhookEvent.update({
+          where: { id: event.id },
+          data: { status: "PENDING", errorMessage: null },
+        });
+        result.skipped++;
+        continue;
+      }
       const message = err instanceof Error ? err.message : String(err);
       await prisma.webhookEvent.update({
         where: { id: event.id },
@@ -303,7 +357,7 @@ async function handleInvoicePaid(
   // invoice.paid and tried to match a local invoice on PaymentID ==
   // externalInvoiceId — which silently no-op'd (no match) or, worse,
   // matched the wrong invoice. Dispatch by resourceType instead.
-  if (payload.resourceType === "PAYMENT") {
+  if ((payload.eventCategory ?? payload.resourceType) === "PAYMENT") {
     await handlePaymentCreated(payload, integration, webhookEventId);
     return;
   }
@@ -313,10 +367,7 @@ async function handleInvoicePaid(
     throw new Error("invoice.paid event missing resourceId (Xero InvoiceID)");
   }
 
-  const invoice = await prisma.invoice.findFirst({
-    where: invoiceScope(integration, xeroInvoiceId),
-    select: { id: true, status: true },
-  });
+  const invoice = await findLinkedInvoice(integration, xeroInvoiceId);
 
   if (!invoice) {
     console.warn(
@@ -336,7 +387,7 @@ async function handleInvoicePaid(
   // how much was credit; without it nothing is settled (the event fails).
   const outcome = await applyXeroInvoice({
     getFromXero: await xeroReader(integration, `invoice ${xeroInvoiceId}`),
-    integration,
+    scope: invoice.scope,
     invoiceId: invoice.id,
     xeroInvoiceId,
     webhookEventId,
@@ -395,7 +446,7 @@ async function xeroReader(
 /** Read the invoice's own record in Xero and hand it to the owner. */
 async function applyXeroInvoice(input: {
   getFromXero: XeroReader;
-  integration: XeroWebhookIntegration;
+  scope: Parameters<typeof applyExternalBalance>[0]["invoiceScope"];
   invoiceId: string;
   xeroInvoiceId: string;
   webhookEventId: string;
@@ -411,7 +462,7 @@ async function applyXeroInvoice(input: {
     if (voided) return "unchanged" as const;
     return await applyExternalBalance({
       invoiceId: input.invoiceId,
-      invoiceScope: invoiceScope(input.integration, xeroInvoiceId),
+      invoiceScope: input.scope,
       provider: "XERO",
       externalInvoiceId: xeroInvoiceId,
       webhookEventId: input.webhookEventId,
@@ -423,12 +474,25 @@ async function applyXeroInvoice(input: {
   } catch (error) {
     // Another run recorded a payment while this answer was in flight.
     if (!(error instanceof ExternalRecordBehindError)) throw error;
-    return apply();
+    try {
+      return await apply();
+    } catch (again) {
+      if (!(again instanceof ExternalRecordBehindError)) throw again;
+      // Still not listed, so it was removed there.
+      await raiseAccountingPayment(input.invoiceId, {
+        system: "Xero",
+        key: again.payment.id,
+        amountCents: again.payment.amountCents,
+        why: "was removed",
+        kind: "changed",
+      });
+      return "held" as const;
+    }
   }
 }
 
 /**
- * payment.created events carry a PaymentID rather than an InvoiceID.
+ * payment.created and payment.updated events carry a PaymentID rather than an InvoiceID.
  * Calls the Xero Payments endpoint to resolve the InvoiceID, then records the
  * payment. The invoice is PAID once nothing is owing.
  */
@@ -458,21 +522,30 @@ async function handlePaymentCreated(
     return;
   }
 
-  // Deleted in Xero before this event was processed: no money to record.
-  if (xeroPayment.Status === "DELETED") return;
-
-  const invoice = await prisma.invoice.findFirst({
-    where: invoiceScope(integration, xeroInvoiceId),
-    select: { id: true, status: true },
-  });
-
+  const invoice = await findLinkedInvoice(integration, xeroInvoiceId);
   if (!invoice) return;
-  if (invoice.status === "PAID") {
+
+  const removed = xeroPayment.Status === "DELETED";
+  const amountCents = xeroDollarsToCents(xeroPayment.Amount);
+  const held = await prisma.invoicePayment.findFirst({
+    where: { invoiceId: invoice.id, externalProvider: "XERO", externalPaymentId: paymentId },
+    select: { amount: true },
+  });
+  if (held && (removed || (amountCents !== null && amountCents !== held.amount))) {
+    await raiseAccountingPayment(invoice.id, {
+      system: "Xero",
+      // Each new amount is another thing to look at.
+      key: removed ? paymentId : `${paymentId}:${amountCents}`,
+      amountCents: held.amount,
+      why: removed ? "was removed" : `is now $${(amountCents! / 100).toFixed(2)}`,
+      kind: "changed",
+    });
+  }
+  if (held || removed) {
     await closeStaleCheckouts(invoice.id); // As in handleInvoicePaid.
     return;
   }
 
-  const amountCents = xeroDollarsToCents(xeroPayment.Amount);
   if (amountCents === null) {
     throw new Error(`Xero payment ${paymentId} has no amount`);
   }
@@ -481,7 +554,7 @@ async function handlePaymentCreated(
   // itself: the invoice inside a payment lacks its credits and other payments.
   const outcome = await applyXeroInvoice({
     getFromXero,
-    integration,
+    scope: invoice.scope,
     invoiceId: invoice.id,
     xeroInvoiceId,
     webhookEventId,

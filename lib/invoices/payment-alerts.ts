@@ -106,6 +106,52 @@ export async function raiseCheckoutNotClosed(
   }
 }
 
+/**
+ * An accounting system has a payment that was not added to the invoice, or no
+ * longer has one that was. Once for each payment. Throws when the notice could
+ * not be saved, so the event is tried again.
+ */
+export async function raiseAccountingPayment(
+  invoiceId: string,
+  payment: {
+    system: string;
+    /** The payment there, or the invoice when it names no payment. */
+    key: string;
+    amountCents: number;
+    /** Why it was not added. */
+    why: string;
+    /** What the entry is about. */
+    kind?: "added" | "changed";
+  },
+): Promise<void> {
+  const invoice = await prisma.invoice.findUnique({
+    where: { id: invoiceId },
+    select: { id: true, userId: true, invoiceNumber: true, workspace: { select: { ownerId: true } } },
+  });
+  if (!invoice) return;
+  const money = `$${(payment.amountCents / 100).toFixed(2)}`;
+  const { system, why } = payment;
+  const changed = payment.kind === "changed";
+  const message = changed
+    ? `A payment of ${money} recorded on invoice ${invoice.invoiceNumber} ${why} in ${system}. Nothing was changed here. Check both, and correct the one that is wrong.`
+    : `${system} has a payment of ${money} for invoice ${invoice.invoiceNumber}. It was not added here because ${why}. Check both. If it is missing here, record it on the invoice.`;
+  const key = `accounting-payment-${changed ? "changed" : "not-added"}:${system}:${payment.key}`;
+  // The history last: until the people are told, a repeat tells them.
+  await notify(await peopleOf(invoice), key, {
+    title: changed ? `A payment changed in ${system}` : `A payment in ${system} needs a look`,
+    message,
+    type: "WARNING",
+    link: `/dashboard/invoices/${invoice.id}`,
+  });
+  await recordOnce(key, {
+    invoiceId: invoice.id,
+    userId: null,
+    action: changed ? "external_payment_changed" : "payment_not_added",
+    description: message,
+    metadata: { system, externalPaymentId: payment.key, amount: payment.amountCents },
+  });
+}
+
 /** Did this app open a checkout for this invoice on this account? */
 async function openedOn(invoiceId: string, stripeAccountId: string): Promise<boolean> {
   const rows = await prisma.invoiceAuditLog.findMany({

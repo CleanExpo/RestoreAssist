@@ -164,6 +164,9 @@ export async function POST(request: NextRequest) {
             eventType = "payment.created";
           } else if (eventType === "UPDATE") {
             eventType = "payment.updated";
+          } else if (eventType === "DELETE") {
+            // Xero's own record of it says it was removed.
+            eventType = "payment.updated";
           }
         } else if (resourceType === "CONTACT") {
           if (eventType === "CREATE") {

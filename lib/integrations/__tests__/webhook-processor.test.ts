@@ -45,6 +45,7 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findUnique: vi.fn(),
     },
+    invoicePayment: { findFirst: async () => null },
     invoiceAuditLog: { create: (...args: unknown[]) => directInvoiceAuditLogCreate(...args) },
     // Generic path wraps the payment insert in a transaction; hand the callback
     // a tx double so we can assert what would have been written.

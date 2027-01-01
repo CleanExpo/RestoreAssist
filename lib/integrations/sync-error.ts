@@ -6,6 +6,28 @@ export const INTEGRATION_IMPORT_FAILURE_MESSAGE = "Import failed";
 export const COMPANY_CHANGED =
   "The connection is for another company now, so it was not imported. Load the page again";
 
+/**
+ * An invoice that was not sent, with the reason in words for the person. Thrown
+ * before anything is changed in the accounting system.
+ */
+export class SyncRefusedError extends Error {}
+
+/** It was sent and no answer came, so it may be there. Trying again finds it. */
+export class SyncUnknownError extends Error {
+  constructor(system: string, options?: ErrorOptions) {
+    super(
+      `${system} gave no clear answer, so this invoice may or may not be there. Sync it again: if it is there, it is found and not made twice.`,
+      options,
+    );
+  }
+}
+
+/** Its number is already on an invoice there that this one did not make. */
+export const numberTaken = (system: string, number: string) =>
+  new SyncRefusedError(
+    `${system} already has another invoice numbered ${number}, so nothing was sent or changed. Check that one in ${system}. If it is this invoice, give it another number there, then sync again.`,
+  );
+
 /** One record this import will not bring in, with the reason to show for it. */
 export class ImportRefusedError extends Error {}
 

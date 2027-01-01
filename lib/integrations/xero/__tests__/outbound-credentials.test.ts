@@ -42,9 +42,11 @@ describe("Xero outbound invoice credential dispatch", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
   it("409 recovery also uses decrypted credentials", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Invoices: [{ InvoiceID: "synthetic-existing" }] }), { status: 409 }));
-    await syncInvoiceToXero(invoice, integration(), "AU");
-    expect(fetch).toHaveBeenCalledTimes(2);
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response("{}", { status: 409 }))
+      .mockImplementation(async () => Response.json({ Invoices: [{ InvoiceID: "synthetic-existing", InvoiceNumber: "SYN-1", Type: "ACCREC", Url: "https://restoreassist.app/dashboard/invoices/synthetic-id" }] }));
+    await syncInvoiceToXero({ ...invoice, id: "synthetic-id" }, integration(), "AU");
+    expect(fetch).toHaveBeenCalledTimes(4);
     for (const [, options] of vi.mocked(fetch).mock.calls) expect(new Headers(options!.headers).get("Authorization")).toBe("Bearer synthetic-decrypted-refreshed");
   });
   it("401 recovery explicitly asks for refresh instead of reusing an unexpired rejected token", async () => {

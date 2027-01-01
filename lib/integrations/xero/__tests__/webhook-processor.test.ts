@@ -42,7 +42,7 @@ vi.mock("@/lib/prisma", () => ({
       findMany: async () => [],
       aggregate: async () => ({ _sum: { amount: null } }),
     },
-    invoiceAuditLog: { create: async () => ({}) },
+    invoiceAuditLog: { create: async () => ({}), findFirst: async () => null },
     $queryRaw: async () => [],
     $transaction(run: (tx: unknown) => unknown) {
       return run(this);
@@ -345,10 +345,11 @@ describe("processXeroWebhookBatch — payment.created", () => {
 
   it("closes the payment page of an invoice an earlier run already marked paid", async () => {
     mockFindManyEvents.mockResolvedValue([pendingEvent("payment.created")]);
-    mockFindFirstInvoice.mockResolvedValue({ id: "local-paid", status: "PAID", totalIncGST: 110000 });
-    vi.spyOn(global, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ Payments: [{ Invoice: { InvoiceID: "xero-inv", AmountDue: 0 } }] })),
-    );
+    mockFindFirstInvoice.mockResolvedValue({ id: "local-paid", status: "PAID", totalIncGST: 110000, amountPaid: 110000 });
+    vi.spyOn(prisma.invoicePayment, "findMany").mockResolvedValue([
+      { id: "row", amount: 110000, externalProvider: "XERO", externalPaymentId: "invoice-paid:xero-inv", reference: null },
+    ] as never);
+    xeroAnswers("xero-inv", 1100);
 
     await processXeroWebhookBatch(10);
 
@@ -518,7 +519,7 @@ describe("Xero webhook dispatch isolation", () => {
       { id: "foreign-owner", userId: "u-2", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id" },
       { id: "foreign-workspace", userId: "u-1", workspaceId: "workspace-2", externalSyncProvider: "XERO", externalInvoiceId: "shared-id" },
       { id: "foreign-provider", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "QUICKBOOKS", externalInvoiceId: "shared-id" },
-      { id: "correct-invoice", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id", totalIncGST: 10000, amountPaid: 0 },
+      { id: "correct-invoice", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id", status: "SENT", totalIncGST: 10000, amountPaid: 0 },
     ];
     mockFindFirstInvoice.mockImplementation(({ where }) => candidates.find(candidate => Object.entries(where).every(([key, value]) => (typeof value === "object" && value !== null && "in" in value ? (value.in as string[]).includes(candidate[key as keyof typeof candidate]) : candidate[key as keyof typeof candidate] === value))) ?? null);
     xeroAnswers("shared-id", 100);

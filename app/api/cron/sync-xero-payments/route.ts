@@ -9,6 +9,7 @@ import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
 import { readXeroInvoiceRecord } from "@/lib/integrations/xero/invoice-balance";
 import { applyExternalBalance } from "@/lib/invoices/external-payment";
+import { OUTSTANDING_STATUSES } from "@/lib/invoice-status";
 import { WebhookReclaimError } from "@/lib/jobs/webhook-reclaim";
 import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
 
@@ -149,7 +150,7 @@ async function syncXeroPaymentsOnce() {
         where: {
           userId: integration.userId,
           workspaceId: integration.workspaceId,
-          status: { in: ["SENT", "OVERDUE", "PARTIALLY_PAID"] },
+          status: { in: [...OUTSTANDING_STATUSES] },
           externalInvoiceId: { not: null },
           externalSyncProvider: { in: ["XERO", "xero"] },
         },
