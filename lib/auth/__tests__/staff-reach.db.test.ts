@@ -237,8 +237,18 @@ describe.skipIf(!process.env.DATABASE_URL)("ordinary screens stay inside one bus
       "with a request to %s a %s",
       async (_verb, kind, handler, method, body) => {
         signedIn.session = as(person);
+        // An invoice is changed from the version that was opened.
+        const opened =
+          kind === "invoice"
+            ? {
+                expectedUpdatedAt: (
+                  await prisma.invoice.findUniqueOrThrow({ where: { id: id(person, kind) } })
+                ).updatedAt,
+              }
+            : {};
         const { status, text } = await call(handler, "/api/x", id(person, kind), method, {
           ...body,
+          ...opened,
           ...("email" in body ? { email: `${id(person, "client")}@test.local` } : {}),
           ...("name" in body ? { name: `${S} ${person} client` } : {}),
         });
