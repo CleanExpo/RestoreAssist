@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { issueSigningRequest } from "@/lib/authority-forms/issue-signing-request";
@@ -57,6 +58,7 @@ export async function POST(
           report: {
             select: {
               userId: true,
+              createdAt: true,
               assignedManagerId: true,
               assignedAdminId: true,
             },
@@ -73,7 +75,7 @@ export async function POST(
       }
 
       if (
-        form.report.userId !== userId &&
+        !(await ownsRecord(userId, form.report)) &&
         form.report.assignedManagerId !== userId &&
         form.report.assignedAdminId !== userId
       ) {

@@ -9,6 +9,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const requireAdminPage = vi.fn();
+// The list of trial businesses loads itself and has its own tests.
+vi.mock("../Cohort", () => ({ default: () => null }));
 vi.mock("@/lib/admin-auth", () => ({
   requireAdminPage: (...a: unknown[]) => requireAdminPage(...a),
 }));
@@ -341,6 +343,7 @@ describe("Founding Trial page - what the business holds now", () => {
     workspaceId: "ws_drc",
     activeAddons: NINE,
     foundingTrialAddons: NINE,
+    onFoundingTrial: true,
     paidAddons: [],
     owner: { subscriptionStatus: "TRIAL", trialEndsAt: "2027-01-28T03:00:00.000Z" },
     founderOverride: { recordedAt: "2026-11-29T01:00:00.000Z" },
@@ -415,6 +418,7 @@ describe("Founding Trial page - what the business holds now", () => {
           workspaceId: "ws_new",
           activeAddons: [],
           foundingTrialAddons: [],
+          onFoundingTrial: false,
           paidAddons: [],
           owner: { subscriptionStatus: "EXPIRED", trialEndsAt: "2026-10-15T00:00:00.000Z" },
           founderOverride: null,
@@ -468,6 +472,7 @@ describe("Founding Trial page - what the business holds now", () => {
           workspaceId: "ws_life",
           activeAddons: [],
           foundingTrialAddons: [],
+          onFoundingTrial: false,
           paidAddons: [],
           owner: { subscriptionStatus: "ACTIVE", trialEndsAt: null, lifetimeAccess: true },
           founderOverride: null,

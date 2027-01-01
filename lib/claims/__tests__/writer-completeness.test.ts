@@ -57,6 +57,8 @@ const EXEMPT: Record<string, string> = {
     "reached only from the inspections flow; filed with the biohazard writers card (spec §24.3)",
   "app/api/reports/initial-entry/route.ts":
     "creates the report and deducts its creation credit; numbers it through the registry",
+  "app/api/integrations/oauth/[provider]/jobs/route.ts":
+    "brings a job in as a report and deducts its creation credit; writes no narrative",
   "app/api/reports/[id]/duplicate/route.ts":
     "copies a report; numbers it through the registry",
   "app/api/reports/bulk-duplicate/route.ts":

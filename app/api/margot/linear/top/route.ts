@@ -39,7 +39,7 @@ export async function GET() {
   const auth = await verifyAdminFromDb(session);
   if (auth.response) return auth.response;
   // Platform-owned surface: tenant ADMIN is every self-registered owner.
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
 
   const fetchedAt = new Date().toISOString();

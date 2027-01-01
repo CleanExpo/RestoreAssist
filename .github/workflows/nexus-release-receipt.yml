@@ -134,8 +134,25 @@ jobs:
         with:
           node-version-file: trusted/.nvmrc
 
-      - name: Mark receipt pending
+      # RA-9235. No review is spent on a draft (it runs on ready_for_review) or on a head
+      # whose latest receipt is already a PASS: on 17/12/2026 one branch-update sweep ran
+      # 100 reviews on 45 draft branches in a day and used up the Codex allowance. The rule
+      # lives in one owner, scripts/ci/nexus-receipt/unavailable.mjs (skipReason).
+      - name: Decide whether a review is needed
         if: steps.cred.outputs.mode != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" > "$RUNNER_TEMP/statuses.json"
+          reason=$(node trusted/scripts/ci/nexus-receipt/unavailable.mjs skip "$DRAFT" "$RUNNER_TEMP/statuses.json")
+          if [ -n "$reason" ]; then
+            echo "::notice::$reason"
+            echo "SKIP_REVIEW=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Mark receipt pending
+        if: steps.cred.outputs.mode != 'none' && env.SKIP_REVIEW != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -148,18 +165,18 @@ jobs:
       # scripts/ci/nexus-receipt/sandbox.mjs (RA-8676). These steps call it and
       # never copy what it holds.
       - name: Install Codex
-        if: steps.cred.outputs.mode != 'none'
+        if: steps.cred.outputs.mode != 'none' && env.SKIP_REVIEW != '1'
         run: node trusted/scripts/ci/nexus-receipt/sandbox.mjs install
 
       # Deny-by-default profile: commands the model runs see only the system
       # roots and the PR checkout, never $CODEX_HOME, with the network cut and
       # only a core set of environment variables.
       - name: Write sandbox config
-        if: steps.cred.outputs.mode != 'none'
+        if: steps.cred.outputs.mode != 'none' && env.SKIP_REVIEW != '1'
         run: node trusted/scripts/ci/nexus-receipt/sandbox.mjs write-config "$CODEX_HOME"
 
       - name: Write Codex login
-        if: steps.cred.outputs.mode != 'none'
+        if: steps.cred.outputs.mode != 'none' && env.SKIP_REVIEW != '1'
         env:
           CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
         run: |
@@ -172,7 +189,7 @@ jobs:
       # Changes nothing unless the sandbox cannot start AND the Ubuntu AppArmor
       # user-namespace restriction is the reason; it says what it found and did.
       - name: Prepare runner for the sandbox
-        if: steps.cred.outputs.mode != 'none'
+        if: steps.cred.outputs.mode != 'none' && env.SKIP_REVIEW != '1'
         run: node trusted/scripts/ci/nexus-receipt/sandbox.mjs prepare-host --checkout pr --codex-home "$CODEX_HOME"
 
       # On the real layout, with the real login file in place: the login, a fake
@@ -182,7 +199,7 @@ jobs:
       # probe that could not run fails this step, and the review does not run.
       - name: Sandbox preflight
         id: preflight
-        if: steps.cred.outputs.mode != 'none'
+        if: steps.cred.outputs.mode != 'none' && env.SKIP_REVIEW != '1'
         run: |
           git -C pr fetch --no-tags origin "$BASE_REF"
           node trusted/scripts/ci/nexus-receipt/sandbox.mjs preflight --checkout pr --codex-home "$CODEX_HOME" --base "$BASE_REF"
@@ -203,6 +220,18 @@ jobs:
           echo "CODEX_EXIT=$code" >> "$GITHUB_ENV"
           echo "Codex exited $code"
 
+      # RA-9235. Before the log is deleted, keep ONE fixed phrase saying whether the reviewer
+      # was refused (usage limit or login) and wrote no verdict. Nothing from the log is
+      # copied. An unexplained crash leaves this empty and still fails below.
+      - name: Classify an unavailable reviewer
+        if: always() && steps.cred.outputs.mode != 'none' && env.SKIP_REVIEW != '1'
+        run: |
+          line=$(node trusted/scripts/ci/nexus-receipt/unavailable.mjs classify "$RUNNER_TEMP/codex.log" "$RUNNER_TEMP/verdict.json" || true)
+          if [ -n "$line" ]; then
+            echo "REVIEW_UNAVAILABLE=$line" >> "$GITHUB_ENV"
+            echo "::warning::${line#*|}"
+          fi
+
       # Second layer, for the file on disk. Nothing public depends on it.
       - name: Scrub credentials from the verdict
         if: always() && steps.cred.outputs.mode != 'none'
@@ -217,6 +246,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # RA-9235: no review was spent (draft, or this commit already has a PASS): post
+          # nothing, so an existing receipt is never overwritten.
+          if [ "${SKIP_REVIEW:-}" = 1 ]; then exit 0; fi
+          # A reviewer that could not run is "not reviewed yet", never a failed review.
+          # Pending is not success, so nothing can merge on it.
+          if [ -n "${REVIEW_UNAVAILABLE:-}" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=pending \
+              -f context=nexus/release-receipt -f description="${REVIEW_UNAVAILABLE#*|}" -f target_url="$RUN_URL" >/dev/null
+            exit 0
+          fi
           set +e
           line=$(node trusted/scripts/ci/nexus-receipt/verdict.mjs "$RUNNER_TEMP/verdict.json")
           code=$?
@@ -240,6 +279,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
+          # No findings comment for a review that was skipped or never ran (RA-9235).
+          if [ "${SKIP_REVIEW:-}" = 1 ] || [ -n "${REVIEW_UNAVAILABLE:-}" ]; then exit 0; fi
           V=trusted/scripts/ci/nexus-receipt/verdict.mjs
           passed=0
           node "$V" "$RUNNER_TEMP/verdict.json" >/dev/null && passed=1

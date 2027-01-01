@@ -97,7 +97,7 @@ export type LeadListQuery = {
   clientId?: string;
   /**
    * "own": the caller's own organisation only (RA-8011 Slice C, D3). The board
-   * lists with it, so a platform operator's board never spans tenants.
+   * asks for it. Every list is own-business only since RA-9330.
    */
   scope?: "own";
 };
@@ -497,9 +497,7 @@ export async function listLeads(
   session: SessionLike | null,
   query: LeadListQuery,
 ): Promise<LeadOutcome<LeadPage>> {
-  const reach = await resolveLeadReach(session, {
-    singleTenant: query.scope === "own",
-  });
+  const reach = await resolveLeadReach(session);
   if (!reach.ok) return reachFailure(reach);
 
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(query.limit) || 1));

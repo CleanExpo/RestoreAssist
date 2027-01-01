@@ -20,7 +20,7 @@
     "app/dashboard/learn/LearnPageClient.tsx": 1,
     "app/dashboard/margot/home/page.tsx": 2,
     "app/dashboard/margot/page.tsx": 1,
-    "app/dashboard/page.tsx": 2,
+    "app/dashboard/DashboardHome.tsx": 2,
     "app/dashboard/reports/[id]/edit/page.tsx": 2,
     "app/dashboard/reports/new/page.tsx": 4,
     "app/dashboard/reports/page.tsx": 14,

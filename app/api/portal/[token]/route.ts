@@ -123,6 +123,10 @@ export async function GET(
             ? "Your technician is recording drying progress."
             : "No drying progress checks have been recorded yet.",
       },
+      // UNI-4249: the latest reading may be from a different spot. Pause
+      // this optional result; null means unavailable, not no readings.
+      dryingProgress: null,
+      dryingProgressAvailable: false,
       reportReady: completed && !release.held,
       reportHeld: release.held
         ? { message: release.message, payUrl: release.payUrl }

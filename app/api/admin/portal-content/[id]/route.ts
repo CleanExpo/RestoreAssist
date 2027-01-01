@@ -18,7 +18,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     const auth = await verifyAdminFromDb(session);
     if (auth.response) return auth.response;
     // RA-7647: every self-signup is ADMIN; this is RestoreAssist staff work.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const { id } = await context.params;
@@ -79,7 +79,7 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
     const auth = await verifyAdminFromDb(session);
     if (auth.response) return auth.response;
     // RA-7647: every self-signup is ADMIN; this is RestoreAssist staff work.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const { id } = await context.params;

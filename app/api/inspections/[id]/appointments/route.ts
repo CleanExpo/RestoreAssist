@@ -16,6 +16,7 @@ import {
   resolveTimeZone,
   zonedWallClockToInstant,
 } from "@/lib/calendar/zoned-time";
+import { jsonIfDemoInspection } from "@/lib/inspections/demo-inspection-json";
 
 /**
  * RA-8497: the caller's organisation and its timezone, re-read from the
@@ -58,6 +59,10 @@ export async function GET(
       });
     }
     const { id } = await params;
+
+    const demo = jsonIfDemoInspection(id, "appointments", session.user.id);
+    if (demo) return demo;
+
     const tenancy = await assertInspectionReadable(session, id);
     if (!tenancy.ok) {
       return apiError(request, {

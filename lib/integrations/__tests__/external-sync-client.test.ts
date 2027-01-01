@@ -31,6 +31,9 @@ describe("external-sync-client (RA-8094)", () => {
         jobsSynced: 5,
       }),
     ).toBe("Synced 2 clients and 5 jobs");
+    expect(
+      formatExternalSyncSuccessMessage("xero", { clientsSynced: 2, jobsSynced: 5, notSaved: 3 }),
+    ).toBe("Synced 2 clients and 5 jobs. 3 could not be saved");
   });
 
   it("surfaces structured API error messages on failure", async () => {
