@@ -4,8 +4,10 @@ import type { RegulatoryEntry } from "./types";
  * Crystalline silica. The domain where the numbers differ across the Tasman,
  * and where quoting the wrong one under-protects the worker by half.
  *
- * Australia's workplace exposure standard for respirable crystalline silica is
- * 0.05 mg/m3 as an eight-hour TWA. New Zealand's is 0.025 mg/m3 -- WorkSafe NZ
+ * Australia's workplace exposure limit for respirable crystalline silica is
+ * 0.05 mg/m3 as an eight-hour TWA. (Australia's exposure standards became the
+ * WEL list on 1 December 2026; ministers deferred any change to the silica
+ * figure pending further impact analysis, so the number carried over.) New Zealand's is 0.025 mg/m3 -- WorkSafe NZ
  * halved it in November 2023, and Australia has not followed. A product that
  * carries one silica number and calls it "the exposure standard" is therefore
  * wrong in one country whichever number it picks. That is the same failure the
@@ -39,10 +41,10 @@ export const SILICA_ENTRIES: RegulatoryEntry[] = [
     domain: "silica",
     jurisdiction: "AU",
     instrument:
-      "Work Health and Safety Regulations (model) — workplace exposure standards for airborne contaminants",
+      "Work Health and Safety Regulations (model) — workplace exposure limits for airborne contaminants (WEL list; workplace exposure standards before 1 December 2026)",
     effectiveFrom: "2020-07-01",
     requirement:
-      "A worker must not be exposed to respirable crystalline silica above 0.05 mg/m3 measured as an eight-hour time-weighted average. Safe Work Australia halved the previous 0.1 mg/m3 figure with effect from 1 July 2020 and applied one figure to all crystalline forms. The standard is a legal ceiling, not a safe level: the duty to eliminate or minimise exposure so far as is reasonably practicable applies below it.",
+      "A worker must not be exposed to respirable crystalline silica above 0.05 mg/m3 measured as an eight-hour time-weighted average. Safe Work Australia halved the previous 0.1 mg/m3 figure with effect from 1 July 2020 and applied one figure to all crystalline forms. From 1 December 2026 the figure sits in the WEL list, which replaced the exposure standards; ministers deferred any change to the silica value, so it carried over unchanged. The limit is a legal ceiling, not a safe level: the duty to eliminate or minimise exposure so far as is reasonably practicable applies below it.",
     sourceUrl:
       "https://www.safeworkaustralia.gov.au/safety-topic/hazards/silica/whs-duties-silica/workplace-exposure-standard-respirable-crystalline-silica",
     verifiedAt: "2026-09-01",

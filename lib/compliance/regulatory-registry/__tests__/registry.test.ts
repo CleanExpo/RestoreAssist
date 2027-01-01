@@ -297,7 +297,7 @@ describe("chemicals", () => {
    */
   it("denies that a total-VOC exposure standard exists", () => {
     const voc = regulation("chemicals.total-voc-exposure-standard.au");
-    expect(voc.requirement).toMatch(/NO workplace exposure standard for total volatile organic compounds/i);
+    expect(voc.requirement).toMatch(/NO workplace exposure limit for total volatile organic compounds/i);
     expect(voc.requirement).toMatch(/substance by substance/i);
     // An absence must not carry a scalar: a number here would be read as the limit.
     expect(voc.value).toBeUndefined();
@@ -617,5 +617,29 @@ describe("lead is its own hazard, not a copy of asbestos", () => {
     expect(presumeLeadFromEra(null, "AU")).toBe(false);
     expect(presumeLeadFromEra(undefined, "NZ")).toBe(false);
     expect(presumeLeadFromEra(Number.NaN, "AU")).toBe(false);
+  });
+});
+
+/**
+ * Australia's workplace exposure standards became the WEL list (workplace
+ * exposure limits) on 1 December 2026. Australian entries name the instrument
+ * in force; New Zealand still calls its figures exposure standards.
+ */
+describe("Australian exposure figures name the WEL list", () => {
+  it("names the WEL list on the Australian silica and TVOC entries", () => {
+    for (const id of ["silica.exposure-standard.au", "chemicals.total-voc-exposure-standard.au"]) {
+      const entry = regulation(id);
+      expect(entry.instrument).toMatch(/exposure limits/i);
+      expect(entry.instrument).toMatch(/1 December 2026/);
+    }
+  });
+
+  it("keeps the silica figure, which ministers deferred", () => {
+    expect(regulation("silica.exposure-standard.au").value).toBe(0.05);
+  });
+
+  it("leaves New Zealand on its own exposure standards", () => {
+    const nz = regulation("silica.exposure-standard.nz");
+    expect(nz.instrument).toMatch(/exposure standards/i);
   });
 });
