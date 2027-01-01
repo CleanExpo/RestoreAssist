@@ -172,6 +172,18 @@ function sentCreateCall() {
 }
 
 describe("dispatchPulseNotification — sends", () => {
+  it("leaves out the portal link while the report has no client to open it for", async () => {
+    const job = jobFixture();
+    inspectionFindUnique.mockResolvedValue({ ...job, report: { client: null }, client: job.report.client });
+
+    const result = await dispatchPulseNotification({ inspectionId: "insp_1", event: STEP_EVENT });
+
+    expect(result.status).toBe("SENT");
+    const arg = sendPulseUpdateEmail.mock.calls[0][0];
+    expect(arg.html).not.toContain("/portal");
+    expect(arg.text).not.toContain("View live progress");
+  });
+
   it("sends the step-transition template and logs a SENT row", async () => {
     inspectionFindUnique.mockResolvedValue(jobFixture());
 

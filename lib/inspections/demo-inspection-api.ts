@@ -50,6 +50,7 @@ const DEMO_FIELD_CHECKLIST: FieldEvidenceChecklist = {
 
 const DEMO_COMMS_READINESS: InspectionCommsReadiness = {
   emailServiceConfigured: false,
+  portalClientReady: false,
   clientHasEmail: false,
   clientEmail: null,
   reportId: null,

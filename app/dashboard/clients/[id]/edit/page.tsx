@@ -125,7 +125,7 @@ export default function ClientEditPage() {
         body: JSON.stringify({
           ...changedFields(form, openedWith),
           email: form.email,
-          emailShown: openedWith.email,
+          loadedEmail: openedWith.email,
         }),
       });
 

@@ -621,7 +621,7 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
     const res = await saveClient(
       new NextRequest(`http://localhost/api/clients/${id}`, {
         method: "PUT",
-        body: JSON.stringify({ phone: "", email: "ann@example.com", emailShown: "ann@example.com" }),
+        body: JSON.stringify({ phone: "", email: "ann@example.com", loadedEmail: "ann@example.com" }),
       }),
       { params: Promise.resolve({ id }) },
     );
@@ -1040,12 +1040,12 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
 
     it("does not put back an email that was corrected since the form opened", async () => {
       const { id } = await prisma.client.create({ data: { userId: ids.user, name: "Ann", email: "right@example.com" } });
-      const emailShown = "typo@example.com";
-      expect((await put(id, { name: "Ann", email: "typo@example.com", phone: "1", emailShown })).status).toBe(200);
+      const loadedEmail = "typo@example.com";
+      expect((await put(id, { name: "Ann", email: "typo@example.com", phone: "1", loadedEmail })).status).toBe(200);
       const read = () => prisma.client.findUniqueOrThrow({ where: { id } });
       expect(await read()).toMatchObject({ email: "right@example.com", phone: "1" });
-      expect((await put(id, { name: "Ann", email: "mine@example.com", emailShown })).status).toBe(409);
-      expect((await put(id, { name: "Ann", email: "mine@example.com", emailShown: "right@example.com" })).status).toBe(200);
+      expect((await put(id, { name: "Ann", email: "mine@example.com", loadedEmail })).status).toBe(409);
+      expect((await put(id, { name: "Ann", email: "mine@example.com", loadedEmail: "right@example.com" })).status).toBe(200);
       expect((await read()).email).toBe("mine@example.com");
     });
 

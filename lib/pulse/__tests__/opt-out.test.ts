@@ -302,6 +302,7 @@ vi.mock("@/lib/prisma", () => {
         throw error;
       }
     },
+    $queryRaw: async () => [],
     $executeRaw: async (strings: TemplateStringsArray, key: string) => {
       db.lockCalls.push(String(strings.join("?") + key));
     },

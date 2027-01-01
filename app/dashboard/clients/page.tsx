@@ -292,7 +292,7 @@ export default function ClientsPage() {
         body: JSON.stringify({
           ...changedFields(values, clientFormValues(selectedClient)),
           email: values.email,
-          emailShown: selectedClient.email ?? "",
+          loadedEmail: selectedClient.email ?? "",
         }),
       });
 
