@@ -12,6 +12,7 @@ import {
 import { GuidedInterviewPanel } from "../GuidedInterviewPanel";
 import { ProgressRing } from "../ProgressRing";
 import { QuestionCard } from "../QuestionCard";
+import { unsavedAnswers } from "../unsaved-answers";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
@@ -231,6 +232,7 @@ describe("in an interview", () => {
     answer = () => new Promise<Response>((resolve) => { save = resolve; });
     fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
     expect(finish()).toBeDisabled();
+    await waitFor(() => expect(sent).toHaveLength(2));
     await act(async () => save(saved(sent.at(-1)!.questionId)));
     await waitFor(() => expect(finish()).toBeEnabled());
     fireEvent.click(finish());
@@ -347,6 +349,133 @@ describe("in an interview", () => {
     expect(sent.map((s) => [s.questionId, s.replaces])).toEqual([
       ["one", "r"], ["one", "theirs-one"], ["three", "r"],
     ]);
+  });
+
+  const later = () => {
+    const replies: ((r: Response) => void)[] = [];
+    answer = () => new Promise<Response>((resolve) => replies.push(resolve));
+    return replies;
+  };
+
+  it("sends one answer at a time, so an older reply never comes last", async () => {
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Answer this" }));
+    fireEvent.change(followUpBox(), { target: { value: "Yes, musty" } });
+    const replies = later();
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    type("Tap");
+    go();
+    await waitFor(() => expect(replies).toHaveLength(1));
+    await act(async () => {});
+    expect(sent.map((s) => s.questionId)).toEqual([expect.stringMatching(/^ai-/)]);
+    await act(async () => replies[0](saved(sent[0].questionId)));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    await act(async () => replies[1](saved("four")));
+    expect(await screen.findByText("Interview Complete")).toBeInTheDocument();
+    expect(screen.getByText("of 4")).toBeInTheDocument();
+    expect(screen.getByText("Yes, musty")).toBeInTheDocument();
+  });
+
+  it("takes nothing typed beside the last answer while that is being saved", async () => {
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Answer this" }));
+    const replies = later();
+    type("Tap");
+    go();
+    await waitFor(() => expect(replies).toHaveLength(1));
+    expect(followUpBox()).toHaveAttribute("readonly");
+    expect(screen.getByRole("button", { name: "Save answer" })).toBeDisabled();
+    await act(async () => replies[0](refused()));
+    expect(followUpBox()).not.toHaveAttribute("readonly");
+  });
+
+  it("keeps what is typed after coming back, when the answer before it is saved late", async () => {
+    const replies = later();
+    const first = await open();
+    type("The old one");
+    go();
+    await waitFor(() => expect(replies).toHaveLength(1));
+    first.unmount();
+    const second = await open();
+    type("The new one");
+    await act(async () => replies[0](saved("four")));
+    second.unmount();
+    expect(window.sessionStorage.getItem("ra-interview-unsaved:u1:s1")).toContain("The new one");
+  });
+
+  it("forgets an answer that is saved after the page was left", async () => {
+    const replies = later();
+    const view = await open();
+    type("Tap");
+    go();
+    await waitFor(() => expect(replies).toHaveLength(1));
+    view.unmount();
+    expect(window.sessionStorage).toHaveLength(1);
+    await act(async () => replies[0](saved("four")));
+    expect(window.sessionStorage).toHaveLength(0);
+  });
+
+  it("keeps an answer to a ruled out question until the interview is saved as finished", async () => {
+    tier2[0] = question({
+      id: "four", sequenceNumber: 6, text: "Ask four",
+      conditionalShows: [{ field: "three", operator: "neq", value: "none" }],
+    });
+    const view = await open(vi.fn());
+    type("Acme");
+    back();
+    await screen.findByText("Ask three");
+    type("none");
+    go();
+    fireEvent.click(await screen.findByRole("button", { name: /full summary/ }));
+    view.unmount();
+    const kept = () => window.sessionStorage.getItem("ra-interview-unsaved:u1:s1");
+    expect(kept()).toContain("Acme");
+    // Another page brought the question back, and answered it.
+    unsavedAnswers.finished({ id: "s1", userId: "u1", responses: [{ questionId: "four" }] });
+    expect(kept()).toContain("Acme");
+    unsavedAnswers.finished({ id: "s1", userId: "u1", responses: [{ questionId: "three" }] });
+    expect(kept()).toBeNull();
+    tier2[0] = ask("four", 6);
+  });
+
+  it("says when something entered is not saved, and when it is", async () => {
+    const told = vi.fn();
+    const view = await open();
+    view.rerender(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onUnsavedChange={told} />);
+    expect(told).toHaveBeenLastCalledWith(false);
+    answer = refused;
+    type("Tap");
+    expect(told).toHaveBeenLastCalledWith(true);
+    go();
+    expect(await screen.findByText("Not taken.")).toBeInTheDocument();
+    expect(told).toHaveBeenLastCalledWith(true);
+    answer = ({ questionId }) => saved(questionId);
+    go();
+    await screen.findByText("Interview Complete");
+    expect(told).toHaveBeenLastCalledWith(false);
+  });
+
+  it("replaces another answer to a follow-up only once it has been shown", async () => {
+    const view = await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Answer this" }));
+    fireEvent.change(followUpBox(), { target: { value: "Musty" } });
+    view.unmount();
+    const { id } = JSON.parse(window.sessionStorage.getItem("ra-interview-unsaved:u1:s1")!).followUp;
+    const theirs = {
+      questionId: `ai-suggestion-${id}`, questionText: "AI follow-up: Any smell?",
+      answer: "Strong chemical smell", revision: "theirs",
+    };
+    given = [...given, theirs];
+    answer = ({ replaces }) =>
+      replaces === "theirs"
+        ? saved(theirs.questionId)
+        : Response.json({ error: {}, current: theirs, session: session() }, { status: 409 });
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    expect(await screen.findByText(/already answered: Strong chemical smell/)).toBeInTheDocument();
+    expect(followUpBox()).toHaveValue("Musty");
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(sent.map((s) => s.replaces)).toEqual([null, "theirs"]));
   });
 
   it("says which question is on the page, going back too", async () => {

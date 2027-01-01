@@ -64,6 +64,17 @@ test("iPhone-sized NIR form keeps numbered and named rooms distinct", async ({ p
 
   await page.goto("/dashboard/inspections/new");
   await expect(page.getByRole("heading", { name: "New Inspection" })).toBeVisible();
+  const start = page.getByRole("region", { name: "Start the water claim" });
+  await expect(start).toHaveCount(0);
+  await page.getByRole("radio", { name: "Water Damage", exact: true }).click();
+  await expect(start.getByRole("textbox", { name: "Incident and first attendance" })).toHaveValue("");
+  await expect(start.getByText("Restoration scope")).toBeVisible();
+  await expect(start.getByText("Office estimate review")).toBeVisible();
+  await start.screenshot({ path: "test-results/room-identity/water-claim-start-375.png" });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await start.screenshot({ path: "test-results/room-identity/water-claim-start-1280.png" });
+  await page.setViewportSize({ width: 375, height: 812 });
+
   const type = page.locator("label").filter({ hasText: "Room Type" }).locator("..").locator("select");
   await expect(type.locator("option")).toHaveCount(17);
   const choices = await type.locator("option").allTextContents();
