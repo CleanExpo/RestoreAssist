@@ -15,7 +15,6 @@ import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import {
   MOISTURE_GUIDE_VALUES,
-  materialName,
   dryingGoalProgressMessage,
   type DryingGoalBasis,
 } from "@/lib/iicrc-dry-standards";
@@ -106,6 +105,11 @@ export async function loadSharedRoomNames(
     where: { sketch: { inspectionId } },
     select: { name: true },
   });
+  return sharedRoomNamesOf(rooms);
+}
+
+/** The same, for rooms already loaded. */
+export function sharedRoomNamesOf(rooms: ReadonlyArray<{ name: string }>): string[] {
   const seen = new Map<string, number>();
   for (const { name } of rooms) seen.set(words(name), (seen.get(words(name)) ?? 0) + 1);
   return [...seen].filter(([name, n]) => name && n > 1).map(([name]) => name).sort();
@@ -130,7 +134,7 @@ const guideEntry = (row: DryingReading) => {
 };
 
 /** One name per material: "Timber / Hardwood" and "timber" are the same entry. */
-const surface = (row: DryingReading) => materialName(row.surfaceType);
+const surface = (row: DryingReading) => guideEntry(row)?.material ?? words(row.surfaceType);
 
 const surfaceAndScale = (row: DryingReading) =>
   JSON.stringify([surface(row), meterScale(row.unit)]);
@@ -171,10 +175,14 @@ export function judgeDrying(
   // A point being dried can't be the dry material it is held to.
   const isReference = (row: DryingReading) => row.isBaseline && !row.isMonitoringPoint;
   const references = new Map<string, DryingReading>();
+  const referencedSurfaces = new Set<string>();
   const measured: DryingReading[] = [];
   for (const row of [...rows].sort(newestFirst)) {
     if (!isReference(row)) measured.push(row);
-    else if (!scaleUnclear(row) && surface(row)) {
+    else if (surface(row)) {
+      // Known to have a goal of its own, even when nobody recorded its scale.
+      referencedSurfaces.add(surface(row));
+      if (scaleUnclear(row)) continue;
       const kept = references.get(surfaceAndScale(row));
       // Two references taken at the same time: the drier one is the stricter goal.
       if (!kept || (sameTime(kept, row) && row.moistureLevel < kept.moistureLevel)) {
@@ -182,7 +190,6 @@ export function judgeDrying(
       }
     }
   }
-  const referencedSurfaces = new Set([...references.values()].map(surface));
 
   /** A typed name that two rooms share doesn't say which room was measured. */
   const roomUnclear = (row: DryingReading) =>
@@ -225,7 +232,7 @@ export function judgeDrying(
     let goal: JudgedPoint["goal"] = null;
     if (scaleUnclear(row)) goal = null;
     else if (reference) goal = { target: reference.moistureLevel, basis: "reference" };
-    // A reference on the other scale means this material needs one on this scale.
+    // A reference on the other scale, or on one nobody recorded, means this material needs one on this scale.
     else if (!referencedSurfaces.has(surface(row))) {
       const target = guideFor(row, stored);
       if (target !== null) goal = { target, basis: "guide" };

@@ -226,18 +226,6 @@ export function pickReferenceReadings(
 }
 
 /**
- * RA-9362: one name per material. "Timber / Hardwood" and "timber" are the same
- * guide entry; anything the guide doesn't name keeps the words typed.
- */
-export function materialName(surfaceType: string | null | undefined): string {
-  const typed = materialKey(surfaceType).replace(/\s+/g, " ");
-  const named = MOISTURE_GUIDE_VALUES.find(
-    (g) => g.material !== "other" && (g.material === typed || g.label.toLowerCase() === typed),
-  );
-  return named?.material ?? typed;
-}
-
-/**
  * RA-9362: the references a reading can fairly be held to, which are those taken
  * on its own meter scale. `onlyOnAnotherScale` means the material has a goal of
  * its own, but nobody knows what it is on this scale, so neither that number nor
@@ -248,16 +236,11 @@ export function referencesOnScale(
   reading: { surfaceType: string; unit: string | null | undefined },
 ): { references: Record<string, number>; onlyOnAnotherScale: boolean } {
   const scale = meterScale(reading.unit);
-  const material = materialName(reading.surfaceType);
-  const ofMaterial = readings
-    .filter((r) => materialName(r.surfaceType) === material)
-    // Under the name this reading uses, which is how its goal is looked up.
-    .map((r) => ({ ...r, surfaceType: reading.surfaceType }));
-  const references = pickReferenceReadings(ofMaterial.filter((r) => meterScale(r.unit) === scale));
+  const references = pickReferenceReadings(readings.filter((r) => meterScale(r.unit) === scale));
   const key = materialKey(reading.surfaceType);
   return {
     references,
-    onlyOnAnotherScale: !(key in references) && key in pickReferenceReadings(ofMaterial),
+    onlyOnAnotherScale: !(key in references) && key in pickReferenceReadings(readings),
   };
 }
 

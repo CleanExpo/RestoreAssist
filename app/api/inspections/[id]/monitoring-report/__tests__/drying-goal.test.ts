@@ -192,12 +192,22 @@ describe("the headline covers every spot, not only the last day's (RA-9362)", ()
     }
   });
 
-  it("a WME reading with no reference never improves on the last day's answer", async () => {
+  it("a WME reading with no reference is never called dry", async () => {
     const low = { surfaceType: "timber", unit: "WME" };
     const wet = reading({ ...low, id: "wet", moistureLevel: 40, recordedAt: day("2") });
     const dry = reading({ ...low, id: "dry", moistureLevel: 8, recordedAt: new Date("2026-11-02T10:00:00Z") });
     expect((await report([wet, dry])).overallDryingStatus).toBe("PROGRESSING");
-    expect((await report([dry])).overallDryingStatus).toBe("ACHIEVED");
+    expect((await report([dry])).overallDryingStatus).toBe("PROGRESSING");
+  });
+
+  it("a room whose goal can't be known isn't cleared by another room's last day", async () => {
+    const r = await report([
+      { ...reference("Timber / Hardwood", null), moistureLevel: 25 },
+      reading({ id: "lounge", surfaceType: "timber", unit: null, moistureLevel: 22, recordedAt: day("2") }),
+      reading({ id: "hall", location: "Hall", surfaceType: "carpet", unit: "PERCENT_MC", moistureLevel: 1, recordedAt: day("3") }),
+    ]);
+    expect(r.dailyLogs.at(-1).dryingStatus).toBe("ACHIEVED");
+    expect(r.overallDryingStatus).toBe("PROGRESSING");
   });
 
   it("a reference with no scale that is drier than the guide still holds the headline back", async () => {
@@ -206,7 +216,7 @@ describe("the headline covers every spot, not only the last day's (RA-9362)", ()
     expect(r.overallDryingStatus).toBe("PROGRESSING");
   });
 
-  it("holds a room with nothing to compare it to against the daily log's goal", async () => {
+  it("a room with nothing to compare it to holds the headline back", async () => {
     const wme = { surfaceType: "timber", unit: "WME" };
     const r = await report([
       reading({ ...wme, id: "wet", location: "Bath", moistureLevel: 40, recordedAt: day("2") }),

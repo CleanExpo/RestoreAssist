@@ -10,7 +10,7 @@ const FIVE_DAYS_AGO = new Date("2026-06-30T00:00:00Z");
 
 describe("buildDryingTimeline", () => {
   it("marks an area on-track when the latest reading tracks the expected target curve", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas: [{ id: "area_1", roomZoneId: "Master Bedroom" }],
       readings: [
         {
@@ -42,13 +42,13 @@ describe("buildDryingTimeline", () => {
       isBaseline: false, unit: null, invalidatedAt: null,
     });
     const complete = (...readings: ReturnType<typeof at>[]) =>
-      isAreaAtDryingGoal(buildDryingTimeline({ areas: [{ id: "a", roomZoneId: "Lounge" }], readings, now: NOW })[0]);
+      isAreaAtDryingGoal(buildDryingTimeline({ sharedRoomNames: [], areas: [{ id: "a", roomZoneId: "Lounge" }], readings, now: NOW })[0]);
     expect(complete(at("Subsurface", 40, FIVE_DAYS_AGO), at("Surface", 1, NOW))).toBe(false);
     expect(complete(at("Surface", 40, FIVE_DAYS_AGO), at("Surface", 1, NOW))).toBe(true);
   });
 
   it("flags an area needs-attention when it sits well above the expected target curve", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas: [{ id: "area_1", roomZoneId: "Master Bedroom" }],
       readings: [
         {
@@ -72,7 +72,7 @@ describe("buildDryingTimeline", () => {
   });
 
   it("marks an area on-track and complete once the latest reading is at or below the dry standard", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas: [{ id: "area_1", roomZoneId: "Master Bedroom" }],
       readings: [
         {
@@ -98,7 +98,7 @@ describe("buildDryingTimeline", () => {
   });
 
   it("omits areas with no moisture readings yet", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas: [
         { id: "area_1", roomZoneId: "Master Bedroom" },
         { id: "area_2", roomZoneId: "Hallway" },
@@ -119,7 +119,7 @@ describe("buildDryingTimeline", () => {
   });
 
   it("judges each material in an area on its own reading, not the most common material's model", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas: [{ id: "area_1", roomZoneId: "Kitchen" }],
       readings: [
         {
@@ -156,7 +156,7 @@ describe("buildDryingTimeline", () => {
   // said "drying complete". Plasterboard's own goal is 1.5%; timber has not
   // been re-read below its goal either.
   it("does not show drying complete when the latest reading meets only another material's goal", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas: [{ id: "area_1", roomZoneId: "Lounge" }],
       readings: [
         {
@@ -208,7 +208,7 @@ describe("buildDryingTimeline", () => {
       },
     ];
 
-    const plasterboardStillWet = buildDryingTimeline({
+    const plasterboardStillWet = buildDryingTimeline({ sharedRoomNames: [],
       areas: [{ id: "area_1", roomZoneId: "Lounge" }],
       readings: [
         ...base,
@@ -223,7 +223,7 @@ describe("buildDryingTimeline", () => {
     });
     expect(isAreaAtDryingGoal(plasterboardStillWet[0])).toBe(false);
 
-    const bothDry = buildDryingTimeline({
+    const bothDry = buildDryingTimeline({ sharedRoomNames: [],
       areas: [{ id: "area_1", roomZoneId: "Lounge" }],
       readings: [
         ...base,
@@ -242,7 +242,7 @@ describe("buildDryingTimeline", () => {
 
   it("defaults to Category 2 / Class 2 when no drying goal target has been set", () => {
     expect(() =>
-      buildDryingTimeline({
+      buildDryingTimeline({ sharedRoomNames: [],
         areas: [{ id: "area_1", roomZoneId: "Master Bedroom" }],
         readings: [
           {
@@ -261,7 +261,7 @@ describe("buildDryingTimeline", () => {
 
   it("never exposes raw moisture readings, thresholds, or percentages in the curated output", () => {
     const rawMoistureValues = [37.42, 68.91];
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas: [
         { id: "area_1", roomZoneId: "Master Bedroom" },
         { id: "area_2", roomZoneId: "Lounge" },
@@ -338,7 +338,7 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
   const areas = [{ id: "area_k", roomZoneId: "Kitchen" }];
 
   it("is not complete while a material is under the guide value but above its own reference reading", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas,
       readings: [
         ref("timber", 12),
@@ -355,7 +355,7 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
   });
 
   it("is complete once every material is at its own reference reading", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas,
       readings: [
         ref("timber", 12),
@@ -372,7 +372,7 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
   });
 
   it("falls back to the guide value only for the material with no reference", () => {
-    const states = buildDryingTimeline({
+    const states = buildDryingTimeline({ sharedRoomNames: [],
       areas,
       readings: [
         ref("timber", 12), // plasterboard has no reference
@@ -400,7 +400,7 @@ describe("buildDryingTimeline - meter scales and depth labels (RA-9362)", () => 
     ...over,
   });
   const label = (...readings: ReturnType<typeof row>[]) =>
-    buildDryingTimeline({ areas: [{ id: "h", roomZoneId: "Hall" }], readings, now: NOW })[0].estimateLabel;
+    buildDryingTimeline({ sharedRoomNames: [], areas: [{ id: "h", roomZoneId: "Hall" }], readings, now: NOW })[0].estimateLabel;
 
   it("a dry reading on one meter scale never finishes a wet one on the other", () => {
     const refs = ["WME", "PERCENT_MC"].map((unit) =>
@@ -429,7 +429,10 @@ describe("buildDryingTimeline - meter scales and depth labels (RA-9362)", () => 
   it.each(["PERCENT_MC", "WME"])("a %s reading isn't dry by the guide when its reference names no scale", (unit) => {
     const ref = row(10, FIVE_DAYS_AGO, { location: "Hallway", isBaseline: true, unit: null });
     expect(label(ref, row(15, NOW, { unit }))).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
-    expect(label(row(15, NOW, { unit }))).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+    // The guide's values aren't WME figures, so without a reference WME is never called dry.
+    const alone = label(row(15, NOW, { unit }));
+    if (unit === "WME") expect(alone).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+    else expect(alone).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
   });
 
   it.each([
@@ -449,5 +452,76 @@ describe("buildDryingTimeline - meter scales and depth labels (RA-9362)", () => 
     expect(label(row(40, FIVE_DAYS_AGO, { surfaceType: "Timber / Hardwood" }), row(8, NOW))).toBe(
       DRY_COMPLETE_ESTIMATE_LABEL,
     );
+  });
+
+  // What the client is told and what can be signed come from one judge.
+  it.each([
+    ["an older wet reading at another pin", [[40, { mapX: 0.1, mapY: 0.1 }], [7, { mapX: 0.9, mapY: 0.1 }]], false],
+    ["the same pin read again", [[40, { mapX: 0.1, mapY: 0.1 }], [7, { mapX: 0.1, mapY: 0.1 }]], true],
+    ["plasterboard under its two names, still over its guide", [[21, { surfaceType: "Plasterboard / Drywall" }], [9, { surfaceType: "plasterboard" }]], false],
+    ["timber under its two names, under its guide", [[25, { surfaceType: "Timber / Hardwood" }], [17, { surfaceType: "timber" }]], true],
+    ["WME readings with no WME reference", [[30, { unit: "WME" }], [17, { unit: "WME" }]], false],
+    ["a later reading with no meter scale", [[8, {}], [7, { unit: null, depth: "Subsurface" }]], false],
+  ] as Array<[string, Array<[number, object]>, boolean]>)("%s", (_what, readings, complete) => {
+    const rows = readings.map(([level, over], i) => row(level, i ? NOW : FIVE_DAYS_AGO, over));
+    expect(label(...rows) === DRY_COMPLETE_ESTIMATE_LABEL).toBe(complete);
+  });
+
+  it("two readings taken at one moment: the wetter one stands, in either order", () => {
+    const wet = row(40, NOW);
+    const dry = row(7, NOW, { surfaceType: "Timber / Hardwood" });
+    for (const rows of [[wet, dry], [dry, wet]]) expect(label(...rows)).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+  });
+
+  it("two references taken at one moment: the stricter one is the goal, in either order", () => {
+    const ref = (level: number, surfaceType: string) =>
+      row(level, FIVE_DAYS_AGO, { location: "Hallway", isBaseline: true, isMonitoringPoint: false, surfaceType });
+    const refs = [ref(7, "timber"), ref(18, "Timber / Hardwood")];
+    for (const pair of [refs, [...refs].reverse()]) {
+      expect(label(...pair, row(12, NOW))).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+    }
+  });
+
+  it("a wet point left behind by a dry one nearby isn't called complete, or behind schedule", () => {
+    const [state] = buildDryingTimeline({
+      areas: [{ id: "a", roomZoneId: "Hall" }],
+      sharedRoomNames: [],
+      readings: [row(40, FIVE_DAYS_AGO, { mapX: 0.1, mapY: 0.1 }), row(7, NOW, { mapX: 0.9, mapY: 0.1 })],
+      now: NOW,
+    });
+    expect(isAreaAtDryingGoal(state)).toBe(false);
+    expect(state.status).toBe("on-track");
+  });
+});
+
+describe("buildDryingTimeline - what the sign-off knows, the client's view knows (RA-9362)", () => {
+  const reading = (id: string, moistureLevel: number, recordedAt: Date, over: object = {}) => ({
+    id, location: "Hall", surfaceType: "timber", depth: "Surface", moistureLevel, recordedAt,
+    isBaseline: false, isMonitoringPoint: true, unit: "PERCENT_MC", invalidatedAt: null, ...over,
+  });
+  const complete = (over: object) =>
+    buildDryingTimeline({
+      areas: [{ id: "h", roomZoneId: "Hall" }], readings: [], sharedRoomNames: [], now: NOW, ...over,
+    })[0].estimateLabel === DRY_COMPLETE_ESTIMATE_LABEL;
+
+  it("goes by the goal kept with the job", () => {
+    const readings = [reading("a", 20, NOW)];
+    expect(complete({ readings })).toBe(false);
+    expect(complete({ readings, materialTargets: { timber: 21 } })).toBe(true);
+  });
+
+  it("a dry reading can't finish a wet one when two rooms share the name", () => {
+    const readings = [reading("a", 40, FIVE_DAYS_AGO), reading("b", 8, NOW)];
+    expect(complete({ readings })).toBe(true);
+    expect(complete({ readings, sharedRoomNames: ["hall"] })).toBe(false);
+  });
+
+  it("goes by the technician's answer that a later reading is the same point", () => {
+    const readings = [
+      reading("a", 40, FIVE_DAYS_AGO, { mapX: 0.1, mapY: 0.1 }),
+      reading("b", 8, NOW, { mapX: 0.9, mapY: 0.1 }),
+    ];
+    expect(complete({ readings })).toBe(false);
+    expect(complete({ readings, finalReadingsSnapshot: { measuredAgain: { a: "b" } } })).toBe(true);
   });
 });
