@@ -9,7 +9,8 @@
  *     - Admin recording of per-claim cost data (CLAIM-002)
  *
  * GET /api/pilot/observations
- *   Returns all recorded observations (admin only).
+ *   Returns the figures of all recorded observations (RestoreAssist staff only).
+ *   Never the notes, the context, the job or who recorded it (RA-9330).
  *   Grouped by claim for quick inspection.
  *
  * CLAIM-007 (cycle time) is auto-derived from completed inspections.
@@ -17,7 +18,7 @@
  *
  * Authentication:
  *   - POST: any authenticated user (technician survey) or ADMIN
- *   - GET: ADMIN role only
+ *   - GET: RestoreAssist staff only
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -144,9 +145,9 @@ export async function GET(request: NextRequest) {
     const auth = await verifyAdminFromDb(session);
     if (auth.response) return auth.response;
     // Tenant ADMIN is every self-registered owner (RA-7592). The filter below
-    // starts empty, so this returns every observation on the platform —
-    // including the free-text notes and the context Json, which carries
-    // adjuster and company names. Platform-support staff only.
+    // starts empty, so this spans every business: staff only, figures only.
+    // The notes and context carry adjuster and company names, and the job and
+    // recorder ids point at one customer, so none of them is read (RA-9330).
     const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
@@ -160,6 +161,14 @@ export async function GET(request: NextRequest) {
 
     const observations = await prisma.pilotObservation.findMany({
       where,
+      select: {
+        id: true,
+        claimId: true,
+        observationType: true,
+        value: true,
+        group: true,
+        createdAt: true,
+      },
       orderBy: { createdAt: "desc" },
       take: MAX_PILOT_OBSERVATIONS,
     });

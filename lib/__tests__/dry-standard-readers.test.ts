@@ -67,7 +67,7 @@ describe("kind 2: one rule for which readings count", () => {
   });
 
   it("the portal timeline ignores invalidated readings", () => {
-    const [state] = buildDryingTimeline({
+    const [state] = buildDryingTimeline({ sharedRoomNames: [],
       areas: [{ id: "a1", roomZoneId: "Lounge" }],
       now: t("2026-11-05T00:00:00Z"),
       readings: [

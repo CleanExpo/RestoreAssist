@@ -44,6 +44,12 @@ function invoice(
   };
 }
 
+/** Each invoice's money, in one payment on the day it was paid. */
+const paymentsFor = (invoices: ReturnType<typeof invoice>[]) =>
+  invoices.flatMap(({ id, amountPaid, paidDate }) =>
+    paidDate ? [{ id: `pay-${id}`, invoiceId: id, amount: amountPaid, paymentDate: paidDate }] : [],
+  );
+
 const INVOICES = [
   invoice("i1", "admin-a", "PAID", 100000, NOV, { paidDate: NOV }),
   invoice("i2", "manager-a", "SENT", 20000, NOV, { amountDue: 20000, dueDate: PAST }),
@@ -72,7 +78,7 @@ async function analyticsFor(userId: string) {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
-  seed({ user: USERS, invoice: INVOICES });
+  seed({ user: USERS, invoice: INVOICES, invoicePayment: paymentsFor(INVOICES) });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -99,6 +105,18 @@ describe("GET /api/invoices/analytics organisation reach (RA-8146)", () => {
       });
     },
   );
+
+  it("counts money received on the last day of the month, all of that day and no later", async () => {
+    vi.setSystemTime(new Date(2026, 10, 30, 23, 30));
+    const paid = (id: string, paidDate: Date) => invoice(id, "admin-a", "PAID", 5000, NOV, { paidDate });
+    const invoices = [
+      paid("p1", new Date(2026, 10, 30, 0, 0)),
+      paid("p2", new Date(2026, 10, 30, 23, 0)),
+      paid("p3", new Date(2026, 11, 1, 0, 0)),
+    ];
+    seed({ user: USERS, invoice: invoices, invoicePayment: paymentsFor(invoices) });
+    expect((await analyticsFor("admin-a")).stats.paidThisMonth).toBe(10000);
+  });
 
   // RA-8494: invoice analytics are money in their entirety; a technician is
   // refused, even for invoices they created (D-023 amendment RA-8494).
@@ -138,4 +156,35 @@ describe("GET /api/invoices/analytics organisation reach (RA-8146)", () => {
     // between two of them could land in both months or neither.
     expect(options).toEqual({ isolationLevel: "RepeatableRead" });
   });
+});
+
+it("counts a payment received on the last day of the month, and not one from the next", async () => {
+  const lastDay = new Date(2026, 10, 30, 14);
+  vi.setSystemTime(lastDay);
+  const invoices = [
+    invoice("last", "admin-a", "PAID", 800, NOV, { paidDate: lastDay }),
+    invoice("next", "admin-a", "PAID", 50, NOV, { paidDate: new Date(2026, 11, 1) }),
+  ];
+  seed({ user: USERS, invoice: invoices, invoicePayment: paymentsFor(invoices) });
+  expect((await analyticsFor("admin-a")).stats.paidThisMonth).toBe(800);
+});
+
+it("counts each part payment in the month it came, and none of a refunded invoice", async () => {
+  const invoices = [
+    invoice("parts", "admin-a", "PAID", 900, NOV, { paidDate: NOV }),
+    invoice("half", "admin-a", "PARTIALLY_PAID", 1000, NOV),
+    invoice("back", "admin-a", "REFUNDED", 70, NOV),
+  ];
+  const pay = (id: string, invoiceId: string, amount: number, paymentDate: Date) => ({ id, invoiceId, amount, paymentDate });
+  seed({
+    user: USERS,
+    invoice: invoices,
+    invoicePayment: [
+      pay("1", "parts", 600, PAST),
+      pay("2", "parts", 300, NOV),
+      pay("3", "half", 40, NOV),
+      pay("4", "back", 70, NOV),
+    ],
+  });
+  expect((await analyticsFor("admin-a")).stats.paidThisMonth).toBe(340);
 });

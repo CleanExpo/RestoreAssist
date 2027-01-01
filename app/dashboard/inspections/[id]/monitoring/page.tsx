@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { MeterPhotoCapture } from "@/components/inspection/MeterPhotoCapture";
+import DryingGoalPanel from "@/components/inspection/DryingGoalPanel";
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
 import DryingProgressChart from "@/components/inspection/DryingProgressChart";
 
@@ -144,13 +145,18 @@ export default function MonitoringPage({
   const [error, setError] = useState<string | null>(null);
   // RA-8229: bumped when a meter photo is accepted, so the log reloads.
   const [reloadKey, setReloadKey] = useState(0);
+  // A second photo can be sent before the first has landed, so count them.
+  const [readingsInFlight, setReadingsInFlight] = useState(0);
 
   useEffect(() => {
+    // A late answer about another job must never land on this one.
+    let left = false;
     async function load() {
       try {
         const res = await fetch(`/api/inspections/${id}/monitoring-report`);
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
+          if (left) return;
           setError(
             apiErrorMessage(data) ??
               "Failed to load monitoring report",
@@ -158,17 +164,22 @@ export default function MonitoringPage({
           return;
         }
         const data = (await res.json()) as { report: MonitoringReport };
+        if (left) return;
         setReport(data.report);
+        setError(null);
       } catch {
-        setError("Network error — could not load report");
+        if (!left) setError("Network error — could not load report");
       } finally {
-        setLoading(false);
+        if (!left) setLoading(false);
       }
     }
     void load();
+    return () => {
+      left = true;
+    };
   }, [id, reloadKey]);
 
-  if (loading) {
+  if (loading || (!error && report && report.inspectionId !== id)) {
     return (
       <div className="flex items-center justify-center py-24">
         <Loader2 className="animate-spin text-brand-harbour-500" size={28} />
@@ -176,7 +187,8 @@ export default function MonitoringPage({
     );
   }
 
-  if (error || !report) {
+  // A failed reload keeps the page: a meter photo still being saved lives on it.
+  if (!report || report.inspectionId !== id) {
     return (
       <div className="space-y-4 p-6">
         <button
@@ -288,6 +300,22 @@ export default function MonitoringPage({
         </Card>
       </div>
 
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive-subtle-foreground/30 bg-destructive-subtle p-4 text-sm text-destructive-subtle-foreground"
+        >
+          <p>The drying log below may be out of date. {error}</p>
+          <button
+            type="button"
+            onClick={() => setReloadKey((key) => key + 1)}
+            className="min-h-[44px] font-medium underline"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+
       {/* ── Photo-to-reading (RA-8229) ── */}
       {/* A photo of the moisture meter becomes a recorded reading on this job,
           confirmed by the technician before it is saved, right beside the
@@ -303,9 +331,21 @@ export default function MonitoringPage({
             inspectionId={id}
             mode="moisture"
             onReadingAccepted={() => setReloadKey((key) => key + 1)}
+            onReadingInFlight={(inFlight) => {
+              setReadingsInFlight((n) => n + (inFlight ? 1 : -1));
+              if (!inFlight) setReloadKey((key) => key + 1);
+            }}
           />
         </CardContent>
       </Card>
+
+      {/* ── Drying goal and sign-off (RA-8804) ── */}
+      <DryingGoalPanel
+        inspectionId={id}
+        areas={report.affectedAreas ?? []}
+        readingsVersion={reloadKey}
+        savingReading={readingsInFlight > 0}
+      />
 
       {/* ── Empty state ── */}
       {!hasReadings && (

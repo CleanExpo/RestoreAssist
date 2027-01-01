@@ -237,3 +237,28 @@ describe("POST /api/inspections/[id]/moisture — vision-extracted reading", () 
     expect(moistureCreate).not.toHaveBeenCalled();
   });
 });
+
+describe("POST /api/inspections/[id]/moisture — a reading that waited for signal", () => {
+  const post = (takenAt?: string) => {
+    const request = postRequest(ocrBody());
+    if (takenAt !== undefined) request.headers.set("x-restoreassist-taken-at", takenAt);
+    return POST(request, { params });
+  };
+
+  it("keeps the time it was taken, so it can't pass for newer than a later reading", async () => {
+    const takenAt = Date.now() - 200 * 24 * 60 * 60 * 1000;
+    expect((await post(String(takenAt))).status).toBe(201);
+    expect(moistureCreate.mock.calls.at(-1)![0].data.recordedAt).toEqual(new Date(takenAt));
+  });
+
+  it("keeps the time it arrived when it was sent at once", async () => {
+    expect((await post()).status).toBe(201);
+    expect(moistureCreate.mock.calls.at(-1)![0].data).not.toHaveProperty("recordedAt");
+  });
+
+  it("refuses a time that can't be right instead of calling the reading fresh", async () => {
+    moistureCreate.mockClear();
+    expect((await post(String(Date.now() + 60 * 60 * 1000))).status).toBe(400);
+    expect(moistureCreate).not.toHaveBeenCalled();
+  });
+});

@@ -203,9 +203,13 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
   });
 
   it("queues on a network error even when navigator.onLine reports true", async () => {
-    operationFetch.mockRejectedValue(
-      new TypeError("Failed to fetch"),
-    );
+    // The request hangs for four minutes before it fails (RA-9362).
+    const pressed = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    operationFetch.mockImplementation(async () => {
+      clock.mockReturnValue(pressed + 4 * 60_000);
+      throw new TypeError("Failed to fetch");
+    });
 
     render(<QuickMoistureEntry inspectionId={INSPECTION_ID} />);
     enterWalkthroughReading();
@@ -220,6 +224,11 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     const pending = await getPendingEntries(INSPECTION_ID);
     expect(pending).toHaveLength(1);
     expect(pending[0].type).toBe("moisture-reading");
+    expect(Date.parse(pending[0].takenAt!) - pressed).toBeLessThan(60_000);
+    expect(pending[0].clockOffsetMs).toBeDefined();
+    // The first try already said when Save was pressed.
+    const sent = new Headers(operationFetch.mock.calls.at(-1)![1]?.headers).get("x-restoreassist-taken-at");
+    expect(Math.abs(Number(sent) - pressed)).toBeLessThan(60_000);
   });
 
   it("posts directly when online and the route succeeds (regression guard)", async () => {
@@ -238,6 +247,37 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     );
     expect(screen.queryByText(/Save failed\. Check the value/i)).not.toBeInTheDocument();
     await expect(getPendingEntries(INSPECTION_ID)).resolves.toHaveLength(0);
+  });
+
+  it("saves the meter scale that was picked, and none when none was (RA-8804)", async () => {
+    operationFetch.mockImplementation(async () => new Response("{}", { status: 201 }));
+    render(<QuickMoistureEntry inspectionId={INSPECTION_ID} />);
+    const sent = () => operationFetch.mock.calls.filter(([url]) => String(url).endsWith("/moisture"));
+    enterWalkthroughReading();
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(JSON.parse(String(sent()[0][1].body))).not.toHaveProperty("unit");
+    await screen.findByRole("button", { name: "Saved" });
+    fireEvent.click(screen.getByRole("button", { name: "% MC scale" }));
+    fireEvent.click(screen.getByRole("button", { name: "1" }));
+    expect(screen.getByText("dry")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "WME scale" }));
+    // The guide is a moisture content, so it can't judge a WME reading at all.
+    expect(screen.queryByText(/^Guide for/)).toBeNull();
+    expect(screen.queryByText(/^(dry|drying|wet)$/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save Reading" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(JSON.parse(String(sent()[1][1].body))).toMatchObject({ unit: "WME", moistureLevel: 1 });
+  });
+
+  it("a monitoring point can't also be its own reference (RA-8804)", async () => {
+    operationFetch.mockImplementation(async () => new Response("{}", { status: 201 }));
+    render(<QuickMoistureEntry inspectionId={INSPECTION_ID} />);
+    fireEvent.click(screen.getByRole("button", { name: "Baseline ref" }));
+    fireEvent.click(screen.getByRole("button", { name: "Monitoring point" }));
+    enterWalkthroughReading();
+    const sent = () => operationFetch.mock.calls.filter(([url]) => String(url).endsWith("/moisture"));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(JSON.parse(String(sent()[0][1].body))).toMatchObject({ isBaseline: false, isMonitoringPoint: true });
   });
 
   it("queues when the moisture route returns a 5xx", async () => {

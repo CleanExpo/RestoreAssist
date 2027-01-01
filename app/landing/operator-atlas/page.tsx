@@ -1,6 +1,7 @@
 "use client";
 
 import { outfit, jakarta } from "@/app/fonts/landing";
+import { MarketingChoicePanel } from "@/components/landing/home/MarketingChoicePanel";
 import { LandingNav, LandingFooter } from "@/components/landing/home";
 import { OperatorAtlasLanding } from "@/components/landing/concepts/operator-atlas/OperatorAtlasLanding";
 
@@ -13,6 +14,7 @@ export default function OperatorAtlasPage() {
       <main id="main-content">
         <OperatorAtlasLanding />
       </main>
+      <MarketingChoicePanel />
       <LandingFooter />
     </div>
   );

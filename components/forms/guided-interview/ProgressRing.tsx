@@ -6,7 +6,6 @@
 
 "use client";
 
-import { useCallback } from "react";
 import { Lock } from "lucide-react";
 import {
   Tooltip,
@@ -22,8 +21,17 @@ interface ProgressRingProps {
   tier: number;
   onQuestionSelect?: (questionId: string) => void;
   allQuestions?: Question[];
-  userTierLevel?: "STANDARD" | "PREMIUM" | "ENTERPRISE";
-  onUpgrade?: () => void;
+  /** Whether the answers so far mean a question is asked. */
+  isAsked?: (question: Question) => boolean;
+  onUpgrade?: (tier: number) => void;
+}
+
+/** Which part of the interview a question belongs to. */
+export function tierOf(question: Question | null): number {
+  const place = question?.sequenceNumber;
+  if (!place || place <= 5) return 1;
+  if (place <= 8) return 2;
+  return place <= 13 ? 3 : 4;
 }
 
 /**
@@ -36,32 +44,13 @@ export function ProgressRing({
   tier,
   onQuestionSelect,
   allQuestions = [],
-  userTierLevel = "STANDARD",
+  isAsked = () => true,
   onUpgrade,
 }: ProgressRingProps) {
-  // Determine max unlocked tier based on subscription
-  const maxUnlockedTier =
-    userTierLevel === "ENTERPRISE" ? 4 : userTierLevel === "PREMIUM" ? 3 : 2;
+  const questionsIn = (tierNum: number) =>
+    allQuestions.filter((q) => tierOf(q) === tierNum);
 
   const percentage = total > 0 ? (current / total) * 100 : 0;
-
-  /**
-   * Get tier boundaries
-   */
-  const getTierBoundaries = (tierNum: number): [number, number] => {
-    switch (tierNum) {
-      case 1:
-        return [0, 5]; // Tier 1: questions 1-5
-      case 2:
-        return [5, 8]; // Tier 2: questions 6-8
-      case 3:
-        return [8, 13]; // Tier 3: questions 9-13
-      case 4:
-        return [13, 999]; // Tier 4: questions 14+
-      default:
-        return [0, 999];
-    }
-  };
 
   /**
    * Get tier color
@@ -102,31 +91,11 @@ export function ProgressRing({
   /**
    * Handle tier click
    */
-  const handleTierClick = useCallback(
-    (tierNum: number) => {
-      if (!onQuestionSelect || allQuestions.length === 0) return;
-
-      // Find first question in tier
-      const [minSeq, maxSeq] = getTierBoundaries(tierNum);
-      const tierQuestion = allQuestions.find(
-        (q) =>
-          q.sequenceNumber &&
-          q.sequenceNumber >= minSeq &&
-          q.sequenceNumber <= maxSeq &&
-          (current === 0 || // Always allow first tier
-            allQuestions.findIndex((aq) => aq.id === q.id) <=
-              allQuestions.findIndex(
-                (aq) => aq.id === allQuestions[current - 1]?.id || "",
-              )), // Or if in past
-      );
-
-      if (tierQuestion) {
-        onQuestionSelect(tierQuestion.id);
-      }
-    },
-    [onQuestionSelect, allQuestions, current],
-  );
-
+  const handleTierClick = (tierNum: number) => {
+    const first = questionsIn(tierNum).find(isAsked);
+    // The page decides whether it can be gone back to yet.
+    if (first) onQuestionSelect?.(first.id);
+  };
 
   return (
     <TooltipProvider>
@@ -203,14 +172,10 @@ export function ProgressRing({
         {/* Tier indicators */}
         <div className="flex gap-1">
           {[1, 2, 3, 4].map((tierNum) => {
-            const [minSeq, maxSeq] = getTierBoundaries(tierNum);
-            const tierQuestions = allQuestions.filter(
-              (q) =>
-                q.sequenceNumber &&
-                q.sequenceNumber >= minSeq &&
-                q.sequenceNumber <= maxSeq,
-            );
-            const isLocked = tierNum > maxUnlockedTier;
+            const tierQuestions = questionsIn(tierNum);
+            // The plan decided which questions this interview has. One with
+            // some of a tier's has that tier.
+            const isLocked = allQuestions.length > 0 && tierQuestions.length === 0;
 
             return (
               <Tooltip key={tierNum}>
@@ -218,7 +183,7 @@ export function ProgressRing({
                   <button
                     onClick={() =>
                       isLocked && onUpgrade
-                        ? onUpgrade()
+                        ? onUpgrade(tierNum)
                         : handleTierClick(tierNum)
                     }
                     disabled={!onQuestionSelect && !isLocked}
@@ -252,7 +217,7 @@ export function ProgressRing({
                       </p>
                     ) : (
                       <p className="text-xs text-muted-foreground">
-                        {tierQuestions.length} questions
+                        {tierQuestions.filter(isAsked).length} questions
                         {tierNum < tier && ` (Completed)`}
                       </p>
                     )}

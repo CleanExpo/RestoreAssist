@@ -14,7 +14,7 @@
  *
  *   { upgradeRequired: true }   inactive subscription      -> subscribe
  *   { code: "ADDON_REQUIRED" }  no AI_COPILOT entitlement  -> enable the add-on
- *   PAYMENT_REQUIRED            no workspace Anthropic key -> add a key
+ *   PAYMENT_REQUIRED            no Anthropic or OpenRouter key -> add a key
  *
  * Each maps to its own call-to-action below. They must be discriminated, not
  * fallen through: telling a workspace to add an API key when the real blocker
@@ -29,6 +29,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { VoiceNoteButton } from "@/components/voice/voice-note-button";
 import { TranscriptStream } from "./TranscriptStream";
+import { LiveVoiceButton } from "./LiveVoiceButton";
 import {
   streamTurn,
   summariseHazardProposal,
@@ -36,6 +37,7 @@ import {
   type LiveTeacherToolCall,
   type TranscriptTurn,
 } from "@/lib/live-teacher/turn-stream";
+import { apiErrorMessage } from "@/lib/api-error-message";
 
 type Jurisdiction = "AU" | "NZ";
 type Gate = "subscription" | "addon" | "byok" | "session";
@@ -77,6 +79,9 @@ function deviceOsFromUserAgent(): "ios" | "android" | "web" {
   if (/Android/i.test(ua)) return "android";
   return "web";
 }
+
+export const ROOM_WALK_UTTERANCE =
+  "Walk me through the rooms. Which room is next, and what does it still need?";
 
 export function VoiceAssistant({
   inspectionId,
@@ -173,8 +178,10 @@ export function VoiceAssistant({
     return sid;
   }, [inspectionId, jurisdiction]);
 
-  const send = useCallback(async () => {
-    const utterance = input.trim();
+  // `override` lets a one-tap action (Walk the rooms) ask a fixed question
+  // without the tech typing it. The tech still started it by tapping.
+  const send = useCallback(async (override?: string) => {
+    const utterance = (override ?? input).trim();
     if (!utterance || busy) return;
     setError(null);
     setGate(null);
@@ -186,7 +193,7 @@ export function VoiceAssistant({
       { id: userId, role: "user", content: utterance },
       { id: assistantId, role: "assistant", content: "", pending: true },
     ]);
-    setInput("");
+    if (override === undefined) setInput("");
     setBusy(true);
 
     try {
@@ -313,11 +320,22 @@ export function VoiceAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ toolCallId: proposal.id }),
       });
+      const body = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error("Could not record the hazard. Please try again.");
+        // Trying these again gives the same answer, so say what it is.
+        const why = [404, 409, 422].includes(res.status) ? apiErrorMessage(body) : null;
+        throw new Error(why ?? "Could not record the hazard. Please try again.");
+      }
+      const { incidentId, hazard } = body?.data ?? {};
+      if (!incidentId || typeof hazard?.hazardType !== "string") {
+        // Cut short. Asking again never records a second one, and says what is saved.
+        throw new Error(
+          "The hazard was sent, but the answer did not arrive. Confirm it again to see what was recorded.",
+        );
       }
       setProposals((prev) => prev.filter((p) => p.id !== proposal.id));
-      const h = summariseHazardProposal(proposal.args);
+      // As it is saved, which can have been corrected since it was proposed.
+      const h = summariseHazardProposal(hazard);
       setTurns((prev) => [
         ...prev,
         {
@@ -453,15 +471,15 @@ export function VoiceAssistant({
       {gate === "byok" && (
         <Card className="border-amber-300 bg-amber-50/60 p-3 dark:border-amber-800/50 dark:bg-amber-900/10">
           <p className="text-sm text-neutral-700 dark:text-slate-200">
-            Live Teacher uses your workspace&rsquo;s own Anthropic API key. Add one
-            to continue.
+            Live Teacher uses your workspace&rsquo;s own AI key: Anthropic, or
+            OpenRouter with the model of your choice. Add one to continue.
           </p>
           <Button
             size="sm"
             className="mt-2"
             onClick={() => router.push("/dashboard/settings/ai-providers")}
           >
-            Add Anthropic key
+            Add an AI key
           </Button>
         </Card>
       )}
@@ -602,6 +620,21 @@ export function VoiceAssistant({
           {busy ? "Asking…" : "Ask"}
         </Button>
       </div>
+
+      {/* Margot room walk (founder, 17/12/2026): one tap and Margot names the
+          next room on the plan and what it still needs, read aloud so a tech
+          with an earpiece can keep working. Ask again after each room. */}
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => void send(ROOM_WALK_UTTERANCE)}
+        disabled={busy}
+      >
+        Walk the rooms
+      </Button>
+
+      {/* Live, hands-free voice on the workspace's own Gemini key (earpiece). */}
+      <LiveVoiceButton inspectionId={inspectionId} />
     </Card>
   );
 }
