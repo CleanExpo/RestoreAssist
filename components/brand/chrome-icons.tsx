@@ -427,3 +427,13 @@ export function ChromeClipboardCheck(props: GlyphProps) {
     </Glyph>
   );
 }
+
+export function ChromeDoor(props: GlyphProps) {
+  return (
+    <Glyph {...props}>
+      <path d="M3.5 20.5h17" />
+      <path d="M6 20.5V4.7a1.2 1.2 0 0 1 1.2-1.2h9.6A1.2 1.2 0 0 1 18 4.7v15.8" />
+      <path d="M14.5 11.5v1.5" />
+    </Glyph>
+  );
+}

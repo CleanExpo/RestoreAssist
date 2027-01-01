@@ -61,6 +61,7 @@ export async function GET(
           select: {
             location: true,
             surfaceType: true,
+            depth: true,
             moistureLevel: true,
             recordedAt: true,
             isBaseline: true,

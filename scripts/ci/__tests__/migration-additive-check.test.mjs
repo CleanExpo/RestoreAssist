@@ -470,3 +470,12 @@ test("workflow: a base branch without the wrapper fails closed, and the PR's own
   assert.match(r.out, /::error title=Migration additive-only::The base branch has no scripts\/ci\/check-migration-additive\.sh/);
   assert.doesNotMatch(r.out, /PR-WRAPPER-RAN/);
 });
+
+// RA-9190: a bot's edit of the PR description starts this workflow (it runs on
+// `edited`), and GitHub refuses to run it for a bot: a red check on a good PR.
+test("CodeRabbit keeps its summary out of the PR description", () => {
+  const settings = readFileSync(join(ROOT, ".coderabbit.yaml"), "utf8");
+  assert.match(settings, /^reviews:\r?\n(?:[ \t]+.*\r?\n)*?  high_level_summary_in_walkthrough: true\s*$/m);
+  assert.match(settings, /^inheritance: true\b/m);
+  assert.match(readFileSync(WORKFLOW, "utf8"), /types: \[[^\]]*\bedited\b/);
+});

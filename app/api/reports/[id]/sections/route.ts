@@ -2,10 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { withCurrentEquipment } from "@/lib/reports/report-equipment-response";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 import { claimTypeChangeRefusal } from "@/lib/claims/claim-profiles";
+import { checkReportCustomer, customerMovedRefusal, isGone } from "@/lib/reports/report-customer";
 
 export async function PATCH(
   request: NextRequest,
@@ -30,7 +32,7 @@ export async function PATCH(
     const existingReport = await prisma.report.findFirst({
       where: {
         id: id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -125,11 +127,21 @@ export async function PATCH(
       }
     });
 
-    // Update the report
-    const updatedReport = await prisma.report.update({
-      where: { id, userId: session.user.id },
-      data: updateData,
+    const own = await ownRecords(session.user.id);
+    const customer = await checkReportCustomer(request, existingReport, own, {
+      clientName: updateData.clientName,
+      shown: body.customerShown,
     });
+    if (customer.refusal) return customer.refusal;
+
+    // Update the report
+    const updatedReport = await prisma.report
+      .update({ where: { id, ...own, ...customer.where }, data: updateData })
+      .catch((error: unknown) => {
+        if (isGone(error)) return null;
+        throw error;
+      });
+    if (!updatedReport) return customerMovedRefusal(request);
 
     return NextResponse.json({
       success: true,

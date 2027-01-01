@@ -44,6 +44,7 @@
  * name rather than rest-spreading the Prisma result.
  */
 import { Prisma } from "@prisma/client";
+import { INVOICE_SELLER_USER_SELECT } from "@/lib/invoices/invoice-seller";
 
 /** Whitelisted Prisma `select` shape for the public invoice viewer. */
 export const PUBLIC_INVOICE_SELECT = {
@@ -59,6 +60,11 @@ export const PUBLIC_INVOICE_SELECT = {
   subtotalExGST: true,
   gstAmount: true,
   totalIncGST: true,
+  // Selected ONLY to work out `discountCents` and `shippingCents`, which the
+  // customer's PDF also shows. The columns themselves are never emitted.
+  discountAmount: true,
+  discountPercentage: true,
+  shippingAmount: true,
   amountPaid: true,
   amountDue: true,
   currency: true,
@@ -68,16 +74,9 @@ export const PUBLIC_INVOICE_SELECT = {
   // The public response never emits `publicToken` (see toPublicInvoiceDto).
   publicToken: true,
   publicTokenExpiresAt: true,
-  user: {
-    select: {
-      businessName: true,
-      businessABN: true,
-      businessAddress: true,
-      businessPhone: true,
-      businessEmail: true,
-      businessLogo: true,
-    },
-  },
+  // Loads the workspace owner's Business details too: the public invoice is
+  // headed by the business, not the staff member who raised it.
+  user: { select: INVOICE_SELLER_USER_SELECT },
   lineItems: {
     orderBy: { sortOrder: "asc" },
     select: {
@@ -115,6 +114,9 @@ export const PUBLIC_INVOICE_FIELD_NAMES = [
   "subtotalExGST",
   "gstAmount",
   "totalIncGST",
+  "discountCents",
+  "shippingCents",
+  "creditedCents",
   "amountPaid",
   "amountDue",
   "currency",
@@ -176,6 +178,11 @@ export interface PublicInvoiceDto {
   subtotalExGST: number;
   gstAmount: number;
   totalIncGST: number;
+  /** Taken off the lines, however it was set. 0 when there is none. */
+  discountCents: number;
+  shippingCents: number;
+  /** Credit taken off the balance. It is not a payment. */
+  creditedCents: number;
   amountPaid: number;
   amountDue: number;
   currency: string;

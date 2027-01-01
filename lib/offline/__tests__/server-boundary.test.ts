@@ -129,7 +129,7 @@ describe("offline replay server boundary", () => {
   it("serves only verified context with no-store, never client identity", async () => {
     const response = await GET(request());
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(await response.json()).toEqual({ owner: OWNER });
+    expect(await response.json()).toEqual({ owner: OWNER, serverTime: expect.any(Number) });
     mocks.session.mockResolvedValue({ user: { id: "different-session" } });
     expect((await GET(request())).status).toBe(401);
   });

@@ -52,7 +52,7 @@ export async function POST(request: NextRequest) {
   }
   const auth = await verifyAdminFromDb(session);
   if (auth.response) return auth.response;
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
 
   // RA-1592 — feature flag gate. Impersonation mints a token but the

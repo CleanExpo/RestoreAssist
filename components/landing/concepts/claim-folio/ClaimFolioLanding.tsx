@@ -96,7 +96,7 @@ export function ClaimFolioLanding() {
           <a
             key={s.id}
             href={`#${s.id}`}
-            aria-label={s.title}
+            aria-label={`${s.label} ${s.title}`}
             aria-current={active === s.id ? "true" : undefined}
             className={`font-[family-name:var(--font-landing-display)] rounded px-2 py-1.5 text-[10px] font-bold tracking-[0.14em] transition-colors ${
               active === s.id
@@ -104,7 +104,8 @@ export function ClaimFolioLanding() {
                 : "text-slate-600 hover:text-brand-navy"
             }`}
           >
-            {s.label}
+            <span aria-hidden="true">{s.label}</span>
+            <span className="sr-only"> {s.title}</span>
           </a>
         ))}
       </nav>

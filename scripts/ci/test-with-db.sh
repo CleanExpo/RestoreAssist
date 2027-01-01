@@ -71,7 +71,7 @@ fi
 STATE=$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)
 if [ "$STATE" = "true" ]; then
   echo "test:db refused: container $CONTAINER is already running (another run of this worktree?)." >&2
-  echo "If it is a leftover, remove it with: docker rm -f $CONTAINER" >&2
+  echo "If it is a leftover, remove it with: docker rm -f -v $CONTAINER" >&2
   exit 1
 elif [ -n "$STATE" ]; then
   # Stopped also covers a peer's container that is created but not yet
@@ -82,7 +82,13 @@ elif [ -n "$STATE" ]; then
     echo "test:db refused: container $CONTAINER is being started by a live run (pid ${OWNER%%.*})." >&2
     exit 1
   fi
-  docker rm -f "$CONTAINER" >/dev/null
+  # Its volume goes too, but only when the label proves this script made it:
+  # RA_CI_PG_NAME can name any container.
+  if [ -n "$OWNER" ] && [ "$OWNER" != "<no value>" ]; then
+    docker rm -f -v "$CONTAINER" >/dev/null
+  else
+    docker rm -f "$CONTAINER" >/dev/null
+  fi
 fi
 
 if [ -n "$PORT" ]; then
@@ -100,17 +106,19 @@ echo "==> Starting ephemeral Postgres ($IMAGE) as $CONTAINER"
 # run failed after creating, by this run's own label. Never by name, which a
 # concurrent run of this worktree may own (it wins the create, we get a
 # name conflict and must leave it alone).
+# -v because `docker rm -f` alone keeps the container's unnamed volume, which
+# left one database on disk per run (RA-9241).
 RUN_LABEL="ra-ci-pg.run=$$.$RANDOM.$(date +%s)"
 if ! CID=$(docker run -d --name "$CONTAINER" --label "$RUN_LABEL" \
   -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=ci \
   -p "$PUBLISH" "$IMAGE"); then
   for own in $(docker ps -aq --filter "label=$RUN_LABEL" 2>/dev/null); do
-    docker rm -f "$own" >/dev/null 2>&1 || true
+    docker rm -f -v "$own" >/dev/null 2>&1 || true
   done
   echo "test:db failed: docker run did not start $CONTAINER" >&2
   exit 1
 fi
-cleanup() { docker rm -f "$CID" >/dev/null 2>&1 || true; }
+cleanup() { docker rm -f -v "$CID" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 PORT=$(docker port "$CID" 5432/tcp | head -n 1 | sed 's/.*://')
 if ! [[ "$PORT" =~ ^[0-9]+$ ]]; then

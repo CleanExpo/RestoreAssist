@@ -92,7 +92,7 @@ describe("verifyPlatformSupportOperator", () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "");
 
     const adminAuth = await verifyAdminFromDb(ADMIN_SESSION);
-    const result = verifyPlatformSupportOperator(adminAuth);
+    const result = await verifyPlatformSupportOperator(adminAuth);
 
     expect(result.response?.status).toBe(403);
   });
@@ -101,15 +101,15 @@ describe("verifyPlatformSupportOperator", () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "different_user");
 
     const adminAuth = await verifyAdminFromDb(ADMIN_SESSION);
-    const result = verifyPlatformSupportOperator(adminAuth);
+    const result = await verifyPlatformSupportOperator(adminAuth);
 
     expect(result.response?.status).toBe(403);
   });
 
-  it("does not promote a listed USER — the allowlist is not a role", () => {
+  it("does not promote a listed USER — the allowlist is not a role", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "u_tech");
 
-    const result = verifyPlatformSupportOperator({
+    const result = await verifyPlatformSupportOperator({
       user: { id: "u_tech", role: "USER", organizationId: "org_1" },
     });
 
@@ -121,7 +121,7 @@ describe("verifyPlatformSupportOperator", () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", " other_user, operator_1 ");
 
     const adminAuth = await verifyAdminFromDb(ADMIN_SESSION);
-    const result = verifyPlatformSupportOperator(adminAuth);
+    const result = await verifyPlatformSupportOperator(adminAuth);
 
     expect(result.response).toBeUndefined();
     expect(result.user).toEqual({
@@ -134,13 +134,13 @@ describe("verifyPlatformSupportOperator", () => {
 });
 
 describe("isPlatformSupportOperator — local dev open", () => {
-  it("allows any id in development when allowlist is empty and DEV_OPEN is set", () => {
+  it("allows any id in development when allowlist is empty and DEV_OPEN is set", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "");
     vi.stubEnv("PLATFORM_SUPPORT_DEV_OPEN", "true");
     const prev = process.env.NODE_ENV;
     process.env.NODE_ENV = "development";
 
-    expect(isPlatformSupportOperator("any-admin-id")).toBe(true);
+    expect(await isPlatformSupportOperator("any-admin-id")).toBe(true);
 
     process.env.NODE_ENV = prev;
   });

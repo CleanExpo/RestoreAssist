@@ -32,6 +32,10 @@ export type TakeDecision =
  * A held subscription Stripe no longer has (resource_missing) is not running.
  * Any other failed read throws: the caller writes nothing and fails, so the
  * delivery is retried.
+ *
+ * RA-8029: a recurring add-on's entitlement row follows the same rule
+ * (fulfill-recurring-addon.ts). `isRunning` is what "running" means for the
+ * held subscription: the base plan by default, or the add-on's own test.
  */
 export async function maySubscriptionTakeAccount(
   account: {
@@ -41,6 +45,7 @@ export async function maySubscriptionTakeAccount(
   incoming: Pick<Stripe.Subscription, "id" | "status" | "created">,
   incomingRunning: boolean,
   readHeld: (subscriptionId: string) => Promise<Stripe.Subscription>,
+  isRunning: (held: Stripe.Subscription) => boolean = isLiveBaseSubscription,
 ): Promise<TakeDecision> {
   const held = account.subscriptionId;
   if (!held || held === incoming.id) return { take: true };
@@ -71,7 +76,7 @@ export async function maySubscriptionTakeAccount(
     throw err;
   }
   const heldStays =
-    isLiveBaseSubscription(heldNow) &&
+    isRunning(heldNow) &&
     (heldNow.created ?? 0) >= (incoming.created ?? 0);
   return heldStays
     ? { take: false, reason: "held-running-and-not-older" }

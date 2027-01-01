@@ -48,6 +48,23 @@ describe("detectMoistureTrendAnomalies", () => {
     });
   });
 
+  // RA-9362: a reading that waited for signal is filed by the time it was taken,
+  // so a full list would push the newest reading out.
+  it("still sees the newest rise on a job with more than 500 readings", async () => {
+    const start = Date.parse("2026-10-01T00:00:00Z");
+    const rows = Array.from({ length: 600 }, (_, i) => ({
+      id: `r${i}`,
+      location: i < 590 ? "Hall" : "Kitchen",
+      surfaceType: "timber",
+      moistureLevel: i < 590 ? 12 : 12 + (i - 589) * 3,
+      unit: "PERCENT_MC",
+      recordedAt: new Date(start + i * 12 * 3_600_000),
+    }));
+    mockFindMany.mockImplementation((async (args: { take: number }) => rows.slice(0, args.take)) as never);
+    const found = await detectMoistureTrendAnomalies("insp-big");
+    expect(JSON.stringify(found)).toContain("Kitchen");
+  });
+
   it("test 1: fewer than 3 readings → no anomalies", async () => {
     mockFindMany.mockResolvedValue([
       reading("Living Room", 60, 0),

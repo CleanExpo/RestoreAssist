@@ -1,6 +1,7 @@
 "use client";
 
 import { outfit, jakarta } from "@/app/fonts/landing";
+import { MarketingChoicePanel } from "@/components/landing/home/MarketingChoicePanel";
 import { LandingNav, LandingFooter } from "@/components/landing/home";
 import { ClaimFolioLanding } from "@/components/landing/concepts/claim-folio/ClaimFolioLanding";
 
@@ -17,6 +18,7 @@ export default function ClaimFolioPage() {
       <main id="main-content">
         <ClaimFolioLanding />
       </main>
+      <MarketingChoicePanel />
       <LandingFooter />
     </div>
   );

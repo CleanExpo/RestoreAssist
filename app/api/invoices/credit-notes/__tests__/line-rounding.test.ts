@@ -38,6 +38,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     creditNote: {
       count: vi.fn().mockResolvedValue(0),
+      findMany: vi.fn().mockResolvedValue([]),
       create: creditNoteCreate,
     },
   },
