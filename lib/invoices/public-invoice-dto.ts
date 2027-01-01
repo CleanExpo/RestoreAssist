@@ -60,6 +60,11 @@ export const PUBLIC_INVOICE_SELECT = {
   subtotalExGST: true,
   gstAmount: true,
   totalIncGST: true,
+  // Selected ONLY to work out `discountCents` and `shippingCents`, which the
+  // customer's PDF also shows. The columns themselves are never emitted.
+  discountAmount: true,
+  discountPercentage: true,
+  shippingAmount: true,
   amountPaid: true,
   amountDue: true,
   currency: true,
@@ -109,6 +114,9 @@ export const PUBLIC_INVOICE_FIELD_NAMES = [
   "subtotalExGST",
   "gstAmount",
   "totalIncGST",
+  "discountCents",
+  "shippingCents",
+  "creditedCents",
   "amountPaid",
   "amountDue",
   "currency",
@@ -170,6 +178,11 @@ export interface PublicInvoiceDto {
   subtotalExGST: number;
   gstAmount: number;
   totalIncGST: number;
+  /** Taken off the lines, however it was set. 0 when there is none. */
+  discountCents: number;
+  shippingCents: number;
+  /** Credit taken off the balance. It is not a payment. */
+  creditedCents: number;
   amountPaid: number;
   amountDue: number;
   currency: string;

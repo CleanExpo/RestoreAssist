@@ -15,6 +15,9 @@ import {
  */
 
 vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: { user: { id: "owner_1" } }, status: "authenticated" }),
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
