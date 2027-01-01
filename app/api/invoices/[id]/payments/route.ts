@@ -245,7 +245,18 @@ export async function POST(
               const newAmountPaid = invoice.amountPaid + amount;
               const newAmountDue = invoice.amountDue - amount;
               const newStatus = newAmountDue === 0 ? "PAID" : "PARTIALLY_PAID";
-              const paidAt = newAmountDue === 0 ? new Date() : invoice.paidDate;
+              const paymentDate = paidOn ?? new Date();
+              // Paid in full on the day the last of the money came, which isn't
+              // always the day it was written down.
+              let paidAt = invoice.paidDate;
+              if (newAmountDue === 0) {
+                const { _max } = await tx.invoicePayment.aggregate({
+                  where: { invoiceId: id },
+                  _max: { paymentDate: true },
+                });
+                const last = _max.paymentDate;
+                paidAt = last && last > paymentDate ? last : paymentDate;
+              }
 
               // Compare-and-set the exact financial snapshot read above. A
               // concurrent payment changes either amount field, making this
@@ -273,7 +284,7 @@ export async function POST(
                   paymentMethod,
                   reference,
                   notes,
-                  paymentDate: paidOn ?? new Date(),
+                  paymentDate,
                   invoiceId: id,
                   userId,
                   reconciled: false,

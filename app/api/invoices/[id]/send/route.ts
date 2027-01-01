@@ -260,7 +260,9 @@ export async function POST(
               invoiceId: id,
               userId,
               action: "sent",
-              description: `Invoice sent to ${invoice.customerEmail}`,
+              // Until the email service says it has it. If this stops before
+              // then, the history and the lists don't claim that it went.
+              description: `Sending the invoice to ${invoice.customerEmail}: not confirmed yet`,
             },
             select: { id: true },
           });
@@ -349,12 +351,19 @@ export async function POST(
 
       // Without this a bounce or a delivery cannot be matched to the invoice.
       const emailId = sent.data.id;
-      const saveReference = () =>
-        prisma.invoiceEmail.update({
-          where: { id: attempt.emailId },
-          data: { resendEmailId: emailId },
-          select: { id: true },
-        });
+      const saveReference = async () =>
+        prisma.$transaction([
+          prisma.invoiceEmail.update({
+            where: { id: attempt.emailId },
+            data: { resendEmailId: emailId },
+            select: { id: true },
+          }),
+          prisma.invoiceAuditLog.update({
+            where: { id: attempt.auditId },
+            data: { description: `Invoice sent to ${invoice.customerEmail}` },
+            select: { id: true },
+          }),
+        ]);
       await saveReference()
         .catch(saveReference)
         .catch((error: unknown) =>

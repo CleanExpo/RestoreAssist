@@ -9,15 +9,17 @@ import { mintPublicToken } from "@/lib/invoices/public-token";
  */
 
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: vi.fn().mockResolvedValue(null) }));
-const { findFirst, findUnique, updateMany, onlinePayment } = vi.hoisted(() => ({
+const { findFirst, findUnique, updateMany, onlinePayment, credit } = vi.hoisted(() => ({
   findFirst: vi.fn(),
   findUnique: vi.fn(),
   updateMany: vi.fn(),
   onlinePayment: vi.fn(),
+  credit: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => {
   const prisma = {
     invoice: { findFirst, findUnique, updateMany },
+    invoiceAuditLog: { findFirst: credit },
     $transaction: (work: (tx: unknown) => unknown) => work(prisma),
   };
   return { prisma };
@@ -64,6 +66,7 @@ beforeEach(() => {
   delete process.env.FINANCE_PARTNER_URL;
   updateMany.mockResolvedValue({ count: 0 });
   findUnique.mockResolvedValue(origin);
+  credit.mockResolvedValue(null);
   onlinePayment.mockResolvedValue({ available: true, workspaceId: "ws_A", stripeAccountId: "acct_firm" });
 });
 
@@ -83,6 +86,16 @@ describe("public invoice payment options", () => {
     expect((await (await call()).json()).payment.financeUrl).toBe("https://partner.example.com/apply");
     findFirst.mockResolvedValue(row({ amountDue: 100_000 }));
     expect((await (await call()).json()).payment.financeUrl).toBeNull();
+  });
+
+  it("asks for another try, rather than showing figures that don't add up, when the credit can't be read", async () => {
+    findFirst.mockResolvedValue(row({ amountDue: 100_000 }));
+    credit.mockRejectedValueOnce(new Error("db down"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await call();
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("60");
+    expect(await res.json()).not.toHaveProperty("invoice");
   });
 
   it("offers nothing for a paid invoice and does not look up payment", async () => {

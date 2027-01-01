@@ -31,6 +31,7 @@ import {
   formatDeleteFailureMessage,
 } from "@/lib/bulk-delete-message";
 import toast from "react-hot-toast";
+import { EMAIL_NOT_CONFIRMED, lastEmailUnconfirmed } from "@/lib/invoices/email-not-confirmed";
 import { deleteInvoiceUrl } from "@/lib/invoices/delete-invoice-url";
 import { EmptyState } from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -55,6 +56,8 @@ interface Invoice {
   externalSyncStatus?: "PENDING" | "SYNCED" | "FAILED" | null;
   externalSyncProvider?: string | null;
   externalSyncError?: string | null;
+  viewedDate?: string | null;
+  emails?: { emailType: string; sentAt: string; resendEmailId: string | null }[];
   _count: {
     lineItems: number;
     payments: number;
@@ -111,7 +114,10 @@ export default function InvoicesPage() {
   const canDeleteInvoice = (invoice: Invoice) =>
     isDraft(invoice.status) || isCancelled(invoice.status);
   const deletableInvoices = invoices.filter(canDeleteInvoice);
-  const selectedCount = selectedIds.size;
+  // Those on the list, as they were when they were ticked. One that a search or
+  // a filter hides is neither counted nor deleted.
+  const chosen = invoices.flatMap(({ id }) => selectedIds.get(id) ?? []);
+  const selectedCount = chosen.length;
   const allDeletableSelected =
     deletableInvoices.length > 0 &&
     deletableInvoices.every((inv) => selectedIds.has(inv.id));
@@ -145,8 +151,6 @@ export default function InvoicesPage() {
     if (selectedCount === 0) return;
     setDeleting(true);
     try {
-      // Those on the list, as they were when they were ticked.
-      const chosen = invoices.flatMap(({ id }) => selectedIds.get(id) ?? []);
       const results = await Promise.allSettled(
         chosen.map((invoice) => fetch(deleteInvoiceUrl(invoice), { method: "DELETE" })),
       );
@@ -204,6 +208,16 @@ export default function InvoicesPage() {
       </span>
     );
   };
+
+  const getEmailWarning = (invoice: Invoice) =>
+    lastEmailUnconfirmed(invoice) && (
+      <div
+        className="mt-1 inline-flex items-center rounded-full bg-warning-subtle px-2 py-0.5 text-xs font-medium text-warning-subtle-foreground"
+        title={EMAIL_NOT_CONFIRMED}
+      >
+        Email not confirmed
+      </div>
+    );
 
   return (
     <SimpleDashboardPageFrame className="space-y-6 pb-10 pt-2">
@@ -424,6 +438,7 @@ export default function InvoicesPage() {
                       {invoice.invoiceNumber}
                     </span>
                     {getStatusBadge({ status: invoice.status, dueDate: invoice.dueDate, amountDue: invoice.amountDue })}
+                    {getEmailWarning(invoice)}
                   </div>
                   <div className="text-sm text-slate-600 dark:text-slate-300 mt-0.5 truncate">
                     {invoice.customerName}
@@ -543,6 +558,7 @@ export default function InvoicesPage() {
                         dueDate: invoice.dueDate,
                         amountDue: invoice.amountDue,
                       })}
+                      {getEmailWarning(invoice)}
                       {invoice.externalSyncStatus === "FAILED" && (
                         <div
                           className="mt-1 inline-flex items-center gap-1 rounded-full bg-warning-subtle px-2 py-0.5 text-xs font-medium text-warning-subtle-foreground"

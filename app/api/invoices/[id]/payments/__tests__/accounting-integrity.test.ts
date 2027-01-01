@@ -13,7 +13,10 @@ const requireAddon = vi.fn();
 const transaction = vi.fn();
 const tx = vi.hoisted(() => ({
   invoice: { findUnique: vi.fn(), updateMany: vi.fn() },
-  invoicePayment: { create: vi.fn() },
+  invoicePayment: {
+    create: vi.fn(),
+    aggregate: vi.fn(async () => ({ _max: { paymentDate: null as Date | null } })),
+  },
   invoicePaymentAllocation: { create: vi.fn() },
   invoiceAuditLog: { create: vi.fn(), findFirst: vi.fn(async () => null as object | null) },
 }));
@@ -322,4 +325,26 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
     expect(tx.invoicePayment.create).not.toHaveBeenCalled();
     expect(tx.invoicePaymentAllocation.create).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  ["the day it came, not the day it was written down", "2026-11-03", null, "2026-11-03"],
+  ["the day of a later payment already recorded", "2026-11-03", "2026-11-20", "2026-11-20"],
+])("is paid in full on %s", async (_name, paymentDate, earlier, expected) => {
+  tx.invoicePayment.aggregate.mockResolvedValue({ _max: { paymentDate: earlier && new Date(earlier) } });
+  tx.invoice.findUnique
+    .mockResolvedValueOnce(invoice(4_000, 6_000))
+    .mockResolvedValueOnce({ ...invoice(10_000, 0), lineItems: [], payments: [] });
+  const res = await POST(
+    new NextRequest("http://localhost/api/invoices/invoice_1/payments", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ amount: 6_000, expectedAmountDue: 6_000, paymentMethod: "CASH", paymentDate }),
+    }),
+    params,
+  );
+  expect(res.status).toBe(201);
+  const { data } = tx.invoice.updateMany.mock.calls[0][0];
+  expect(data.status).toBe("PAID");
+  expect(data.paidDate.toISOString().slice(0, 10)).toBe(expected);
 });

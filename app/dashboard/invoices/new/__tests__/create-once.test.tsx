@@ -18,7 +18,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import toast from "react-hot-toast";
-import { CHECK_LAST_INVOICE, NOT_KEPT } from "@/lib/invoices/post-invoice-once";
+import { CHECK_LAST_INVOICE, NOT_KEPT, NOT_SIGNED_IN, postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import { ANOTHER_CUSTOMER } from "@/lib/invoices/former-customer";
 import NewInvoicePage from "../page";
 
@@ -290,4 +290,10 @@ it("asks for a price that was left empty instead of making the line free", async
   expect(sent).toHaveLength(0);
   expect(toast.error).toHaveBeenLastCalledWith("Line 1 needs a price");
   expect(field("Unit Price ($) *").value).toBe("");
+});
+
+it("makes nothing when it can't tell who is signed in", async () => {
+  expect(await postInvoiceOnce("", { customerName: "Mock" })).toEqual({ kind: "refused", message: NOT_SIGNED_IN });
+  expect(sent).toEqual([]);
+  expect(localStorage).toHaveLength(0);
 });

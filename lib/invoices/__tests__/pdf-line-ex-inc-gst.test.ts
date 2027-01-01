@@ -489,3 +489,35 @@ async function textItemsByPage(
     await task.destroy();
   }
 }
+
+describe("text someone typed", () => {
+  const withDescription = (description: string) =>
+    generateInvoicePDF({
+      invoice: {
+        id: "inv_text",
+        invoiceNumber: "INV-TEXT",
+        status: "SENT",
+        invoiceDate: new Date("2026-10-03T00:00:00Z"),
+        dueDate: new Date("2026-10-17T00:00:00Z"),
+        customerName: "Mock Customer",
+        customerEmail: "mock@example.com",
+        ...MIXED_GST_TOTALS,
+        amountPaid: 0,
+        amountDue: MIXED_GST_TOTALS.totalIncGST,
+      },
+      lineItems: [{ ...MIXED_GST_LINES[0], description }],
+    });
+
+  it("prints with line breaks, tabs, symbols and control characters in it", async () => {
+    const text = await pdfText(await withDescription("Drying \u{1F4A7} room\r\nSecond\tline\u0007 \u2013 done"));
+    expect(text).toMatch(/Drying\s+room/);
+    expect(text).toMatch(/Second line - done/);
+  });
+
+  it("prints all of a very long word, in good time", async () => {
+    const started = performance.now();
+    const text = await pdfText(await withDescription("i".repeat(20_000)));
+    expect(text.match(/i/g)!.length).toBeGreaterThanOrEqual(20_000);
+    expect(performance.now() - started).toBeLessThan(8_000);
+  }, 20_000);
+});

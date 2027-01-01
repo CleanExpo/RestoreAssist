@@ -1461,7 +1461,9 @@ function getStatusBadge(status: string): {
 }
 
 /**
- * Wrap text to fit within width
+ * Wrap text to fit within width. The text is made printable first, and each
+ * line someone typed starts a new one: measuring a line break or an emoji is an
+ * error in this font, and would lose the whole document.
  */
 function wrapText(
   text: string,
@@ -1469,17 +1471,30 @@ function wrapText(
   font: PDFFont,
   fontSize: number,
 ): string[] {
+  const typed = text.split(/\r\n?|\n/);
+  if (typed.length > 1) {
+    return typed.flatMap((line) => wrapText(line, maxWidth, font, fontSize));
+  }
+  const fits = (part: string) => font.widthOfTextAtSize(part, fontSize) <= maxWidth;
+  // No character is narrower than this, so no more than these can fit. Only
+  // that many are ever measured at once, however long the text is.
+  const most = Math.max(1, Math.ceil(maxWidth / (fontSize * 0.15)));
   // A word wider than the space is cut to fit it.
-  const words = text.split(" ").flatMap((word) => {
+  const words = sanitizeTextForPDF(text).split(" ").flatMap((word) => {
     const parts: string[] = [];
-    let rest = word;
-    while (rest.length > 1 && font.widthOfTextAtSize(rest, fontSize) > maxWidth) {
-      let end = rest.length - 1;
-      while (end > 1 && font.widthOfTextAtSize(rest.slice(0, end), fontSize) > maxWidth) end--;
-      parts.push(rest.slice(0, end));
-      rest = rest.slice(end);
+    let at = 0;
+    while (word.length - at > 1 && (word.length - at > most || !fits(word.slice(at)))) {
+      let fit = 1;
+      let over = Math.min(most, word.length - at) + 1;
+      while (over - fit > 1) {
+        const middle = (fit + over) >> 1;
+        if (fits(word.slice(at, at + middle))) fit = middle;
+        else over = middle;
+      }
+      parts.push(word.slice(at, at + fit));
+      at += fit;
     }
-    return [...parts, rest];
+    return [...parts, word.slice(at)];
   });
   const lines: string[] = [];
   let currentLine = "";
@@ -1514,5 +1529,7 @@ function sanitizeTextForPDF(text: string): string {
     .replace(/[\u2013\u2014]/g, "-") // En/Em dashes
     .replace(/[\u2026]/g, "...") // Ellipsis
     .replace(/[\u00A0]/g, " ") // Non-breaking space
+    .replace(/[\t\r\n\v\f]+/g, " ") // What is left of tabs and line breaks
+    .replace(/[\x00-\x1F\x7F]/g, "") // Control characters have no shape
     .replace(new RegExp(String.raw`[^\x00-\x7F]`, "g"), ""); // Remove non-ASCII
 }

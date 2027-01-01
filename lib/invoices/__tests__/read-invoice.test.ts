@@ -180,3 +180,24 @@ describe("discount and shipping", () => {
 it("names a line on the form whose quantity has no end", () => {
   expect(lineItemsError([{ ...line, quantity: Infinity }])).toMatch(/Line 1 needs a quantity/);
 });
+
+it.each(["12345678901234567890", "0.1234567890123456", 2 ** 53, -(2 ** 53), "9".repeat(400)])(
+  "refuses %s, which a number can't hold, as a quantity",
+  (quantity) => {
+    expect(() => readLines([{ ...line, quantity }], AU)).toThrow(/^Line item 1: quantity/);
+  },
+);
+
+it("reads padded text as the number it is", () => {
+  const { lines } = readLines([{ ...line, quantity: "0002.50000000000000000", unitPrice: "00100" }], AU);
+  expect(lines[0].fields).toMatchObject({ quantity: 2.5, unitPrice: 100 });
+});
+
+it.each(["a@-example.com", "a@example-.com", "a@exa_mple.com", "a@example.c!m", "a@(example).com"])(
+  "refuses %s as an address",
+  (email) => expect(() => readEmail(email, "customerEmail")).toThrow(InvoiceInputError),
+);
+
+it.each(["a@ex-ample.com.au", "o'b+1@1st.example", "a@b\u00fccher.example"])("takes %s as an address", (email) =>
+  expect(readEmail(email, "customerEmail")).toBe(email),
+);

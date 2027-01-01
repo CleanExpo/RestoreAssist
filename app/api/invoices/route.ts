@@ -182,6 +182,13 @@ export async function GET(request: NextRequest) {
           client: {
             select: { id: true, name: true, email: true },
           },
+          // The last one, for the list to say when it wasn't confirmed.
+          emails: {
+            where: { emailType: "SENT" },
+            orderBy: { sentAt: "desc" },
+            take: 1,
+            select: { emailType: true, sentAt: true, resendEmailId: true },
+          },
         },
         orderBy: { invoiceDate: "desc" },
         skip: (page - 1) * limit,
@@ -310,6 +317,15 @@ export async function POST(request: NextRequest) {
       }
       const customerEmail = readEmail(sentEmail, "customerEmail");
       checkCurrency(currency, gstTreatment.currency);
+      // A line's id names one already saved, and a new invoice has none.
+      if (Array.isArray(lineItems)) {
+        for (const [index, item] of lineItems.entries()) {
+          if (item?.id === undefined || item.id === null || item.id === "") continue;
+          throw new InvoiceInputError(`Line item ${index + 1}: id is for a line already saved`, {
+            [`lineItems.${index}.id`]: "Leave it out of a new invoice",
+          });
+        }
+      }
       const { lines, subtotalExGST, gstAmount } = readLines(
         lineItems,
         gstTreatment,

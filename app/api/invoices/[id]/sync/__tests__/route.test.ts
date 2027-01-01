@@ -55,7 +55,9 @@ vi.mock("@/lib/integrations/myob", () => ({ syncInvoiceToMYOB: vi.fn() }));
 // the last test below proves the route still honours it for a technician.
 vi.mock("@/lib/auth/redact-money");
 
+import { externalTotalProblem } from "@/lib/integrations/external-total";
 import { POST } from "../route";
+import { POST as retry } from "../../retry-sync/route";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 function request() {
@@ -190,4 +192,38 @@ describe("POST /api/invoices/[id]/sync — one invoice in each system", () => {
     invoiceFindUnique.mockResolvedValue(saved());
     expect(await (await POST(request(), params)).json()).not.toHaveProperty("warning");
   });
+});
+
+describe("an invoice with nothing left to collect", () => {
+  beforeEach(() =>
+    integrationFindMany.mockResolvedValue([{ ...xero, status: "CONNECTED", tenantId: "org", tokenExpiresAt: null }]),
+  );
+
+  it.each(["CANCELLED", "WRITTEN_OFF", "REFUNDED"])("isn't sent when it is %s", async (status) => {
+    invoiceFindUnique.mockResolvedValue(saved({ status }));
+    expect((await POST(request(), params)).status).toBe(400);
+    expect(syncInvoiceToXero).not.toHaveBeenCalled();
+  });
+
+  it("isn't taken to be sent if it became one since it was read", async () => {
+    await POST(request(), params);
+    expect(JSON.stringify(invoiceClaim.mock.calls[0][0].where)).toContain("WRITTEN_OFF");
+  });
+});
+
+it("trying again sends it now, and gives the answer", async () => {
+  integrationFindMany.mockResolvedValue([{ ...xero, status: "CONNECTED", tenantId: "org", tokenExpiresAt: null }]);
+  invoiceFindUnique.mockResolvedValue(saved({ externalSyncStatus: "FAILED", externalSyncProvider: "XERO" }));
+  expect((await retry(request(), params)).status).toBe(200);
+  expect(syncInvoiceToXero).toHaveBeenCalledOnce();
+});
+
+it("the total may be a cent out for each line with tax, and must be there to agree", () => {
+  const invoice = { totalIncGST: 11000, lineItems: [{ gstRate: 10 }, { gstRate: 10 }] };
+  expect(externalTotalProblem(invoice, { total: 110.02 })).toBeNull();
+  expect(externalTotalProblem(invoice, { total: 109.97 })).toMatch(/here it is/);
+  expect(externalTotalProblem(invoice, {})).toMatch(/couldn't be read/);
+  const untaxed = { totalIncGST: 11000, lineItems: [{ gstRate: 0 }] };
+  expect(externalTotalProblem(untaxed, { total: 110 })).toBeNull();
+  expect(externalTotalProblem(untaxed, { total: 110.01 })).toMatch(/here it is/);
 });

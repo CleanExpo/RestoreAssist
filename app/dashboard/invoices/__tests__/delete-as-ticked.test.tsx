@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Deleting from the list deletes the version that was ticked, and no newer one. */
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
@@ -16,7 +16,10 @@ vi.mock("next/navigation", () => ({
 
 import InvoicesPage from "../page";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 it("asks to delete the version that was ticked after the list has loaded a newer one", async () => {
   let updatedAt = "2026-10-03T01:00:00.000Z";
@@ -53,4 +56,48 @@ it("asks to delete the version that was ticked after the list has loaded a newer
   expect(deleted).toEqual([`/api/invoices/inv_1?expectedUpdatedAt=${encodeURIComponent("2026-10-03T01:00:00.000Z")}`]);
   // It has changed, so it is ticked again only by someone who has seen it.
   expect(await screen.findByLabelText("Select INV-1")).not.toBeChecked();
+});
+
+const row = (id: string, over = {}) => ({
+  id, invoiceNumber: id, status: "DRAFT", customerName: "Mock", updatedAt: "2026-10-03T01:00:00.000Z",
+  invoiceDate: "2026-10-03T00:00:00.000Z", dueDate: "2026-10-17T00:00:00.000Z",
+  totalIncGST: 11000, amountPaid: 0, amountDue: 11000, _count: { lineItems: 1, payments: 0 }, ...over,
+});
+
+it("counts only what it would delete once a search hides one that was ticked", async () => {
+  let invoices = [row("INV-1"), row("INV-2")];
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json(url.startsWith("/api/invoices?") ? { invoices } : {}),
+  );
+  await act(async () => {
+    render(<InvoicesPage />);
+  });
+  fireEvent.click(await screen.findByLabelText("Select INV-1"));
+  fireEvent.click(screen.getByLabelText("Select INV-2"));
+  expect(screen.getByText("2 selected")).toBeInTheDocument();
+  invoices = [row("INV-2")];
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("Search invoices"), { target: { value: "INV-2" } });
+  });
+  expect(await screen.findByText("1 selected")).toBeInTheDocument();
+});
+
+it("says on the list when the last email wasn't confirmed", async () => {
+  const email = (resendEmailId: string | null) => [
+    { emailType: "SENT", sentAt: "2026-10-03T01:00:00.000Z", resendEmailId },
+  ];
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json(
+      url.startsWith("/api/invoices?")
+        ? { invoices: [row("INV-1", { status: "SENT", emails: email(null) }), row("INV-2", { status: "SENT", emails: email("m_1") })] }
+        : {},
+    ),
+  );
+  await act(async () => {
+    render(<InvoicesPage />);
+  });
+  // Once for each layout, both for the first invoice.
+  const notes = await screen.findAllByText("Email not confirmed");
+  const one = screen.getAllByText("INV-1").length;
+  expect(notes).toHaveLength(one);
 });

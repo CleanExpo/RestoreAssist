@@ -19,6 +19,9 @@ import {
 } from "@/lib/invoices/public-invoice-dto";
 import { invoiceSeller } from "@/lib/invoices/invoice-seller";
 
+/** The applied credit could not be read, so the figures can't be shown. */
+class FiguresUnavailable extends Error {}
+
 type SelectedInvoice = NonNullable<
   Awaited<ReturnType<typeof prisma.invoice.findFirst<{ select: typeof PUBLIC_INVOICE_SELECT }>>>
 >;
@@ -126,8 +129,13 @@ export async function GET(
           // forbidden-field complement to catch staff-only leaks.
           select: PUBLIC_INVOICE_SELECT,
         });
-        // Best-effort: without the credit the amount due still shows.
-        const credited = invoice && (await withAppliedCredit(tx, invoice).catch(() => null));
+        // Without the credit the figures would not add up, so a failure here
+        // is an answer to ask for again, not an invoice with no credit.
+        const credited =
+          invoice &&
+          (await withAppliedCredit(tx, invoice).catch((error: unknown) => {
+            throw new FiguresUnavailable("Applied credit could not be read", { cause: error });
+          }));
         return { invoice, credited };
       },
       { isolationLevel: "RepeatableRead" },
@@ -197,6 +205,17 @@ export async function GET(
       },
     });
   } catch (err) {
+    if (err instanceof FiguresUnavailable) {
+      const response = apiError(request, {
+        code: "UPSTREAM_FAILED",
+        message: "We could not load this invoice's figures just now. Please try again in a minute.",
+        status: 503,
+        err,
+        stage: "invoice-public-credit",
+      });
+      response.headers.set("Retry-After", "60");
+      return response;
+    }
     return fromException(request, err, { stage: "invoice-public-get" });
   }
 }

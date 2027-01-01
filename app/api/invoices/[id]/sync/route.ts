@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
-import type { Integration } from "@prisma/client";
+import type { Integration, InvoiceStatus } from "@prisma/client";
 import { externalTotalProblem } from "@/lib/integrations/external-total";
 import { isDraft } from "@/lib/invoice-status";
 import { syncInvoiceToXero } from "@/lib/integrations/xero";
@@ -22,6 +22,9 @@ import {
   createSubscriptionRequiredResponse,
   decideIntegrationWork,
 } from "@/lib/integrations/subscription-guard";
+
+/** Settled without the customer paying it: there is nothing left to collect. */
+const NO_LONGER_OWED: InvoiceStatus[] = ["CANCELLED", "WRITTEN_OFF", "REFUNDED"];
 
 /** Longer than a sync takes: until then a claim may still be at work. */
 const SYNCING_MS = 5 * 60_000;
@@ -148,6 +151,15 @@ export async function POST(
         });
       }
 
+      // One that no longer stands would be owed there in full.
+      if (NO_LONGER_OWED.includes(invoice.status)) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: `This invoice is ${invoice.status.replace(/_/g, " ").toLowerCase()}, so it was not sent. If it is already in ${provider}, change it there.`,
+          status: 400,
+        });
+      }
+
       // Check if integration is connected
       const selection = await selectOAuthIntegration({
         prisma, userId, provider: PROVIDER as never,
@@ -191,7 +203,7 @@ export async function POST(
         where: {
           id,
           ...mine,
-          status: { not: "DRAFT" },
+          status: { notIn: ["DRAFT", ...NO_LONGER_OWED] },
           OR: [
             { externalSyncStatus: null },
             { externalSyncStatus: { not: "PENDING" } },

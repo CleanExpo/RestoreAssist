@@ -36,7 +36,8 @@ export function readText(value: unknown, field: string): string | null | undefin
 /** An address an email can be sent to: one @, and a name with a dot after it. */
 export function readEmail(value: string, field: string): string {
   const email = value.trim();
-  if (/^[^\s@<>,;"]+@[^\s@<>,;".]+(\.[^\s@<>,;".]+)+$/.test(email)) return email;
+  const label = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?`;
+  if (new RegExp(`^[^\\s@<>,;"]+@${label}(?:\\.${label})+$`, "u").test(email)) return email;
   throw new InvoiceInputError("Customer email must be an email address", {
     [field]: "Must be an email address",
   });

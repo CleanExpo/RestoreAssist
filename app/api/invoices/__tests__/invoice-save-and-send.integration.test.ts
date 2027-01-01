@@ -29,7 +29,7 @@ vi.mock("@/lib/cloudinary", () => ({
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { lastEmailUnconfirmed } from "@/lib/invoices/email-not-confirmed";
-import { POST } from "../route";
+import { GET as LIST, POST } from "../route";
 import { DELETE, PUT } from "../[id]/route";
 import { GET as PDF } from "../[id]/pdf/route";
 import { POST as SEND } from "../[id]/send/route";
@@ -149,6 +149,32 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     });
     expect(after.lineItems.map((l) => l.id)).not.toContain(first.id);
     expect(after.subtotalExGST).toBe(45000);
+  });
+
+  it("refuses a saved line's id on a new invoice, and makes nothing", async () => {
+    const before = await draft();
+    const count = () => prisma.invoice.count({ where: { userId } });
+    const had = await count();
+    const res = await POST(
+      json("POST", "", {
+        customerName: "Synthetic Customer",
+        customerEmail: "synthetic@example.test",
+        dueDate: new Date(Date.now() + 864e5).toISOString(),
+        lineItems: [{ id: before.lineItems[0].id, description: "Drying", quantity: 1, unitPrice: 10000 }],
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect(await count()).toBe(had);
+  });
+
+  it("gives the list the last email, for it to say when that wasn't confirmed", async () => {
+    const invoice = await draft();
+    await send(invoice.id);
+    await prisma.invoiceEmail.updateMany({ where: { invoiceId: invoice.id }, data: { resendEmailId: null } });
+    const { invoices } = await (await LIST(json("GET", "?limit=100"))).json();
+    const listed = invoices.find(({ id }: { id: string }) => id === invoice.id);
+    expect(listed.emails).toMatchObject([{ emailType: "SENT", resendEmailId: null }]);
+    expect(lastEmailUnconfirmed(listed)).toBe(true);
   });
 
   it("refuses a line this invoice does not have, and changes nothing", async () => {
@@ -622,16 +648,30 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
   ])("answers sent when saving the email's reference fails %i time(s)", async (times, reference) => {
     const invoice = await draft();
     const spy = vi.spyOn(prisma.invoiceEmail, "update");
-    for (let i = 0; i < times; i++) spy.mockRejectedValueOnce(new Error("db"));
+    for (let i = 0; i < times; i++) {
+      spy.mockImplementationOnce(() => {
+        throw new Error("db");
+      });
+    }
     expect((await send(invoice.id)).status).toBe(200);
     expect(spy).toHaveBeenCalledTimes(2);
     spy.mockRestore();
     const after = await saved(invoice.id);
     expect(after.status).toBe("SENT");
     expect(after.emails).toMatchObject([{ resendEmailId: reference }]);
+    // The history says it went only once the email's reference is kept.
     expect(
-      await prisma.invoiceAuditLog.count({ where: { invoiceId: invoice.id, action: "sent" } }),
-    ).toBe(1);
+      await prisma.invoiceAuditLog.findMany({
+        where: { invoiceId: invoice.id, action: "sent" },
+        select: { description: true },
+      }),
+    ).toEqual([
+      {
+        description: reference
+          ? `Invoice sent to ${invoice.customerEmail}`
+          : `Sending the invoice to ${invoice.customerEmail}: not confirmed yet`,
+      },
+    ]);
   });
 
   it("leaves the invoice as it is when something happened to it before a refusal", async () => {
