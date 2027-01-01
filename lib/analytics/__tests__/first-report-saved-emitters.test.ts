@@ -538,13 +538,13 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
       provider: "XERO", name: "Xero", icon: null, config: null, status: "CONNECTED", tenantId: "org",
       realmId: null, companyId: null, tokenExpiresAt: null }]);
     h.db.externalJob.findUniqueOrThrow.mockImplementation(
-      async ({ where }: { where: { integrationId_externalId: { externalId: string } } }) => {
+      async ({ where }: { where: { id: string } }) => {
         const lists = await Promise.all(
           h.db.externalJob.findMany.mock.results.map((result) => result.value),
         );
         return lists
           .flat()
-          .find((row) => row.externalId === where.integrationId_externalId.externalId);
+          .find((row) => row.id === where.id);
       },
     );
   });
@@ -555,7 +555,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
 
     h.db.externalJob.findMany.mockResolvedValueOnce([job("A"), job("B")]);
     const first = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A", "B"], jobType: "WATER" }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A", "B"], rows: { A: "ej-A", B: "ej-B" }, jobType: "WATER" }),
       params(),
     );
     expect(first.status).toBe(200);
@@ -564,7 +564,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
 
     h.db.externalJob.findMany.mockResolvedValueOnce([job("C")]);
     const second = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["C"], jobType: "WATER" }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["C"], rows: { C: "ej-C" }, jobType: "WATER" }),
       params(),
     );
     expect(second.status).toBe(200);
@@ -579,9 +579,11 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     signIn(user);
     h.db.externalJob.findMany.mockResolvedValueOnce([job("A", "report-existing")]);
     h.db.report.findFirst.mockResolvedValue({ id: "report-existing", hazardType: "Water" });
+    // It is held while that is checked, so it has to be there to hold.
+    h.db.$queryRaw.mockResolvedValue([{ id: "report-existing" }] as never);
 
     const res = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A"], jobType: "WATER" }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A"], rows: { A: "ej-A" }, jobType: "WATER" }),
       params(),
     );
     expect(res.status).toBe(200);
