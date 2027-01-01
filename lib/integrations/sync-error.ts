@@ -6,18 +6,6 @@ export const INTEGRATION_IMPORT_FAILURE_MESSAGE = "Import failed";
 export const COMPANY_CHANGED =
   "The connection is for another company now, so it was not imported. Load the page again";
 
-/**
- * An invoice that was not sent, with the reason in words for the person. Thrown
- * before anything is changed in the accounting system.
- */
-export class SyncRefusedError extends Error {}
-
-/** Its number is already on an invoice there that this one did not make. */
-export const numberTaken = (system: string, number: string) =>
-  new SyncRefusedError(
-    `${system} already has another invoice numbered ${number}, so nothing was sent or changed. Check that one in ${system}.`,
-  );
-
 /** One record this import will not bring in, with the reason to show for it. */
 export class ImportRefusedError extends Error {}
 

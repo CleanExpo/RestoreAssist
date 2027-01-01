@@ -27,7 +27,6 @@ const h = vi.hoisted(() => ({
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: h.sessionUser } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/idempotency", () => ({
-  neverReplayed: (response: Response) => response,
   withIdempotency: (req: NextRequest, _id: unknown, fn: (raw: string) => unknown) => req.text().then(fn),
 }));
 vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => false }));
@@ -45,9 +44,10 @@ vi.mock("@/lib/prisma", () => ({
     },
     invoice: {
       findUnique: (...a: unknown[]) => h.invoiceFindUnique(...a),
-      updateMany: (...a: unknown[]) => h.invoiceUpdate(...a),
+      update: (...a: unknown[]) => h.invoiceUpdate(...a),
+      updateMany: async () => ({ count: 1 }),
     },
-    invoiceAuditLog: { create: async () => ({}), findMany: async () => [] },
+    invoiceAuditLog: { create: async () => ({}) },
     integrationSyncLog: { create: async () => ({}) },
   },
 }));
@@ -111,7 +111,7 @@ beforeEach(() => {
   );
   h.workspace = null;
   h.grant = null;
-  h.invoiceUpdate.mockResolvedValue({ count: 1 });
+  h.invoiceUpdate.mockResolvedValue({});
   h.syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110 });
 });
 

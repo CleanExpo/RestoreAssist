@@ -20,11 +20,13 @@ import {
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
+import { USUAL_FOOTER } from "@/lib/invoices/usual-footer";
 import {
   ANOTHER_CUSTOMER,
-  isAnotherCustomer,
+  customerChange,
   type FormCustomer,
 } from "@/lib/invoices/former-customer";
+import { SameCustomerQuestion } from "@/components/invoices/SameCustomerQuestion";
 
 interface Client {
   id: string;
@@ -95,6 +97,7 @@ export default function EditInvoicePage({
   const shownClientId = useRef("");
   // Whoever the details were filled in for.
   const former = useRef<FormCustomer | null>(null);
+  const [asking, setAsking] = useState(false);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -252,7 +255,8 @@ export default function EditInvoicePage({
         }
         setNotes(inv.notes || "");
         setTerms(inv.terms || "");
-        setFooter(inv.footer || "");
+        // One left out is printed as the usual words, so those are what it has.
+        setFooter(inv.footer ?? USUAL_FOOTER);
       } catch {
         setFetchError("Failed to load invoice");
       } finally {
@@ -289,6 +293,7 @@ export default function EditInvoicePage({
     const abn = client.id === savedCustomer.clientId ? savedCustomer.abn : "";
     setCustomerABN(abn);
     former.current = { name: client.name, email: client.email };
+    setAsking(false);
   }, [selectedClientId, clients, savedCustomer]);
 
   useEffect(() => {
@@ -299,11 +304,22 @@ export default function EditInvoicePage({
       .finally(() => setLoadingClients(false));
   }, []);
 
-  /** Takes the former customer off the form once it names another. */
+  /**
+   * Takes the former customer off the form once it names another, and asks when
+   * that isn't clear. True when the form has to be looked at before it is saved.
+   */
   const noteAnotherCustomer = () => {
-    if (!isAnotherCustomer(former.current, { name: customerName, email: customerEmail })) {
-      return false;
-    }
+    const change = customerChange(former.current, { name: customerName, email: customerEmail });
+    const details = [customerPhone, customerAddress, customerABN].some((value) => value.trim());
+    const ask = change === "ask" && (details);
+    setAsking(ask);
+    if (ask) return true;
+    if (change !== "another") return false;
+    takeCustomerOff();
+    return true;
+  };
+
+  const takeCustomerOff = () => {
     former.current = null;
     shownClientId.current = "";
     setCustomerType("manual");
@@ -311,8 +327,8 @@ export default function EditInvoicePage({
     setCustomerPhone("");
     setCustomerAddress("");
     setCustomerABN("");
+    setAsking(false);
     toast(ANOTHER_CUSTOMER);
-    return true;
   };
 
   const addLineItem = () => {
@@ -416,7 +432,8 @@ export default function EditInvoicePage({
         })),
         notes: notes.trim() || null,
         terms: terms.trim() || null,
-        footer: footer.trim() || null,
+        // Emptied, it stays empty: the PDF puts the usual words in for none.
+        footer: footer.trim(),
       };
       // Typed in by hand means no client, so an earlier link is taken off.
       payload.clientId =
@@ -539,14 +556,15 @@ export default function EditInvoicePage({
                     if (customerType === "manual") return;
                     setCustomerType("manual");
                     setSelectedClientId("");
-                    // The form still shows the client, and this is someone else.
-                    if (shownClientId.current) {
-                      setCustomerName("");
-                      setCustomerEmail("");
-                      setCustomerPhone("");
-                      setCustomerAddress("");
-                      setCustomerABN("");
-                    }
+                    // With no client chosen, the form is for whoever it was for.
+                    if (!shownClientId.current) return;
+                    // It still shows the client, and this is someone else.
+                    setCustomerName("");
+                    setCustomerEmail("");
+                    setCustomerPhone("");
+                    setCustomerAddress("");
+                    setCustomerABN("");
+                    setAsking(false);
                     shownClientId.current = "";
                     former.current = null;
                   }}
@@ -650,6 +668,16 @@ export default function EditInvoicePage({
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
               </div>
+              {asking && (
+                <SameCustomerQuestion
+                  email={customerEmail.trim()}
+                  onSame={() => {
+                    former.current = { name: customerName, email: customerEmail };
+                    setAsking(false);
+                  }}
+                  onAnother={takeCustomerOff}
+                />
+              )}
             </div>
           </div>
 

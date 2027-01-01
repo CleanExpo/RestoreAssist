@@ -202,6 +202,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
       json("POST", "", {
         customerName: "Mock",
         customerEmail: "mock@example.test",
+        invoiceDate: "2026-12-01",
         dueDate: "2026-12-31",
         lineItems: [drying, rounding],
       }),
@@ -250,6 +251,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     const request = json("POST", "", {
       customerName: "No Key",
       customerEmail: "mock@example.test",
+      invoiceDate: "2026-12-01",
       dueDate: "2026-12-31",
       lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10000 }],
     });
@@ -402,6 +404,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
         json("POST", "", {
           customerName: "Mock",
           customerEmail: "mock@example.test",
+          invoiceDate: "2026-12-01",
           dueDate: "2026-12-31",
           estimateId,
           lineItems: [{ ...line, estimateLineItemId }],
@@ -448,6 +451,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
         json("POST", "", {
           customerName: "Mock",
           customerEmail: "mock@example.test",
+          invoiceDate: "2026-12-01",
           dueDate: "2026-12-31",
           lineItems: [line],
           ...body,
@@ -456,6 +460,20 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
       expect(made.status, name).toBe(400);
     }
     expect((await saved(invoice.id)).updatedAt.toISOString()).toBe(invoice.updatedAt);
+  });
+
+  it("is never due before it is dated, also when it is dated today by leaving the date out", async () => {
+    const make = (dueDate: string) =>
+      POST(
+        json("POST", "", {
+          customerName: "Mock",
+          customerEmail: "mock@example.test",
+          dueDate,
+          lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10000 }],
+        }),
+      );
+    expect((await make(new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10))).status).toBe(400);
+    expect((await make(new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10))).status).toBe(201);
   });
 
   it("refuses an edit made while the email is going out", async () => {

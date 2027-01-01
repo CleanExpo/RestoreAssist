@@ -438,38 +438,6 @@ async function getEventOwnerScope(event: { integrationId: string; provider: stri
   return { userId: integration.userId, workspaceId: integration.workspaceId ?? null };
 }
 
-/**
- * An invoice sent to another system since. Money that comes to the copy it left
- * behind is still for it, but only from the same company's books.
- */
-async function findInvoiceThatMoved(
-  event: { integrationId: string; provider: string },
-  externalInvoiceId: string,
-  owner: { userId: string; workspaceId: string | null },
-) {
-  const integration = await prisma.integration.findUnique({
-    where: { id: event.integrationId },
-    select: { tenantId: true, realmId: true },
-  });
-  const company =
-    event.provider.toUpperCase() === "QUICKBOOKS" ? integration?.realmId : integration?.tenantId;
-  if (!company) return null;
-  const left = await prisma.invoiceAuditLog.findFirst({
-    where: {
-      action: "sync_completed",
-      invoice: owner,
-      AND: [
-        { metadata: { path: ["provider"], equals: event.provider.toLowerCase() } },
-        { metadata: { path: ["externalInvoiceId"], equals: externalInvoiceId } },
-        { metadata: { path: ["company"], equals: company } },
-      ],
-    },
-    select: { invoice: { select: { id: true, currency: true, userId: true } } },
-    orderBy: { createdAt: "desc" },
-  });
-  return left?.invoice ?? null;
-}
-
 function eventInvoiceScope(event: { provider: string }, externalInvoiceId: string, owner: { userId: string; workspaceId: string | null }) {
   return { externalInvoiceId, externalSyncProvider: { in: [event.provider, event.provider.toLowerCase()] }, ...owner };
 }
@@ -502,13 +470,11 @@ async function recordInvoiceAllocation(
   } = resolved;
 
   // Find the invoice by external ID, scoped to the owning tenant
-  const linkedScope = eventInvoiceScope(event, externalInvoiceId, owner);
-  const linked = await prisma.invoice.findFirst({
-    where: linkedScope,
+  const invoiceScope = eventInvoiceScope(event, externalInvoiceId, owner);
+  const invoice = await prisma.invoice.findFirst({
+    where: invoiceScope,
     select: { id: true, currency: true, userId: true },
   });
-  const invoice = linked ?? (await findInvoiceThatMoved(event, externalInvoiceId, owner));
-  const invoiceScope = linked ? linkedScope : owner;
 
   if (!invoice) {
     console.warn(

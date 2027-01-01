@@ -15,6 +15,7 @@ import {
 } from "pdf-lib";
 import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { shownDiscountCents } from "@/lib/invoices/calc";
+import { USUAL_FOOTER } from "@/lib/invoices/usual-footer";
 import { isOverdueByDate } from "@/lib/invoice-status";
 
 interface BusinessInfo {
@@ -376,7 +377,7 @@ async function renderInvoicePage(
 const FOOTER_LINES = 2;
 
 function closingLines(footer: string | null | undefined, maxWidth: number, font: PDFFont) {
-  return (footer ?? "Thank you for your business!")
+  return (footer ?? USUAL_FOOTER)
     .split(/\r?\n/)
     .flatMap((part) => wrapText(sanitizeTextForPDF(part), maxWidth, font, 8));
 }
@@ -1531,9 +1532,30 @@ function sanitizeTextForPDF(text: string): string {
     .replace(/[\u00A0]/g, " ") // Non-breaking space
     .replace(/[\t\r\n\v\f]+/g, " ") // What is left of tabs and line breaks
     .replace(/[\x00-\x1F\x7F]/g, "") // Control characters have no shape
-    // The PDF's own fonts have Western European letters and signs, such as m².
-    // A letter they lack keeps its plain form: the macron goes, not the letter.
-    .replace(/[^\x00-\x7F\u00A1-\u00FF\u20AC]/gu, (char) =>
-      char.normalize("NFKD").replace(/[^\x20-\x7E]/g, ""),
-    );
+    // Signs the PDF's own fonts lack, and that change a measurement when they go.
+    .replace(/\u2212/g, "-")
+    .replace(/\u2265/g, ">=")
+    .replace(/\u2264/g, "<=")
+    .replace(/\u2260/g, "not equal to ")
+    .replace(/\u2248/g, "~")
+    .replace(/\u2192/g, "->")
+    .replace(/\u2032/g, "'")
+    .replace(/\u2033/g, '"')
+    .replace(/\u2044/g, "/")
+    .replace(/[\u03A9\u2126]/g, "ohm")
+    .replace(/\u03BC/g, "\u00B5")
+    // A fraction is written out, apart from a whole number before it: 1 3/8.
+    .replace(/(\d?)([\u2150-\u215E\u2189])/g, (_sign, whole, fraction) =>
+      `${whole && `${whole} `}${fraction.normalize("NFKD").replace("\u2044", "/")}`,
+    )
+    // A power the fonts have, such as m², is drawn. Any other is written m^4.
+    .replace(/[\u00B2\u00B3\u00B9]*[\u2070\u2074-\u207B][\u00B2\u00B3\u00B9\u2070\u2074-\u207B]*/g, (power) =>
+      `^${power.normalize("NFKD").replace(/\u2212/g, "-")}`,
+    )
+    // They have Western European letters. Another letter keeps its plain form:
+    // the macron goes, not the letter. One without a plain form is marked.
+    .replace(/[^\x00-\x7F\u00A1-\u00FF\u20AC]/gu, (char) => {
+      const plain = char.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\x20-\x7E\u00A1-\u00FF]/g, "");
+      return plain || (/[\p{M}\p{Cf}\p{Extended_Pictographic}]/u.test(char) ? "" : "?");
+    });
 }

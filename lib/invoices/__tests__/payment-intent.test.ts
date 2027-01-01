@@ -145,3 +145,27 @@ it("sends nothing when the browser has no way to take turns", async () => {
   expect(work).not.toHaveBeenCalled();
   expect(await choosePaymentIntent(INV_1, { amount: 100 }, 100)).toEqual({ refused: "not-kept" });
 });
+
+it("says nothing was kept when the browser refuses a turn", async () => {
+  vi.stubGlobal("navigator", { locks: { request: async () => { throw new DOMException("no", "SecurityError"); } } });
+  expect(await choosePaymentIntent(INV_1, { amount: 3000 }, 11000)).toEqual({ refused: "not-kept" });
+
+  vi.stubGlobal("navigator", {});
+  const database = { close: vi.fn(), transaction: () => { throw new Error("unavailable"); } };
+  vi.stubGlobal("indexedDB", {
+    open: () => {
+      const request = { result: database, onsuccess: () => {} };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  });
+  expect(await choosePaymentIntent(INV_1, { amount: 3000 }, 11000)).toEqual({ refused: "not-kept" });
+  expect(database.close).toHaveBeenCalled();
+});
+
+it("passes on what the work itself threw, and doesn't do it again", async () => {
+  stubLocks();
+  const work = vi.fn(() => { throw new Error("mine"); });
+  await expect(oneTabAtATime("x", work, () => "none")).rejects.toThrow("mine");
+  expect(work).toHaveBeenCalledOnce();
+});

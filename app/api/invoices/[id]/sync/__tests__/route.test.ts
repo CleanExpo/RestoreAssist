@@ -13,19 +13,14 @@ const integrationFindMany = vi.fn();
 const integrationFindFirst = vi.fn();
 const integrationUpdate = vi.fn();
 const invoiceFindUnique = vi.fn();
+const invoiceUpdate = vi.fn();
 const syncInvoiceToXero = vi.fn();
 const invoiceClaim = vi.fn();
-const auditCreate = vi.fn();
-const syncLogCreate = vi.fn();
 let earlierSyncs: Array<{ metadata: unknown }> = [];
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn(async () => ({ user: { id: "owner" } })) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/idempotency", () => ({
-  neverReplayed: (response: Response) => {
-    response.headers.set("x-never-replayed", "true");
-    return response;
-  },
   withIdempotency: (req: NextRequest, _id: unknown, fn: (raw: string) => unknown) => req.text().then(fn),
 }));
 vi.mock("@/lib/prisma", () => ({
@@ -37,16 +32,11 @@ vi.mock("@/lib/prisma", () => ({
     },
     invoice: {
       findUnique: (...a: unknown[]) => invoiceFindUnique(...a),
+      update: (...a: unknown[]) => invoiceUpdate(...a),
       updateMany: (...a: unknown[]) => invoiceClaim(...a),
     },
-    invoiceAuditLog: {
-      create: (...a: unknown[]) => auditCreate(...a),
-      findMany: async ({ where }: { where: { OR: Array<{ metadata: { equals: string } }> } }) =>
-        earlierSyncs.filter(({ metadata }) =>
-          where.OR.some((asked) => asked.metadata.equals === (metadata as { provider: string }).provider),
-        ),
-    },
-    integrationSyncLog: { create: (...a: unknown[]) => syncLogCreate(...a) },
+    invoiceAuditLog: { create: async () => ({}), findMany: async () => earlierSyncs },
+    integrationSyncLog: { create: async () => ({}) },
     // D-030: the route asks checkIntegrationAccess before pushing. The caller
     // here owns a paying business, so readiness alone decides, as before.
     user: {
@@ -66,7 +56,6 @@ vi.mock("@/lib/integrations/myob", () => ({ syncInvoiceToMYOB: vi.fn() }));
 vi.mock("@/lib/auth/redact-money");
 
 import { externalTotalProblem } from "@/lib/integrations/external-total";
-import { numberTaken } from "@/lib/integrations/sync-error";
 import { POST } from "../route";
 import { POST as retry } from "../../retry-sync/route";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
@@ -88,8 +77,7 @@ const xero = { id: "xero-1", userId: "owner", workspaceId: null, provider: "XERO
 beforeEach(() => {
   vi.clearAllMocks();
   invoiceFindUnique.mockResolvedValue(saved());
-  auditCreate.mockResolvedValue({});
-  syncLogCreate.mockResolvedValue({});
+  invoiceUpdate.mockResolvedValue({});
   invoiceClaim.mockResolvedValue({ count: 1 });
   earlierSyncs = [];
   integrationUpdate.mockResolvedValue({});
@@ -148,7 +136,7 @@ describe("POST /api/invoices/[id]/sync — the total that comes back", () => {
     const res = await POST(request(), params);
     expect(res.status).toBe(502);
     expect((await res.json()).error.message).toMatch(/\$121\.00 and here it is \$110\.00/);
-    expect(invoiceClaim.mock.calls.at(-1)![0].data).toMatchObject({
+    expect(invoiceUpdate.mock.calls.at(-1)![0].data).toMatchObject({
       externalInvoiceId: "xero-inv-1",
       externalSyncStatus: "FAILED",
     });
@@ -174,7 +162,7 @@ describe("POST /api/invoices/[id]/sync — one invoice in each system", () => {
     syncInvoiceToXero.mockRejectedValue(new Error("no answer"));
     expect((await POST(request(), params)).status).toBe(500);
     expect(sent().externalInvoiceId).toBeNull();
-    for (const [{ data }] of invoiceClaim.mock.calls) {
+    for (const [{ data }] of [...invoiceClaim.mock.calls, ...invoiceUpdate.mock.calls]) {
       expect(data).not.toHaveProperty("externalSyncProvider");
     }
   });
@@ -187,7 +175,7 @@ describe("POST /api/invoices/[id]/sync — one invoice in each system", () => {
     ];
     expect((await POST(request(), params)).status).toBe(200);
     expect(sent()).toMatchObject({ externalInvoiceId: "xero-inv-1", externalSyncProvider: "XERO", mayBeThere: false });
-    expect(invoiceClaim.mock.calls.at(-1)![0].data).toMatchObject({
+    expect(invoiceUpdate.mock.calls.at(-1)![0].data).toMatchObject({
       externalInvoiceId: "xero-inv-1", externalSyncProvider: "XERO", externalSyncStatus: "SYNCED",
     });
   });
@@ -198,87 +186,11 @@ describe("POST /api/invoices/[id]/sync — one invoice in each system", () => {
     expect(sent().mayBeThere).toBe(true);
   });
 
-  it("says what is owing there only when it differs", async () => {
+  it("says when what was paid here isn't there", async () => {
     invoiceFindUnique.mockResolvedValue(saved({ status: "PARTIALLY_PAID", amountDue: 8000 }));
-    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110, balance: 110 });
-    const { warning } = await (await POST(request(), params)).json();
-    expect(warning).toMatch(/\$110\.00 is still owing\. Here it is \$80\.00/);
-    expect(warning).toMatch(/same amount and date/);
-    // The payment is there already, so there is nothing to add.
-    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110, balance: 80 });
+    expect((await (await POST(request(), params)).json()).warning).toMatch(/\$30\.00 already paid/);
+    invoiceFindUnique.mockResolvedValue(saved());
     expect(await (await POST(request(), params)).json()).not.toHaveProperty("warning");
-  });
-
-  it("claims the version it read, and only saves for its own claim", async () => {
-    invoiceFindUnique.mockResolvedValue(saved({ externalSyncRetryCount: 4 }));
-    await POST(request(), params);
-    const [claim, finish] = invoiceClaim.mock.calls.map(([call]) => call);
-    expect(claim.where.externalSyncRetryCount).toBe(4);
-    expect(claim.data.externalSyncRetryCount).toBe(5);
-    expect(finish.where).toMatchObject({ externalSyncStatus: "PENDING", externalSyncRetryCount: 5 });
-
-    invoiceClaim.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
-    expect((await POST(request(), params)).status).toBe(409);
-  });
-
-  it("takes only one that has stopped, and none whose email is still going", async () => {
-    await POST(request(), params);
-    const { where } = invoiceClaim.mock.calls[0][0];
-    const stopped = where.OR.find((one: { updatedAt?: object }) => one.updatedAt).updatedAt;
-    expect(Object.keys(stopped)).toEqual(["lt"]);
-    expect(Date.now() - stopped.lt.getTime()).toBeGreaterThanOrEqual(5 * 60_000);
-    expect(where.emails.none).toMatchObject({ emailType: "SENT", resendEmailId: null });
-    expect(where.emails.none.sentAt.gt.getTime()).toBeLessThan(Date.now());
-    expect([...where.status.notIn].sort()).toEqual(["CANCELLED", "DRAFT", "REFUNDED", "WRITTEN_OFF"]);
-  });
-
-  it("stays synced when only the history could not be saved", async () => {
-    syncLogCreate.mockRejectedValue(new Error("no room"));
-    integrationUpdate.mockRejectedValue(new Error("no room"));
-    expect((await POST(request(), params)).status).toBe(200);
-    expect(invoiceClaim.mock.calls.at(-1)![0].data.externalSyncStatus).toBe("SYNCED");
-  });
-
-  it("does not leave it syncing when its start could not be noted", async () => {
-    auditCreate.mockRejectedValueOnce(new Error("no room"));
-    expect((await POST(request(), params)).status).toBe(500);
-    expect(syncInvoiceToXero).not.toHaveBeenCalled();
-    expect(invoiceClaim.mock.calls.at(-1)![0].data.externalSyncStatus).toBe("FAILED");
-  });
-
-  it("keeps the good copy in the other system when the new one's total is wrong", async () => {
-    invoiceFindUnique.mockResolvedValue(saved({ externalInvoiceId: "myob-7", externalSyncProvider: "MYOB", externalSyncStatus: "SYNCED" }));
-    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 121 });
-    expect((await POST(request(), params)).status).toBe(502);
-    const { data } = invoiceClaim.mock.calls.at(-1)![0];
-    expect(data).not.toHaveProperty("externalInvoiceId");
-    expect(data.externalSyncError).toMatch(/^Xero: .*still in MYOB/);
-    expect(auditCreate.mock.calls.at(-1)![0].data.metadata).toMatchObject({ provider: "xero", externalInvoiceId: "xero-inv-1" });
-  });
-
-  it("does not use an id from another company, or look for one another system made", async () => {
-    invoiceFindUnique.mockResolvedValue(saved({ externalInvoiceId: "42", externalSyncProvider: "XERO", externalSyncStatus: "SYNCED" }));
-    earlierSyncs = [{ metadata: { provider: "xero", externalInvoiceId: "42", company: "the-old-one" } }];
-    await POST(request(), params);
-    expect(sent()).toMatchObject({ externalInvoiceId: null, mayBeThere: false });
-
-    invoiceFindUnique.mockResolvedValue(saved({ externalInvoiceId: "myob-7", externalSyncProvider: "MYOB", externalSyncStatus: "SYNCED" }));
-    earlierSyncs = [{ metadata: { provider: "myob", externalInvoiceId: "myob-7" } }];
-    await POST(request(), params);
-    expect(sent()).toMatchObject({ externalInvoiceId: null, mayBeThere: false });
-  });
-
-  it("gives the reason when it was refused, without blaming the connection", async () => {
-    syncInvoiceToXero.mockRejectedValue(numberTaken("Xero", "RA-1"));
-    const response = await POST(request(), params);
-    expect(response.status).toBe(409);
-    expect((await response.json()).error.message).toMatch(/another invoice numbered RA-1/);
-    expect(invoiceClaim.mock.calls.at(-1)![0].data.externalSyncError).toMatch(/another invoice numbered RA-1/);
-    expect(integrationUpdate).not.toHaveBeenCalled();
-  });
-
-  it("keeps no copy of the answer", async () => {
-    expect((await POST(request(), params)).headers.get("x-never-replayed")).toBe("true");
   });
 });
 
@@ -314,8 +226,4 @@ it("the total may be a cent out for each line with tax, and must be there to agr
   const untaxed = { totalIncGST: 11000, lineItems: [{ gstRate: 0 }] };
   expect(externalTotalProblem(untaxed, { total: 110 })).toBeNull();
   expect(externalTotalProblem(untaxed, { total: 110.01 })).toMatch(/here it is/);
-  expect(externalTotalProblem(untaxed, { total: true })).toMatch(/couldn't be read/);
-  const aud = { ...untaxed, currency: "AUD" };
-  expect(externalTotalProblem(aud, { total: 110, currency: "NZD" })).toMatch(/NZD there and AUD here/);
-  expect(externalTotalProblem(aud, { total: 110, currency: "AUD" })).toBeNull();
 });

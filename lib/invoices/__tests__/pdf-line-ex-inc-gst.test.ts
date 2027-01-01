@@ -67,11 +67,14 @@ describe("RA-7896 invoice PDF — line prices ex GST and inc GST", () => {
         amountDue: MIXED_GST_TOTALS.totalIncGST,
         footer,
       },
-      lineItems: [{ ...MIXED_GST_LINES[0], description: "Carpet 12 m² 🙂" }, ...MIXED_GST_LINES.slice(1)],
+      lineItems: [{ ...MIXED_GST_LINES[0], description: "Carpet 12 m² 🙂, 1⅜ inch, ⅓ hour, −5 ℃, ≤ 4 μm, 10⁻³ m⁴, 湿" }, ...MIXED_GST_LINES.slice(1)],
     });
     const text = await pdfText(pdf);
     expect(text).toContain("Maori Café");
-    expect(text).toContain("12 m²");
+    // A sign the fonts lack is written out, never dropped from a measurement.
+    expect(text.replace(/\s+/g, " ").replace("μ", "µ")).toContain(
+      "12 m² , 1 3/8 inch, 1/3 hour, -5 °C, <= 4 µm, 10^-3 m^4, ?",
+    );
     expect(text.includes("Thank you for your business!")).toBe(thanks);
   });
 

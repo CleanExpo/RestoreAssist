@@ -9,11 +9,13 @@ import {
   checkDueDate,
   checkEstimateLines,
   readDate,
+  readDay,
   readEmail,
   readId,
   readLines,
   readText,
 } from "../read-invoice";
+import { zonedDay } from "@/lib/locale/zoned-day";
 import { MAX_CENTS, validateAdjustments } from "../validate-adjustments";
 
 const AU = getGstTreatment("AU");
@@ -217,3 +219,32 @@ it("refuses a due date before the invoice's own, whatever the time", () => {
   expect(() => checkDueDate(late, early)).not.toThrow();
   expect(() => checkDueDate(early, before)).toThrow(/before the invoice date/);
 });
+
+describe("the day on an invoice", () => {
+  it("is the one written down, whatever time and zone come after it", () => {
+    expect(readDay("2026-12-10T00:00:00+10:00", "invoiceDate")).toEqual(new Date("2026-12-10T00:00:00Z"));
+    expect(readDay("2026-12-10", "invoiceDate")).toEqual(new Date("2026-12-10T00:00:00Z"));
+    expect(readDay("", "invoiceDate")).toBeUndefined();
+    const day = (value: string) => readDay(value, "dueDate")!;
+    expect(() => checkDueDate(day("2026-12-10T00:00:00+10:00"), day("2026-12-09T19:00:00+10:00"))).toThrow(
+      InvoiceInputError,
+    );
+  });
+
+  it("is today where the business is when none was given", () => {
+    const at = new Date("2026-12-31T14:30:00Z");
+    const on = (country: string, timezone: string) => zonedDay(at, { country, timezone }).toISOString().slice(0, 10);
+    expect(on("AU", "Australia/Brisbane")).toBe("2027-01-01");
+    expect(on("AU", "Australia/Perth")).toBe("2026-12-31");
+    expect(on("NZ", "")).toBe("2027-01-01");
+    expect(zonedDay(at, null)).toEqual(new Date("2027-01-01T00:00:00Z"));
+  });
+});
+
+it.each(["a:b@example.test", "a(b)@example.test", "a\\b@example.test", "a[b]@example.test"])(
+  "refuses %s, which no mail system takes",
+  (email) => expect(() => readEmail(email, "customerEmail")).toThrow(InvoiceInputError),
+);
+it.each(["jo.o'mock+job@example.test", "jo_mock-1@example.test"])("takes %s", (email) =>
+  expect(readEmail(email, "customerEmail")).toBe(email),
+);

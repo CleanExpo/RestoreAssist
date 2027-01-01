@@ -37,8 +37,10 @@ export function readText(value: unknown, field: string): string | null | undefin
 export function readEmail(value: string, field: string): string {
   const email = value.trim();
   const label = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?`;
-  // No dot at either end of the name, or two together: mail systems refuse it.
-  const name = String.raw`[^\s@<>,;".]+(?:\.[^\s@<>,;".]+)*`;
+  // The signs a mail system takes in a name that isn't quoted. A dot can't be at
+  // either end of it, or next to another.
+  const part = String.raw`[\p{L}\p{N}\p{M}!#$%&'*+/=?^_\x60{|}~-]+`;
+  const name = `${part}(?:\\.${part})*`;
   if (new RegExp(`^${name}@${label}(?:\\.${label})+$`, "u").test(email)) return email;
   throw new InvoiceInputError("Customer email must be an email address", {
     [field]: "Must be an email address",
@@ -72,6 +74,14 @@ export function readDate(value: unknown, field: string): Date | undefined {
   throw new InvoiceInputError(`${field} must be a date, such as 2026-12-31`, {
     [field]: "Must be a date",
   });
+}
+
+/**
+ * The day an invoice is dated or due, kept as its first moment in UTC. It is the
+ * day that was written down: a time and a time zone after it don't move it.
+ */
+export function readDay(value: unknown, field: string): Date | undefined {
+  return readDate(value, field) && new Date(`${(value as string).slice(0, 10)}T00:00:00Z`);
 }
 
 /** An invoice keeps the currency its business bills in. */
@@ -237,7 +247,7 @@ export async function checkEstimateLines(
   }
 }
 
-/** An invoice can't be due before its own date. The time of day is no matter. */
+/** An invoice can't be due before its own date. Older ones were kept with a time. */
 export function checkDueDate(invoiceDate: Date, dueDate: Date) {
   const day = (date: Date) => date.toISOString().slice(0, 10);
   if (day(dueDate) >= day(invoiceDate)) return;

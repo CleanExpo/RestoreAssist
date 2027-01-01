@@ -1,3 +1,4 @@
+import { billingToday } from "@/lib/invoices/billing-day";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -21,7 +22,7 @@ import {
   checkCurrency,
   checkEstimateLines,
   checkDueDate,
-  readDate,
+  readDay,
   readEmail,
   readId,
   readLines,
@@ -331,11 +332,10 @@ export async function POST(request: NextRequest) {
         lineItems,
         gstTreatment,
       );
-      const dueOn = readDate(dueDate, "dueDate");
+      const dueOn = readDay(dueDate, "dueDate");
       if (!dueOn) throw new InvoiceInputError("Due date is required");
-      const sentDate = readDate(invoiceDate, "invoiceDate");
-      if (sentDate) checkDueDate(sentDate, dueOn);
-      const invoicedOn = sentDate ?? new Date();
+      const invoicedOn = readDay(invoiceDate, "invoiceDate") ?? (await billingToday(userId));
+      checkDueDate(invoicedOn, dueOn);
       await checkEstimateLines(
         prisma,
         lines.map(({ fields }) => fields.estimateLineItemId),

@@ -24,7 +24,7 @@ import {
   checkCurrency,
   checkEstimateLines,
   checkDueDate,
-  readDate,
+  readDay,
   readEmail,
   readId,
   readLines,
@@ -449,8 +449,8 @@ export async function PUT(
     // it. Only the version it opened is replaced.
     const openedAt = readVersion(expectedUpdatedAt);
 
-    const invoicedOn = readDate(invoiceDate, "invoiceDate");
-    const dueOn = readDate(dueDate, "dueDate");
+    const invoicedOn = readDay(invoiceDate, "invoiceDate");
+    const dueOn = readDay(dueDate, "dueDate");
     const moved = (sent: Date | undefined, saved: Date) =>
       sent !== undefined && sent.toISOString().slice(0, 10) !== saved.toISOString().slice(0, 10);
     // Dates it already had can be left as they are.

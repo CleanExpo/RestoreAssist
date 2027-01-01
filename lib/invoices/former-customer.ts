@@ -1,4 +1,4 @@
-/** A customer as an invoice form shows them. */
+/** Who an invoice form was filled in for, when it was filled in for somebody. */
 export interface FormCustomer {
   name: string;
   email: string;
@@ -7,17 +7,19 @@ export interface FormCustomer {
 const plain = (text: string) => text.trim().toLowerCase();
 
 /**
- * Was the form filled in for one customer, and does it now name another? As the
- * server has it, the name and the email both changing makes another customer;
- * one alone is a correction. The phone, address and ABN are the former one's
- * then, as they were or as they were corrected, and none of them is kept.
+ * Is the form still for the customer it was filled in for? As the server has it,
+ * the name and the email both changing makes another one. The email alone may be
+ * a correction or somebody else of the same name, and the invoice would be sent
+ * there with the phone, address and ABN on it, so the person is asked. Another
+ * name at the same email goes to the same place.
  */
-export function isAnotherCustomer(
+export function customerChange(
   former: FormCustomer | null,
   now: FormCustomer,
-): boolean {
-  if (!former || !now.name.trim() || !now.email.trim()) return false;
-  return plain(former.name) !== plain(now.name) && plain(former.email) !== plain(now.email);
+): "same" | "another" | "ask" {
+  if (!former || !now.name.trim() || !now.email.trim()) return "same";
+  if (plain(former.email) === plain(now.email)) return "same";
+  return plain(former.name) === plain(now.name) ? "ask" : "another";
 }
 
 export const ANOTHER_CUSTOMER =

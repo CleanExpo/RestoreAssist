@@ -382,24 +382,14 @@ async function findOrCreateMYOBCustomer(
   const companyFileId = getMyobCompanyFileId(integration);
   const baseUrl = myobBaseUrl();
 
-  // Parse name for individual vs company
-  const nameParts = customer.name.trim().split(" ");
-  const isIndividual = nameParts.length >= 2;
-
-  // Search for existing customer by name, kept as a person's or a company's
-  const is = (field: string, value: string) => `${field} eq '${value.replaceAll("'", "''")}'`;
-  const named = isIndividual
-    ? `${is("CompanyName", customer.name)} or (${is("FirstName", nameParts[0])} and ${is("LastName", nameParts.slice(1).join(" "))})`
-    : is("CompanyName", customer.name);
-  const searchUrl = `${baseUrl}/${companyFileId}/Contact/Customer?$filter=${encodeURIComponent(named)}`;
+  // Search for existing customer by name
+  const searchUrl = `${baseUrl}/${companyFileId}/Contact/Customer?$filter=CompanyName eq '${encodeURIComponent(customer.name)}'`;
 
   const searchResponse = await fetch(searchUrl, {
     headers: myobHeaders(integration.accessToken),
   });
 
-  // No answer is not "none there": making one would be a second customer.
-  if (!searchResponse.ok) return throwClassifiedMYOBError(searchResponse, integration);
-  {
+  if (searchResponse.ok) {
     const searchData = await searchResponse.json();
     const existingUID = searchData.Items?.[0]?.UID;
     if (existingUID) {
@@ -409,6 +399,10 @@ async function findOrCreateMYOBCustomer(
       return existingUID;
     }
   }
+
+  // Parse name for individual vs company
+  const nameParts = customer.name.trim().split(" ");
+  const isIndividual = nameParts.length >= 2;
 
   // Create new customer if not found
   const newCustomer: any = {

@@ -19,11 +19,13 @@ import {
   addDaysLocalDateInputValue,
 } from "@/lib/invoices/calc";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
+import { USUAL_FOOTER } from "@/lib/invoices/usual-footer";
 import {
   ANOTHER_CUSTOMER,
-  isAnotherCustomer,
+  customerChange,
   type FormCustomer,
 } from "@/lib/invoices/former-customer";
+import { SameCustomerQuestion } from "@/components/invoices/SameCustomerQuestion";
 import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import { LineExIncPrices } from "@/components/invoices/LineExIncPrices";
 import { DEFAULT_GST_TREATMENT } from "@/lib/gst-rules";
@@ -83,6 +85,9 @@ export default function NewInvoicePage() {
   const chosenBeforeList = useRef(false);
   // Whoever the details were filled in for.
   const former = useRef<FormCustomer | null>(null);
+  const [asking, setAsking] = useState(false);
+  // The client's details, kept off the form until it is known to be for them.
+  const toFill = useRef<Client | null>(null);
 
   // Manual customer details (optional prefill from Restoration Documents / Quote)
   const [customerName, setCustomerName] = useState("");
@@ -125,7 +130,7 @@ export default function NewInvoicePage() {
   const [terms, setTerms] = useState(
     "Payment is due within 30 days from the date of this invoice. Late payments may incur additional charges.",
   );
-  const [footer, setFooter] = useState("Thank you for your business!");
+  const [footer, setFooter] = useState(USUAL_FOOTER);
 
   useEffect(() => {
     const name = searchParams.get("customerName");
@@ -207,6 +212,16 @@ export default function NewInvoicePage() {
     setDueDate(addDaysLocalDateInputValue(date, parseInt(dueInDays.toString(), 10)));
   }, [invoiceDate, dueInDays]);
 
+  // What is on the form, for the client list to read when it comes.
+  const onForm = useRef({ name: "", email: "", phone: "", address: "", abn: "" });
+  onForm.current = {
+    name: customerName,
+    email: customerEmail,
+    phone: customerPhone,
+    address: customerAddress,
+    abn: customerABN,
+  };
+
   useEffect(() => {
     // Auto-fill customer details once when a client is selected
     if (selectedClientId === shownClientId.current) return;
@@ -216,25 +231,34 @@ export default function NewInvoicePage() {
     // The list can come after someone has started typing. What they typed stays,
     // and says whether it is still this client.
     former.current = { name: client.name, email: client.email };
+    const now = onForm.current;
     const typed = (value: string, field?: string) =>
       value.trim() && value !== (field && searchParams.get(field)) ? value : "";
-    const name = typed(customerName, "customerName");
-    const email = typed(customerEmail, "customerEmail");
-    const typing = name || email || typed(customerPhone) || typed(customerAddress) || typed(customerABN);
+    const name = typed(now.name, "customerName");
+    const email = typed(now.email, "customerEmail");
+    const typing = name || email || typed(now.phone) || typed(now.address) || typed(now.abn);
+    toFill.current = null;
+    setAsking(false);
     if (chosenBeforeList.current && typing) {
       chosenBeforeList.current = false;
       const shown = { name: name || client.name, email: email || client.email };
       setCustomerName(shown.name);
       setCustomerEmail(shown.email);
-      if (isAnotherCustomer(former.current, shown)) {
+      const change = customerChange(former.current, shown);
+      if (change === "ask") {
+        toFill.current = client;
+        setAsking(true);
+        return;
+      }
+      if (change === "another") {
         former.current = null;
         shownClientId.current = "";
         setCustomerType("manual");
         setSelectedClientId("");
         return;
       }
-      if (!customerPhone.trim()) setCustomerPhone(client.phone || "");
-      if (!customerAddress.trim()) setCustomerAddress(client.address || "");
+      if (!now.phone.trim()) setCustomerPhone(client.phone || "");
+      if (!now.address.trim()) setCustomerAddress(client.address || "");
       return;
     }
     chosenBeforeList.current = false;
@@ -244,9 +268,7 @@ export default function NewInvoicePage() {
     setCustomerAddress(client.address || "");
     // A client has no saved ABN, and the last customer's is not theirs.
     setCustomerABN("");
-    // What is typed is read when the client or the list changes, not watched.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedClientId, clients]);
+  }, [selectedClientId, clients, searchParams]);
 
   const fetchClients = async () => {
     setLoadingClients(true);
@@ -271,11 +293,23 @@ export default function NewInvoicePage() {
     }
   };
 
-  /** Takes the former customer off the form once it names another. */
+  /**
+   * Takes the former customer off the form once it names another, and asks when
+   * that isn't clear. True when the form has to be looked at before it is saved.
+   */
   const noteAnotherCustomer = () => {
-    if (!isAnotherCustomer(former.current, { name: customerName, email: customerEmail })) {
-      return false;
-    }
+    const change = customerChange(former.current, { name: customerName, email: customerEmail });
+    const details = [customerPhone, customerAddress, customerABN].some((value) => value.trim());
+    const ask = change === "ask" && (details || toFill.current !== null);
+    setAsking(ask);
+    if (ask) return true;
+    if (change !== "another") return false;
+    takeCustomerOff();
+    return true;
+  };
+
+  const takeCustomerOff = () => {
+    toFill.current = null;
     former.current = null;
     shownClientId.current = "";
     setCustomerType("manual");
@@ -283,8 +317,8 @@ export default function NewInvoicePage() {
     setCustomerPhone("");
     setCustomerAddress("");
     setCustomerABN("");
+    setAsking(false);
     toast(ANOTHER_CUSTOMER);
-    return true;
   };
 
   const addLineItem = () => {
@@ -403,7 +437,8 @@ export default function NewInvoicePage() {
         })),
         notes: notes.trim() || null,
         terms: terms.trim() || null,
-        footer: footer.trim() || null,
+        // Emptied, it stays empty: the PDF puts the usual words in for none.
+        footer: footer.trim(),
       };
 
       // Add client relationship
@@ -511,14 +546,15 @@ export default function NewInvoicePage() {
                     if (customerType === "manual") return;
                     setCustomerType("manual");
                     setSelectedClientId("");
-                    // The form still shows the client, and this is someone else.
-                    if (shownClientId.current) {
-                      setCustomerName("");
-                      setCustomerEmail("");
-                      setCustomerPhone("");
-                      setCustomerAddress("");
-                      setCustomerABN("");
-                    }
+                    // With no client chosen, the form is for whoever it was for.
+                    if (!shownClientId.current) return;
+                    // It still shows the client, and this is someone else.
+                    setCustomerName("");
+                    setCustomerEmail("");
+                    setCustomerPhone("");
+                    setCustomerAddress("");
+                    setCustomerABN("");
+                    setAsking(false);
                     shownClientId.current = "";
                     former.current = null;
                   }}
@@ -630,6 +666,20 @@ export default function NewInvoicePage() {
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                   />
                 </div>
+                {asking && (
+                  <SameCustomerQuestion
+                    email={customerEmail.trim()}
+                    onSame={() => {
+                      former.current = { name: customerName, email: customerEmail };
+                      const client = toFill.current;
+                      toFill.current = null;
+                      if (client && !customerPhone.trim()) setCustomerPhone(client.phone || "");
+                      if (client && !customerAddress.trim()) setCustomerAddress(client.address || "");
+                      setAsking(false);
+                    }}
+                    onAnother={takeCustomerOff}
+                  />
+                )}
               </div>
             )}
           </div>

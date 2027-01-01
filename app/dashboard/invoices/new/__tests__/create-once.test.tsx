@@ -256,6 +256,35 @@ it.each([
   if (!("clientId" in expected)) expect(sent[0].body).not.toHaveProperty("clientId");
 });
 
+it.each([
+  [/^same customer/i, { clientId: "client_a", customerPhone: "07 1", customerAddress: "1 Example St" }],
+  [/^another customer/i, { customerPhone: null, customerAddress: null }],
+])("asks whose details to use when another email was typed before the list came: %s", async (answer, expected) => {
+  address.query = "clientId=client_a";
+  let listComes!: () => void;
+  clientsWait = new Promise((done) => (listComes = done));
+  const create = await open();
+  type("Customer Name *", "Mock Client");
+  type("Email *", "b@example.com");
+  await act(async () => listComes());
+  await create();
+  expect(sent).toHaveLength(0);
+  expect(field("Address").value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: answer }));
+  await create();
+  expect(sent[0].body).toMatchObject({ customerEmail: "b@example.com", ...expected });
+  if (!("clientId" in expected)) expect(sent[0].body).not.toHaveProperty("clientId");
+});
+
+it("sends an emptied footer as empty, not as none", async () => {
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  fireEvent.change(screen.getByDisplayValue("Thank you for your business!"), { target: { value: "" } });
+  await create();
+  expect(sent[0].body).toMatchObject({ footer: "" });
+});
+
 it("takes the listed client's details off once the form names someone else", async () => {
   const create = await open();
   fireEvent.click(screen.getByRole("button", { name: /existing client/i }));

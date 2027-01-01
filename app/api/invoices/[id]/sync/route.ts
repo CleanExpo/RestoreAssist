@@ -10,13 +10,10 @@ import { isDraft } from "@/lib/invoice-status";
 import { syncInvoiceToXero } from "@/lib/integrations/xero";
 import { syncInvoiceToQuickBooks } from "@/lib/integrations/quickbooks";
 import { syncInvoiceToMYOB } from "@/lib/integrations/myob";
-import { neverReplayed, withIdempotency } from "@/lib/idempotency";
-import { SENDING_MS } from "@/lib/invoices/sending";
-import { thereBefore } from "@/lib/integrations/sync-history";
+import { withIdempotency } from "@/lib/idempotency";
 import {
   getSyncErrorMessage,
   INVOICE_SYNC_FAILURE_MESSAGE,
-  SyncRefusedError,
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
 import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
@@ -32,31 +29,23 @@ const NO_LONGER_OWED: InvoiceStatus[] = ["CANCELLED", "WRITTEN_OFF", "REFUNDED"]
 /** Longer than a sync takes: until then a claim may still be at work. */
 const SYNCING_MS = 5 * 60_000;
 
-const SYSTEM_NAMES: Record<string, string> = {
-  xero: "Xero",
-  quickbooks: "QuickBooks",
-  myob: "MYOB",
-};
-
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-
-/**
- * What differs between what is owing here and there, or null. What was paid
- * here isn't sent, and a payment added there can come back as one more here.
- */
-function balanceWarning(system: string, amountDue: number, balance: unknown): string | null {
-  const there = balance == null ? NaN : Math.round(Number(balance) * 100);
-  if (!Number.isFinite(there) || there === amountDue) return null;
-  return `The invoice is in ${system}, where ${dollars(there)} is still owing. Here it is ${dollars(amountDue)}. Payments aren't sent with an invoice. If you add one there that is already here, give it the same amount and date so that it isn't counted twice.`;
-}
-
-/** History that must not turn a finished sync into a failed one. */
-async function note(what: string, write: () => Promise<unknown>) {
-  try {
-    await write();
-  } catch (error: unknown) {
-    console.error(`Invoice sync: ${what} was not saved:`, error);
+/** The invoice's number in a system it was synced to before another. */
+async function numberIn(provider: string, invoiceId: string): Promise<string | null> {
+  const syncs = await prisma.invoiceAuditLog.findMany({
+    where: { invoiceId, action: { in: ["sync_completed", "sync_failed"] } },
+    select: { metadata: true },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+  for (const { metadata } of syncs) {
+    const sync = metadata as { provider?: unknown; externalInvoiceId?: unknown } | null;
+    if (
+      String(sync?.provider).toUpperCase() === provider &&
+      typeof sync?.externalInvoiceId === "string" &&
+      sync.externalInvoiceId
+    ) return sync.externalInvoiceId;
   }
+  return null;
 }
 
 export async function POST(
@@ -206,66 +195,45 @@ export async function POST(
         });
       }
 
-      const company = (PROVIDER === "QUICKBOOKS" ? integration.realmId : integration.tenantId) ?? null;
-      const system = SYSTEM_NAMES[normalizedProvider];
-
       // One sync of an invoice at a time, to whichever system: two at once
       // would each make an invoice there. The system it was last in stays on
-      // it, with its number there, until this one has it too. Each claim takes
-      // the next number, so one read before another sync finished can't claim,
-      // and one that was given up for dead can't write over the next.
+      // it, with its number there, until this one has it too.
       const mine = await ownRecords(userId);
-      const attempt = (invoice.externalSyncRetryCount ?? 0) + 1;
       const claimed = await prisma.invoice.updateMany({
         where: {
           id,
           ...mine,
           status: { notIn: ["DRAFT", ...NO_LONGER_OWED] },
-          externalSyncRetryCount: attempt - 1,
           OR: [
             { externalSyncStatus: null },
             { externalSyncStatus: { not: "PENDING" } },
             { updatedAt: { lt: new Date(Date.now() - SYNCING_MS) } },
           ],
-          // While its email is going, a refusal still puts it back to draft.
-          emails: {
-            none: {
-              emailType: "SENT",
-              resendEmailId: null,
-              sentAt: { gt: new Date(Date.now() - SENDING_MS) },
-            },
-          },
         },
-        data: {
-          externalSyncStatus: "PENDING",
-          externalSyncError: null,
-          externalSyncRetryCount: attempt,
-        },
+        data: { externalSyncStatus: "PENDING", externalSyncError: null },
       });
       if (claimed.count === 0) {
-        return neverReplayed(
-          apiError(request, {
-            code: "CONFLICT",
-            message: "This invoice is being emailed or synced right now, so nothing was sent. Check it in a few minutes.",
-            status: 409,
-          }),
-        );
+        const response = apiError(request, {
+          code: "CONFLICT",
+          message: "This invoice is being synced right now, so nothing was sent. Check it in a few minutes.",
+          status: 409,
+        });
+        response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        return response;
       }
-      // How it went is saved only while this is still the sync that runs.
-      const thisSync = {
-        id,
-        ...mine,
-        externalSyncStatus: "PENDING" as const,
-        externalSyncRetryCount: attempt,
-      };
 
-      // In another system already, and still there whatever happens here.
-      const elsewhere =
-        invoice.externalInvoiceId &&
-        invoice.externalSyncProvider &&
-        invoice.externalSyncProvider.toUpperCase() !== PROVIDER
-          ? (SYSTEM_NAMES[invoice.externalSyncProvider.toLowerCase()] ?? invoice.externalSyncProvider)
-          : null;
+      // Create audit log
+      await prisma.invoiceAuditLog.create({
+        data: {
+          invoiceId: id,
+          userId: userId,
+          action: "sync_initiated",
+          description: `Started sync to ${provider}`,
+          metadata: {
+            provider,
+          },
+        },
+      });
 
       // Sync to accounting software based on provider
       let externalInvoiceId = "";
@@ -273,22 +241,17 @@ export async function POST(
       const gstTreatment = getGstTreatmentForCurrency(invoice.currency);
 
       try {
+        // A business that changed systems and came back has it in both.
+        const there =
+          !invoice.externalSyncProvider || invoice.externalSyncProvider.toUpperCase() === PROVIDER
+            ? invoice.externalInvoiceId
+            : await numberIn(PROVIDER, id);
         const toSend = {
           ...invoice,
-          ...(await thereBefore(invoice, PROVIDER, company)),
+          externalInvoiceId: there,
           externalSyncProvider: PROVIDER,
+          mayBeThere: !there && invoice.externalSyncStatus != null,
         };
-        // Saved before anything goes: a try that gives no answer is looked for
-        // next time because of it.
-        await prisma.invoiceAuditLog.create({
-          data: {
-            invoiceId: id,
-            userId: userId,
-            action: "sync_initiated",
-            description: `Started sync to ${provider}`,
-            metadata: { provider: normalizedProvider, company },
-          },
-        });
         switch (normalizedProvider) {
           case "xero":
             syncResult = await syncInvoiceToXero(
@@ -324,31 +287,23 @@ export async function POST(
         const wrongTotal = externalTotalProblem(invoice, syncResult);
         if (wrongTotal) {
           // It is there, so keep which one it is: the next try corrects it
-          // rather than making another. A good copy in another system stays
-          // the one it is linked to, and the history keeps this one.
+          // rather than making another.
+          await prisma.invoice.update({
+            where: { id, ...mine },
+            data: {
+              externalInvoiceId,
+              externalSyncProvider: PROVIDER,
+              externalSyncStatus: "FAILED",
+              externalSyncError: wrongTotal,
+            },
+          });
           await prisma.invoiceAuditLog.create({
             data: {
               invoiceId: id,
               userId,
               action: "sync_failed",
-              description: `The total in ${system} is different`,
-              metadata: {
-                provider: normalizedProvider,
-                company,
-                externalInvoiceId,
-                invoiceNumber: syncResult.invoiceNumber ?? null,
-                total: syncResult.total,
-              },
-            },
-          });
-          await prisma.invoice.updateMany({
-            where: thisSync,
-            data: {
-              ...(elsewhere ? {} : { externalInvoiceId, externalSyncProvider: PROVIDER }),
-              externalSyncStatus: "FAILED",
-              externalSyncError: elsewhere
-                ? `${system}: ${wrongTotal} It is still in ${elsewhere}.`
-                : wrongTotal,
+              description: `The total in ${provider} is different`,
+              metadata: { provider, externalInvoiceId, total: syncResult.total },
             },
           });
           return apiError(request, {
@@ -359,8 +314,9 @@ export async function POST(
           });
         }
 
-        const saved = await prisma.invoice.updateMany({
-          where: thisSync,
+        // Update invoice with external reference and success status
+        await prisma.invoice.update({
+          where: { id, ...mine },
           data: {
             externalInvoiceId,
             externalSyncProvider: PROVIDER,
@@ -369,121 +325,102 @@ export async function POST(
             externalSyncError: null,
           },
         });
-        // Kept for one that lost its claim too: this is the invoice it made.
-        await note("the invoice's history", () =>
-          prisma.invoiceAuditLog.create({
-            data: {
-              invoiceId: id,
-              userId: userId,
-              action: "sync_completed",
-              description: `Successfully synced to ${provider}`,
-              metadata: {
-                ...syncResult,
-                provider: normalizedProvider,
-                company,
-                externalInvoiceId,
-              },
-            },
-          }),
-        );
-        if (saved.count === 0) {
-          return neverReplayed(
-            apiError(request, {
-              code: "CONFLICT",
-              message: `This took so long that another sync was started. Check the invoice in ${system}.`,
-              status: 409,
-            }),
-          );
-        }
 
-        await note("the connection's last sync", () =>
-          prisma.integration.update({
-            where: { id: integration.id },
-            data: { lastSyncAt: new Date(), syncError: null },
-          }),
-        );
-        await note("the connection's history", () =>
-          prisma.integrationSyncLog.create({
-            data: {
-              integrationId: integration.id,
-              syncType: "INVOICE",
-              status: "SUCCESS",
-              recordsProcessed: 1,
-              recordsFailed: 0,
-              completedAt: new Date(),
-            },
-          }),
-        );
+        // Update integration last sync time
+        await prisma.integration.update({
+          where: { id: integration.id },
+          data: {
+            lastSyncAt: new Date(),
+            syncError: null,
+          },
+        });
 
-        const warning = balanceWarning(system, invoice.amountDue, syncResult.balance);
-        // Sending it again corrects the same one, so no copy of this answer is
-        // kept for someone who may no longer open the invoice.
-        return neverReplayed(NextResponse.json({
+        // Create success audit log
+        await prisma.invoiceAuditLog.create({
+          data: {
+            invoiceId: id,
+            userId: userId,
+            action: "sync_completed",
+            description: `Successfully synced to ${provider}`,
+            metadata: {
+              provider,
+              externalInvoiceId,
+              ...syncResult,
+            },
+          },
+        });
+
+        // Create integration sync log
+        await prisma.integrationSyncLog.create({
+          data: {
+            integrationId: integration.id,
+            syncType: "INVOICE",
+            status: "SUCCESS",
+            recordsProcessed: 1,
+            recordsFailed: 0,
+            completedAt: new Date(),
+          },
+        });
+
+        // Only the invoice goes across, so there it is still owed in full.
+        const settled = invoice.totalIncGST - invoice.amountDue;
+        return NextResponse.json({
           success: true,
           message: `Invoice synced successfully to ${provider}`,
-          ...(warning && { warning }),
+          ...(settled > 0 && {
+            warning: `The invoice is in ${provider}, but the $${(settled / 100).toFixed(2)} already paid or credited here is not. Record it there too, or it will show as still owing.`,
+          }),
           externalInvoiceId,
           syncResult,
-        }));
+        });
       } catch (syncError: unknown) {
         const syncErrorMessage = getSyncErrorMessage(syncError);
         console.error(`Error syncing to ${provider}:`, syncError);
 
-        const refused = syncError instanceof SyncRefusedError;
-        const shown = refused ? syncError.message : INVOICE_SYNC_FAILURE_MESSAGE;
-        await prisma.invoice.updateMany({
-          where: thisSync,
+        // Update invoice with error status
+        await prisma.invoice.update({
+          where: { id, ...mine },
           data: {
             externalSyncStatus: "FAILED",
-            externalSyncError: elsewhere
-              ? `It was not sent to ${system}: ${shown} It is still in ${elsewhere}.`
-              : shown,
+            externalSyncError: INVOICE_SYNC_FAILURE_MESSAGE,
           },
         });
 
-        // One invoice refused says nothing about the connection.
-        if (!refused) {
-          await note("the connection's error", () =>
-            prisma.integration.update({
-              where: { id: integration.id },
-              data: { syncError: INVOICE_SYNC_FAILURE_MESSAGE },
-            }),
-          );
-        }
-        await note("the invoice's history", () =>
-          prisma.invoiceAuditLog.create({
-            data: {
-              invoiceId: id,
-              userId: userId,
-              action: "sync_failed",
-              description: `Failed to sync to ${provider}`,
-              metadata: {
-                provider: normalizedProvider,
-                company,
-                error: syncErrorMessage,
-              },
-            },
-          }),
-        );
-        await note("the connection's history", () =>
-          prisma.integrationSyncLog.create({
-            data: {
-              integrationId: integration.id,
-              syncType: "INVOICE",
-              status: "FAILED",
-              recordsProcessed: 0,
-              recordsFailed: 1,
-              errorMessage: shown,
-              completedAt: new Date(),
-            },
-          }),
-        );
+        // Update integration with error
+        await prisma.integration.update({
+          where: { id: integration.id },
+          data: {
+            syncError: INVOICE_SYNC_FAILURE_MESSAGE,
+          },
+        });
 
-        if (refused) {
-          return neverReplayed(
-            apiError(request, { code: "CONFLICT", message: shown, status: 409 }),
-          );
-        }
+        // Create error audit log
+        await prisma.invoiceAuditLog.create({
+          data: {
+            invoiceId: id,
+            userId: userId,
+            action: "sync_failed",
+            description: `Failed to sync to ${provider}`,
+            metadata: {
+              provider,
+              error: syncErrorMessage,
+            },
+          },
+        });
+
+        // Create integration sync log
+        await prisma.integrationSyncLog.create({
+          data: {
+            integrationId: integration.id,
+            syncType: "INVOICE",
+            status: "FAILED",
+            recordsProcessed: 0,
+            recordsFailed: 1,
+            errorMessage: INVOICE_SYNC_FAILURE_MESSAGE,
+            completedAt: new Date(),
+          },
+        });
+
         return apiError(request, {
           code: "UPSTREAM_FAILED",
           message: INVOICE_SYNC_FAILURE_MESSAGE,

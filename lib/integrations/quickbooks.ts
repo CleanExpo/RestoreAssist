@@ -15,7 +15,6 @@ import { getValidQuickBooksAccessToken } from "@/lib/services/quickbooks/credent
 import { type Country, getGstTreatment } from "../gst-rules";
 import { invoiceAdjustmentLines } from "../invoices/adjustment-lines";
 import { isOAuthIntegration } from "./identity";
-import { numberTaken, SyncRefusedError } from "./sync-error";
 
 async function withQuickBooksCredentials(integration: Integration): Promise<Integration> {
   if (!isOAuthIntegration(integration, "QUICKBOOKS")) {
@@ -73,7 +72,6 @@ interface QuickBooksInvoiceResponse {
   DueDate: string;
   TotalAmt: number;
   Balance: number;
-  CurrencyRef?: { value?: string };
   Line: any[];
 }
 
@@ -263,18 +261,11 @@ export async function syncInvoiceToQuickBooks(
       String(invoice.externalSyncProvider).toUpperCase() === "QUICKBOOKS");
 
   if (alreadySynced) {
-    // An id is only a small number there, and another company's books have one
-    // of each. It is this invoice when it has the number this one was given.
-    const existing = await getQuickBooksInvoice(invoice.externalInvoiceId, integration);
-    if (
-      existing?.DocNumber &&
-      ![invoice.invoiceNumber, invoice.externalNumber].includes(existing.DocNumber)
-    ) {
-      throw new SyncRefusedError(
-        `The invoice this was linked to in QuickBooks is now number ${existing.DocNumber}, so nothing was sent or changed. Check that QuickBooks is connected to the right company.`,
-      );
-    }
-    return updateQuickBooksInvoice(existing, qbInvoice, integration);
+    return updateQuickBooksInvoice(
+      invoice.externalInvoiceId,
+      qbInvoice,
+      integration,
+    );
   }
 
   const baseUrl = quickBooksBaseUrl();
@@ -292,18 +283,16 @@ export async function syncInvoiceToQuickBooks(
     if (response.status === 400) {
       const errorData = await response.clone().json().catch(() => ({}));
       if (isQuickBooksDuplicateDocError(errorData)) {
-        // Only a try of this invoice's own, for this customer, is changed.
-        const existingId =
-          invoice.mayBeThere &&
-          (await findQuickBooksInvoiceIdByDocNumber(
-            invoice.invoiceNumber,
-            integration,
-          ));
-        const existing = existingId && (await getQuickBooksInvoice(existingId, integration));
-        if (!existing || existing.CustomerRef?.value !== customerId) {
-          throw numberTaken("QuickBooks", invoice.invoiceNumber);
+        const existingId = await findQuickBooksInvoiceIdByDocNumber(
+          invoice.invoiceNumber,
+          integration,
+        );
+        if (existingId) {
+          console.log(
+            `[QuickBooks] Invoice ${invoice.invoiceNumber} already exists (${existingId}), switching to update path`,
+          );
+          return updateQuickBooksInvoice(existingId, qbInvoice, integration);
         }
-        return updateQuickBooksInvoice(existing, qbInvoice, integration);
       }
     }
     return throwClassifiedQuickBooksError(response, integration);
@@ -319,10 +308,11 @@ export async function syncInvoiceToQuickBooks(
  * invoice object with Id + SyncToken.
  */
 async function updateQuickBooksInvoice(
-  existing: { Id: string; SyncToken: string },
+  externalInvoiceId: string,
   qbInvoice: QuickBooksInvoice,
   integration: Integration,
 ) {
+  const existing = await getQuickBooksInvoice(externalInvoiceId, integration);
   const baseUrl = quickBooksBaseUrl();
 
   const payload: QuickBooksInvoice = {
@@ -357,7 +347,6 @@ function mapQuickBooksInvoiceResponse(
     invoiceNumber: qbInvoiceResponse.DocNumber,
     total: qbInvoiceResponse.TotalAmt,
     balance: qbInvoiceResponse.Balance,
-    currency: qbInvoiceResponse.CurrencyRef?.value,
     provider: "quickbooks",
     rawResponse: qbInvoiceResponse,
   };
@@ -381,8 +370,9 @@ async function findQuickBooksInvoiceIdByDocNumber(
     },
   });
 
-  // No answer is not "none there".
-  if (!response.ok) return throwClassifiedQuickBooksError(response, integration);
+  if (!response.ok) {
+    return null;
+  }
 
   const data = await response.json();
   const invoices = data?.QueryResponse?.Invoice;
@@ -417,9 +407,7 @@ async function findOrCreateQuickBooksCustomer(
     },
   });
 
-  // No answer is not "none there": making one would be a second customer.
-  if (!searchResponse.ok) return throwClassifiedQuickBooksError(searchResponse, integration);
-  {
+  if (searchResponse.ok) {
     const searchData = await searchResponse.json();
     const existing = searchData.QueryResponse?.Customer?.[0];
     if (existing) {

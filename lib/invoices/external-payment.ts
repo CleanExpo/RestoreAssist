@@ -34,7 +34,7 @@ interface ExternalInvoiceRef {
   invoiceScope: Pick<
     Prisma.InvoiceWhereInput,
     "externalSyncProvider" | "userId" | "workspaceId"
-  > & { externalInvoiceId?: string };
+  > & { externalInvoiceId: string };
   provider: IntegrationProvider;
   externalInvoiceId: string;
   webhookEventId?: string;
@@ -115,57 +115,9 @@ function findRecorded(
   });
 }
 
-/** Nothing is being collected on these, so money for one is for a person. */
-const NOT_COLLECTING: InvoiceStatus[] = [
-  InvoiceStatus.PAID,
-  InvoiceStatus.CANCELLED,
-  InvoiceStatus.WRITTEN_OFF,
-  InvoiceStatus.REFUNDED,
-];
-
-const DAY_MS = 24 * 60 * 60_000;
-
-/** Says in the invoice's history that money came which was not added to it. */
-async function auditNotAdded(
-  tx: Prisma.TransactionClient,
-  ref: ExternalInvoiceRef,
-  invoice: { userId: string; status: InvoiceStatus },
-  row: PaymentRow,
-) {
-  const action = "payment_not_added";
-  const said = await tx.invoiceAuditLog.findFirst({
-    where: {
-      invoiceId: ref.invoiceId,
-      action,
-      metadata: { path: ["externalPaymentId"], equals: row.externalPaymentId },
-    },
-    select: { id: true },
-  });
-  if (said) return;
-  await tx.invoiceAuditLog.create({
-    data: {
-      invoiceId: ref.invoiceId,
-      userId: invoice.userId,
-      action,
-      description: `${ref.provider} has a payment of $${(row.amountCents / 100).toFixed(2)} for this invoice. It was not added here because the invoice is ${invoice.status.replace(/_/g, " ").toLowerCase()}. Check it.`,
-      metadata: {
-        provider: ref.provider,
-        externalInvoiceId: ref.externalInvoiceId,
-        externalPaymentId: row.externalPaymentId,
-        paymentAmount: row.amountCents,
-      },
-    },
-  });
-}
-
 /**
- * Record one payment and credit its full amount. Returns null when there is
- * nothing to add: it is already recorded on this invoice, or the invoice isn't
- * being collected any more, which its history then says.
- *
- * One entered here by hand and then there comes back with an id of its own. The
- * same amount, a day apart at most, is that payment: its row takes the id, and
- * the balance, which has it already, stays.
+ * Record one payment and credit its full amount. Returns null when this
+ * payment is already recorded on this invoice.
  *
  * The check inside the transaction is the idempotency guard; the unique index
  * on provider and payment id (migration 20261012160000) backs it. It closes the
@@ -184,42 +136,7 @@ export async function recordExternalInvoicePayment(
 
   try {
     return await prisma.$transaction(async (tx) => {
-      // One at a time, and with the invoice as it is now.
-      await tx.$queryRaw(
-        Prisma.sql`SELECT "id" FROM "Invoice" WHERE "id" = ${input.invoiceId} FOR UPDATE`,
-      );
       if (await findRecorded(tx, input, payment.externalPaymentId)) return null;
-      const now = await tx.invoice.findFirst({ where, select: { status: true } });
-      if (!now) throw new Error(`Invoice ${input.invoiceId} is no longer in scope`);
-
-      const byHand = await tx.invoicePayment.findFirst({
-        where: {
-          invoiceId: input.invoiceId,
-          amount: payment.amountCents,
-          externalPaymentId: null,
-          paymentDate: {
-            gte: new Date(payment.paymentDate.getTime() - DAY_MS),
-            lte: new Date(payment.paymentDate.getTime() + DAY_MS),
-          },
-        },
-        select: { id: true },
-        orderBy: { paymentDate: "asc" },
-      });
-      if (byHand) {
-        await tx.invoicePayment.update({
-          where: { id: byHand.id },
-          data: {
-            externalPaymentId: payment.externalPaymentId,
-            externalProvider: input.provider,
-            webhookEventId: input.webhookEventId,
-          },
-        });
-        return byHand;
-      }
-      if (NOT_COLLECTING.includes(now.status)) {
-        await auditNotAdded(tx, input, { ...now, userId: invoice.userId }, payment);
-        return null;
-      }
 
       const created = await createPaymentRow(tx, input, invoice, payment);
 

@@ -32,6 +32,7 @@ import {
   isOutstanding,
   type InvoiceStatus,
 } from "@/lib/invoice-status";
+import { toLocalDateInputValue } from "@/lib/invoices/calc";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
 import { formatDate } from "@/lib/formatters";
 import {
@@ -175,6 +176,7 @@ export default function InvoiceDetailPage({
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("BANK_TRANSFER");
   const [paymentReference, setPaymentReference] = useState("");
+  const [paymentDay, setPaymentDay] = useState(() => toLocalDateInputValue());
   const [paymentNotes, setPaymentNotes] = useState("");
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [creatingCheckout, setCreatingCheckout] = useState(false);
@@ -271,6 +273,8 @@ export default function InvoiceDetailPage({
     paymentMethod,
     reference: paymentReference || null,
     notes: paymentNotes || null,
+    // The day the money came, which can be days before it is written down.
+    paymentDate: paymentDay,
   };
   // As it is now, for an answer that comes back later.
   const typedNow = useRef("");
@@ -280,6 +284,7 @@ export default function InvoiceDetailPage({
     setPaymentAmount("");
     setPaymentReference("");
     setPaymentNotes("");
+    setPaymentDay(toLocalDateInputValue());
   };
 
   /**
@@ -1323,6 +1328,23 @@ export default function InvoiceDetailPage({
                   step="0.01"
                   value={paymentAmount}
                   onChange={(e) => setPaymentAmount(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="payment-day"
+                  className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Date Received *
+                </label>
+                <input
+                  id="payment-day"
+                  type="date"
+                  value={paymentDay}
+                  max={toLocalDateInputValue()}
+                  onChange={(e) => setPaymentDay(e.target.value)}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                 />

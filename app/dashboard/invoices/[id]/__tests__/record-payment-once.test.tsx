@@ -551,3 +551,11 @@ it.each([
   expect(toast[kind]).toHaveBeenLastCalledWith(expect.stringMatching(message));
   if (kind === "error") expect(toast.success).not.toHaveBeenCalled();
 });
+
+it("sends the day the money came, not the day it is written down", async () => {
+  answers = [201];
+  await open();
+  fireEvent.change(screen.getByLabelText("Date Received *"), { target: { value: "2026-11-27" } });
+  await pay("30");
+  expect(JSON.parse(bodies[0])).toMatchObject({ paymentDate: "2026-11-27" });
+});
