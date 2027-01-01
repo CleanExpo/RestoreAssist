@@ -4,8 +4,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { judgeDrying, type DryingReading } from "@/lib/drying-goal/evidence";
-import { getDryStandard } from "@/lib/iicrc-dry-standards";
-import { reportGoals } from "@/lib/drying-goal/report-goals";
+import { MOISTURE_GUIDE_VALUES, getDryStandard } from "@/lib/iicrc-dry-standards";
+import { reportFigure, reportGoals, reportReadingText } from "@/lib/drying-goal/report-goals";
+import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
 
 const GUIDE = getDryStandard("timber").dryThreshold;
 
@@ -77,6 +78,41 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
 
   it("keeps the general guide value for a material the guide doesn't name", () => {
     expect(first(row({ surfaceType: "hemp render", moistureLevel: 90 })).status).toBe("ABOVE GOAL");
+  });
+
+  it("holds every guide material to the goal printed beside it, by either name", () => {
+    for (const g of MOISTURE_GUIDE_VALUES.filter(({ material }) => material !== "other")) {
+      for (const surfaceType of [g.material, g.label]) {
+        const at = (moistureLevel: number) => first(row({ surfaceType, moistureLevel }));
+        expect(at(g.dryThreshold), surfaceType).toEqual({ goalText: `≤${g.dryThreshold}%`, status: "WITHIN GOAL" });
+        expect(at(g.dryThreshold + 0.1).status, surfaceType).toBe("MONITORING");
+        expect(at(g.wetThreshold + 0.1).status, surfaceType).toBe("ABOVE GOAL");
+      }
+    }
+  });
+
+  it("remembers the scale a withdrawn reading named, and never shows that reading", () => {
+    const saved = (over: object) => ({
+      location: "Hall", surfaceType: "timber", moistureLevel: 10, unit: null as string | null, invalidatedAt: null as Date | null, ...over,
+    });
+    const rows = relationalMoistureToPdfRows([saved({}), saved({ unit: "WME", moistureLevel: 33, invalidatedAt: new Date() })]);
+    expect(rows.map((r) => r.moistureLevel)).toEqual([10]);
+    expect(reportGoals(rows).rowGoal(0)).toEqual({ goalText: "—", status: "—" });
+    expect(reportGoals(relationalMoistureToPdfRows([saved({})])).rowGoal(0).status).toBe("WITHIN GOAL");
+  });
+
+  it("says a reference was recorded even when it can't be used", () => {
+    const report = reportGoals([row({ unit: null, isBaseline: true }), row({ moistureLevel: 10 })]);
+    expect([report.referenceRecorded, report.table()]).toEqual([true, [{ material: "timber", target: null, basis: null }]]);
+    expect(reportGoals([row({}), row({ isBaseline: true, isMonitoringPoint: true })]).referenceRecorded).toBe(false);
+  });
+
+  it("reads a whole figure or nothing", () => {
+    const figures = [["11%", 11], [" 11.5 % ", 11.5], [0, 0], ["0", 0], ["1garbage", null], ["", null], [null, null], ["%", null]] as const;
+    for (const [value, figure] of figures) expect(reportFigure({ moistureLevel: value }), String(value)).toBe(figure);
+    expect(reportFigure({ moistureLevel: "", value: 12 })).toBe(12);
+    expect(first(row({ moistureLevel: -1 }))).toEqual({ goalText: "—", status: "—" });
+    expect([reportReadingText(0, null), reportReadingText(20, "WME"), reportReadingText(45, "CELSIUS"), reportReadingText(60, "%RH")]).toEqual(["0%", "20% WME", "45 CELSIUS", "60%RH"]);
   });
 
   it("agrees with the sign-off on every mix of scale, reference and flag", () => {

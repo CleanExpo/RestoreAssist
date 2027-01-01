@@ -101,14 +101,8 @@ export async function POST(
             },
           },
           moistureReadings: {
-            // RA-8388: a retired reading (invalidatedAt set) is a corrected
-            // mistake. It must not feed the area checks, the "at least one
-            // reading" check, classification or the building-code check.
-            // Same rule as the PDF route.
-            // The workflow's five-reading count is taken from evidence
-            // items; lib/evidence/countable-evidence.ts leaves a retired
-            // reading's record out of that count.
-            where: { invalidatedAt: null },
+            // RA-9363: withdrawn readings are loaded for the meter scale they
+            // named, and split off below before anything counts a reading.
             select: {
               ...DRYING_READING_SELECT,
               sketchRoom: { select: { id: true, name: true, floorNumber: true } },
@@ -152,6 +146,15 @@ export async function POST(
           status: 404,
         });
       }
+
+      // RA-8388: a retired reading (invalidatedAt set) is a corrected mistake.
+      // It must not feed the area checks, the "at least one reading" check,
+      // classification or the building-code check. Same rule as the PDF route.
+      // The workflow's five-reading count is taken from evidence items;
+      // lib/evidence/countable-evidence.ts leaves a retired reading's record
+      // out of that count.
+      const withdrawnReadings = (inspection.moistureReadings ?? []).filter((r) => r.invalidatedAt);
+      inspection.moistureReadings = (inspection.moistureReadings ?? []).filter((r) => !r.invalidatedAt);
 
       // RA-8388: a photograph whose only evidence record is REJECTED does
       // not count. Applied once, here, so every check below reads the same
@@ -541,6 +544,7 @@ export async function POST(
           inspection,
           inspection.userId,
           sharedRoomNames,
+          withdrawnReadings,
         );
         estimated = "costEstimate" in outcome;
       } catch (error) {
@@ -641,6 +645,7 @@ async function processInspectionComplete(
   inspection: any,
   inspectionOwnerId: string,
   sharedRoomNames: Awaited<ReturnType<typeof loadSharedRoomNames>>,
+  withdrawnReadings: DryingReading[],
 ) {
   // Update status to PROCESSING
   await prisma.inspection.update({
@@ -735,7 +740,8 @@ async function processInspectionComplete(
   // Step 3: Check building code triggers
   // Only material readings count: never a reference, humidity or temperature.
   const points = currentReadings(
-    inspection.moistureReadings as DryingReading[],
+    // The judge drops the withdrawn ones, but not the scale they were taken on.
+    [...(inspection.moistureReadings as DryingReading[]), ...withdrawnReadings],
     sharedRoomNames,
   );
   const maxMoisture = Math.max(...points.map(({ row }) => row.moistureLevel), 0);

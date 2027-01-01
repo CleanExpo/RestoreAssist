@@ -163,7 +163,7 @@ export async function renderReportPdf(
             select: { description: true, quantity: true, unit: true },
           },
           moistureReadings: {
-            where: { invalidatedAt: null },
+            // Withdrawn ones too: relationalMoistureToPdfRows leaves them out, and keeps what they say about the scale.
             orderBy: { recordedAt: "asc" },
             select: {
               location: true,
@@ -175,6 +175,7 @@ export async function renderReportPdf(
               isMonitoringPoint: true,
               recordedAt: true,
               createdAt: true,
+              invalidatedAt: true,
             },
           },
           // RA-7006 Gap 6: uploaded floor-plan image, appended to the PDF.

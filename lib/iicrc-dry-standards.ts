@@ -323,15 +323,6 @@ export function evaluateDryingGoal(
 
 export type MoistureRowStatus = "WITHIN GOAL" | "MONITORING" | "ABOVE GOAL" | "REFERENCE" | "—";
 
-export interface MoistureRowInput {
-  material?: string | null;
-  surfaceType?: string | null;
-  moistureLevel?: number | string | null;
-  isBaseline?: boolean | null;
-  /** Required key: see ReferenceCandidate. */
-  unit: string | null | undefined;
-}
-
 /**
  * Status of one progress reading against its drying goal (reference first,
  * then the stored snapshot, then the guide). Every reader that colours or
@@ -349,32 +340,6 @@ export function readingGoalStatus(
     goal.basis === "reference" ? goal.target : undefined,
   );
   return { goal, status };
-}
-
-/**
- * Goal text and status for one moisture table row, from the owner's goal
- * (reference first, then the guide). A reference reading is labelled as one
- * and never judged against itself.
- */
-export function moistureRowGoal(
-  row: MoistureRowInput,
-  references: Record<string, number>,
-): { goalText: string; status: MoistureRowStatus; basis: DryingGoalBasis } {
-  const material = row.surfaceType ?? row.material ?? "other";
-  const goal = resolveDryingGoal(material, references, undefined, row.unit);
-  const goalText = `≤${goal.target}%`;
-  if (row.isBaseline) return { goalText, status: "REFERENCE", basis: goal.basis };
-  const level = typeof row.moistureLevel === "number" ? row.moistureLevel : parseFloat(String(row.moistureLevel ?? ""));
-  if (!Number.isFinite(level)) return { goalText, status: "—", basis: goal.basis };
-  const { status } = readingGoalStatus(
-    { surfaceType: material, moistureLevel: level, unit: row.unit },
-    references,
-  );
-  return {
-    goalText,
-    status: status === "dry" ? "WITHIN GOAL" : status === "drying" ? "MONITORING" : "ABOVE GOAL",
-    basis: goal.basis,
-  };
 }
 
 // ── Charts (RA-8509) ─────────────────────────────────────────────────────────

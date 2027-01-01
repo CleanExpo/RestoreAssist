@@ -54,7 +54,7 @@ import {
   reportStandard,
   resolveClaimProfile,
 } from "@/lib/claims/claim-profiles";
-import { reportGoals, reportLevel } from "@/lib/drying-goal/report-goals";
+import { reportFigure, reportGoals, reportReadingText } from "@/lib/drying-goal/report-goals";
 import {
   standardCite,
   standardDesignation,
@@ -754,7 +754,7 @@ export async function generateIICRCReportPDF(
     const mCols = [
       "Location / Room",
       "Material",
-      data.clientCopy ? "Reading" : "Reading (%)",
+      "Reading",
       "Threshold",
       "Status",
       "Date",
@@ -765,12 +765,12 @@ export async function generateIICRCReportPDF(
     // reference reading first, then the guide), the same goal Section 9 prints.
     const goals = reportGoals(moistureArr);
     moistureArr.forEach((r: any, i: number) => {
-      const val = r.moistureLevel ?? r.value ?? r.reading ?? r.moisture ?? "";
+      const figure = reportFigure(r);
       const rowGoal = goals.rowGoal(i);
       const status = rowGoal.status;
       const [reading, threshold, verdict] = data.clientCopy
         ? [r.readingText, r.goalText, r.status]
-        : [val ? reportLevel(val, r.unit) : "—", rowGoal.goalText, status];
+        : [figure === null ? "—" : reportReadingText(figure, r.unit), rowGoal.goalText, status];
       w.tableRow(
         [
           r.location ?? r.room ?? r.roomZoneId ?? "—",
@@ -791,7 +791,7 @@ export async function generateIICRCReportPDF(
     });
     w.gap(4);
     w.text(
-      "Drying goal: the reference reading from unaffected like material in the same building where one was recorded, otherwise a guide value (see Section 9).",
+      "Drying goal: the reference reading from unaffected like material in the same building where one can be compared, otherwise a guide value. A dash means there is nothing to compare the reading with (see Section 9).",
       {
         size: 8,
         color: C_MUTED,
@@ -1088,8 +1088,26 @@ export async function generateIICRCReportPDF(
     w.gap(4);
     // One row per material with a reference reading, plus a guide row for each
     // monitored material without one (owner: reportGoals).
-    const goalRows = reportGoals(moistureArr).table();
-    const anyReference = goalRows.some((g) => g.basis === "reference");
+    const { table, referenceRecorded } = reportGoals(moistureArr);
+    const goalRows = table();
+    const shows = (basis: (typeof goalRows)[number]["basis"]) => goalRows.some((g) => g.basis === basis);
+    const notes = [
+      shows("reference")
+        ? "Reference readings were taken on unaffected like material in the same building."
+        : referenceRecorded
+          ? "A reference reading was recorded, but it can't be compared with the other readings."
+          : "No reference reading was recorded.",
+    ];
+    if (shows("guide")) {
+      notes.push(
+        `Guide values are a starting guide only and are not a published standard. ${MOISTURE_GUIDE_HINT.replace("Replace it with a reference reading", "Replace them with reference readings")}`,
+      );
+    }
+    if (shows(null)) {
+      notes.push(
+        "A material marked \"Not set\" has no drying goal. It needs a reference reading of the same material, with both readings on the same recorded meter scale.",
+      );
+    }
     w.tableRow(["Material", "Drying goal", "Basis"], [170, 120, 160], true);
     goalRows.forEach((g, i) => {
       w.tableRow(
@@ -1110,9 +1128,7 @@ export async function generateIICRCReportPDF(
     });
     w.gap(4);
     w.text(
-      anyReference
-        ? `Reference readings were taken on unaffected like material in the same building. ${MOISTURE_GUIDE_HINT.replace("Replace it with", "Materials without one use a guide value; replace it with")}`
-        : `No reference reading was recorded. The values above are a starting guide only and are not a published standard. ${MOISTURE_GUIDE_HINT.replace("Replace it with a reference reading", "Replace them with reference readings")}`,
+      notes.join(" "),
       { size: 8, color: C_MUTED, maxWidth: COL_W },
     );
     w.gap(8);

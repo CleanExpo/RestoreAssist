@@ -282,6 +282,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                       "select": {
                         "createdAt": true,
                         "depth": true,
+                        "invalidatedAt": true,
                         "isBaseline": true,
                         "isMonitoringPoint": true,
                         "location": true,
@@ -289,9 +290,6 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                         "recordedAt": true,
                         "surfaceType": true,
                         "unit": true,
-                      },
-                      "where": {
-                        "invalidatedAt": null,
                       },
                     },
                     "mouldRemediationAssessment": {

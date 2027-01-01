@@ -918,6 +918,38 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     expect(asked).toMatchObject({ isBaseline: true, isMonitoringPoint: true });
   });
 
+  it("a withdrawn reading is never shown, and the scale it named still leaves the others unjudged (RA-9363)", async () => {
+    const row = reportRow();
+    const inspection = row.inspection as Record<string, unknown>;
+    const [first] = inspection.moistureReadings as Record<string, unknown>[];
+    inspection.moistureReadings = [
+      { ...first, surfaceType: "timber", moistureLevel: 10.25, unit: null },
+      { ...first, surfaceType: "timber", moistureLevel: 77.5, unit: "WME", invalidatedAt: new Date() },
+    ];
+    h.report = row;
+    for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
+      expect(out).toContain("10.25%");
+      expect(out).not.toContain("77.5");
+      expect(out).not.toMatch(/ABOVE GOAL|WITHIN GOAL|MONITORING/);
+    }
+  });
+
+  it("an older report's reference saved as text still sets the goal (RA-9363)", async () => {
+    const row = reportRow({
+      moistureReadings: JSON.stringify([
+        { location: "Hall", material: "timber", value: 17, unit: "% MC" },
+        { location: "Study", material: "timber", value: "11%", unit: "% MC", isBaseline: true },
+      ]),
+    });
+    (row.inspection as Record<string, unknown>).moistureReadings = [];
+    h.report = row;
+    for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
+      expect(out).toContain("REFERENCE");
+      expect(out).toContain("MONITORING");
+      expect(out).not.toContain("WITHIN GOAL");
+    }
+  });
+
   it("a WME reading with no WME reference shows its scale and no verdict", async () => {
     withReading("WME");
     for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
@@ -1075,9 +1107,10 @@ describe("RA-8847 the signed-in client portal list", () => {
 
   it("reads every reading on a long job, so a late one can't push out the newest (RA-9362)", async () => {
     const { CLIENT_REPORT_SELECT } = await import("@/lib/portal/client-report-view");
-    expect(CLIENT_REPORT_SELECT.inspection.select.moistureReadings).toMatchObject({
-      where: { invalidatedAt: null },
-      take: 5000,
-    });
+    const readings = CLIENT_REPORT_SELECT.inspection.select.moistureReadings;
+    expect(readings.take).toBe(5000);
+    // RA-9363: withdrawn ones are loaded for their scale, and marked so they're never shown.
+    expect(readings).not.toHaveProperty("where");
+    expect(readings.select.invalidatedAt).toBe(true);
   });
 });

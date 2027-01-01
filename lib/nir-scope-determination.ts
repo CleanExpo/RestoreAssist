@@ -105,7 +105,7 @@ const DRYWALL_CLAUSE = "IICRC S500:2021 §6";
 
 type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 
-const DRYWALL = /dry ?wall|gyprock|gyp[ -]?board|plaster|sheet ?rock|gypsum|\bgib\b/;
+const DRYWALL = /dry ?wall|gyprock|gyp[ -]?board|plaster|sheet ?rock|gypsum(?![ _-]?(?:floor|topping|screed|concrete))|\bgib\b/;
 const CARPET = /carpet/;
 
 /** The area's materials of one kind, each with its own moisture level. */
@@ -114,11 +114,11 @@ const materialsNamed = (area: ScopeArea, kind: RegExp): Array<Partial<AreaMateri
   const listed = Array.isArray(area.materials)
     ? area.materials.filter((m) => typeof m?.surfaceType === "string" && m.surfaceType.trim())
     : [];
-  // Names alone say what is there, not how wet it is, so the area's own reading counts too.
-  const measured = listed.some((m) => Number.isFinite(m.moistureLevel));
-  return (measured ? listed : [...listed, area]).filter(
-    (m) => typeof m.surfaceType === "string" && kind.test(m.surfaceType.toLowerCase()),
-  );
+  const ofKind = (from: Array<Partial<AreaMaterial>>) =>
+    from.filter((m) => typeof m.surfaceType === "string" && kind.test(m.surfaceType.toLowerCase()));
+  const named = ofKind(listed);
+  // A name alone says what is there, not how wet it is, so the area's own reading counts too.
+  return named.some((m) => Number.isFinite(m.moistureLevel)) ? named : [...named, ...ofKind([area])];
 };
 
 const areasWith = (areas: ScopeArea[], kind: RegExp) =>
@@ -218,68 +218,71 @@ export function determineScopeItems(
 
   // Contaminated water condemns it in every area it reached; moisture, only where it's wet.
   const contaminated = (area: ScopeArea) => {
-    const own = String(area.category ?? "").match(/[123]/)?.[0];
+    const own = /^\s*(?:cat(?:egory)?[\s_-]*)?([123])\s*$/i.exec(String(area.category ?? ""))?.[1];
     return ["2", "3"].includes(own ?? input.category);
   };
   const toRemove = (kind: RegExp, limit: number) =>
     areasWith(input.affectedAreas, kind).filter(
       (area) => contaminated(area) || wetIn(area, kind, limit).length > 0,
     );
-  // Work that rests only on a figure the limit isn't meant for stays in the
-  // scope, and says so: leaving it out would hide what may well be wet.
-  const toConfirm = (areas: ScopeArea[], kind: RegExp, limit: number) => {
-    const unsure = areas
-      .filter((area) => !contaminated(area) && wetIn(area, kind, limit).every((m) => m.unconfirmed))
-      .map((area) => {
-        const size = Number(area.affectedSquareFootage);
-        return size > 0 ? `${area.roomZoneId} (${Number(size.toFixed(2))} m²)` : area.roomZoneId;
+  /**
+   * The work in two items where it has to be: what is known to need removing, and
+   * what rests only on a figure the limit isn't meant for. Leaving the second out
+   * would hide what may well be wet. Its description says the work is conditional,
+   * because the description is all a client's copy shows.
+   */
+  const addRemoval = (
+    kind: RegExp,
+    limit: number,
+    item: Omit<ScopeItem, "isRequired" | "quantity" | "unit">,
+  ) => {
+    const areas = toRemove(kind, limit);
+    const unsure = areas.filter(
+      (area) => !contaminated(area) && wetIn(area, kind, limit).every((m) => m.unconfirmed),
+    );
+    const size = (of: ScopeArea[]) => of.reduce((sum, area) => sum + area.affectedSquareFootage, 0);
+    const sure = areas.filter((area) => !unsure.includes(area));
+    if (sure.length > 0) {
+      scopeItems.push({ ...item, isRequired: true, quantity: size(sure), unit: "m²" });
+    }
+    if (unsure.length > 0) {
+      const rooms = unsure
+        .map((area) => {
+          const m2 = Number(area.affectedSquareFootage);
+          return m2 > 0 ? `${area.roomZoneId} (${Number(m2.toFixed(2))} m²)` : area.roomZoneId;
+        })
+        .join(", ");
+      scopeItems.push({
+        ...item,
+        description: `${item.description} in ${rooms}, only if a reference reading confirms it needs removing`,
+        justification: `${item.justification} Confirm before removing it in ${rooms}: the reading can't be compared yet. Take a reference reading of the same material on the same meter scale.`,
+        isRequired: true,
+        quantity: size(unsure),
+        unit: "m²",
       });
-    return unsure.length > 0
-      ? ` Confirm before removing it in ${unsure.join(", ")}: the reading can't be compared yet. Take a reference reading of the same material on the same meter scale.`
-      : "";
+    }
   };
-  const drywallAreas = toRemove(DRYWALL, 20);
 
-  if (drywallAreas.length > 0) {
-    scopeItems.push({
-      itemType: "demolish_drywall",
-      description: "Demolish Affected Drywall",
-      justification:
-        "Drywall with moisture > 20% or Category 2/3 contamination requires removal per IICRC S500 and NCC 2022." +
-        toConfirm(drywallAreas, DRYWALL, 20),
-      standardReference: DRYWALL_CLAUSE,
-      clauseRefs: [DRYWALL_CLAUSE, "NCC 2022"],
-      isRequired: true,
-      quantity: drywallAreas.reduce(
-        (sum, area) => sum + area.affectedSquareFootage,
-        0,
-      ),
-      unit: "m²",
-      specification: "Remove to 300 mm above highest moisture reading",
-    });
-  }
+  addRemoval(DRYWALL, 20, {
+    itemType: "demolish_drywall",
+    description: "Demolish Affected Drywall",
+    justification:
+      "Drywall with moisture > 20% or Category 2/3 contamination requires removal per IICRC S500 and NCC 2022.",
+    standardReference: DRYWALL_CLAUSE,
+    clauseRefs: [DRYWALL_CLAUSE, "NCC 2022"],
+    specification: "Remove to 300 mm above highest moisture reading",
+  });
 
   // ── Carpet removal (Cat 2/3 or high moisture) ──────────────────────────────
 
-  const carpetAreas = toRemove(CARPET, 15);
-
-  if (carpetAreas.length > 0) {
-    scopeItems.push({
-      itemType: "remove_carpet",
-      description: "Remove Affected Carpet",
-      justification:
-        "Carpet affected by Category 2/3 water or high moisture requires removal per IICRC S500." +
-        toConfirm(carpetAreas, CARPET, 15),
-      standardReference: EXTRACTION_CLAUSE,
-      clauseRefs: [EXTRACTION_CLAUSE],
-      isRequired: true,
-      quantity: carpetAreas.reduce(
-        (sum, area) => sum + area.affectedSquareFootage,
-        0,
-      ),
-      unit: "m²",
-    });
-  }
+  addRemoval(CARPET, 15, {
+    itemType: "remove_carpet",
+    description: "Remove Affected Carpet",
+    justification:
+      "Carpet affected by Category 2/3 water or high moisture requires removal per IICRC S500.",
+    standardReference: EXTRACTION_CLAUSE,
+    clauseRefs: [EXTRACTION_CLAUSE],
+  });
 
   // ── Building code triggered items ──────────────────────────────────────────
 

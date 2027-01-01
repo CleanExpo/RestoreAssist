@@ -71,10 +71,11 @@ function row(text: string[], location: string): string[] {
 }
 
 describe("the office report prints moisture readings as it did before RA-8847", () => {
-  it("keeps the column heading", async () => {
+  // RA-9363: not every row is a percentage, so the unit sits with the figure.
+  it("heads the column without a unit", async () => {
     const text = await officeText();
-    expect(text).toContain("Reading (%)");
-    expect(text).not.toContain("Reading");
+    expect(text).toContain("Reading");
+    expect(text).not.toContain("Reading (%)");
   });
 
   it("keeps the reading, threshold and status of every unit", async () => {
@@ -90,10 +91,22 @@ describe("the office report prints moisture readings as it did before RA-8847", 
       "Wall none": ["41%"],
       "Wall mc": ["42%", "1.5%", "ABOVE GOAL"],
       "Wall sign": ["43%"],
-      "Wall rh": ["44%"],
-      "Wall temp": ["45%"],
+      "Wall rh": ["44 RH"],
+      "Wall temp": ["45 CELSIUS"],
       "Wall base": ["9%", "REFERENCE"],
     });
     expect(text.join("\n")).not.toContain("ZQX");
+  });
+
+  it("prints a saved percentage once, and a zero as a zero (RA-9363)", async () => {
+    const saved = (location: string, moistureLevel: unknown) => ({ location, material: "timber", moistureLevel });
+    const text = drawnText(
+      await generateIICRCReportPDF({
+        id: "rep_1", title: "Water damage report",
+        moistureReadings: [saved("Wall text", "40%"), saved("Wall zero", 0), saved("Wall slip", "1garbage")],
+      }),
+    );
+    expect([row(text, "Wall text")[0], row(text, "Wall zero")[0]]).toEqual(["40%", "0%"]);
+    expect(row(text, "Wall slip")).not.toContain("WITHIN GOAL");
   });
 });

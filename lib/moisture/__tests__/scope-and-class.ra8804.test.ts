@@ -100,6 +100,43 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     }
   });
 
+  it("lists removal that still needs confirming on its own line, in words the client's copy shows", () => {
+    const material = (over: object) => [{ surfaceType: "Carpet", moistureLevel: 28, atGoal: false, unconfirmed: false, ...over }];
+    const items = determineScopeItems({
+      category: "1", class: "2", waterSource: "Clean Water",
+      affectedAreas: [
+        { roomZoneId: "Hall", affectedSquareFootage: 10, materials: material({ unconfirmed: true }) },
+        { roomZoneId: "Study", affectedSquareFootage: 4, materials: material({}) },
+      ],
+    }).filter((i) => i.itemType === "remove_carpet");
+    expect(items.map((i) => [i.description, i.quantity])).toEqual([
+      ["Remove Affected Carpet", 4],
+      ["Remove Affected Carpet in Hall (10 m²), only if a reference reading confirms it needs removing", 10],
+    ]);
+    expect(items[1].description).not.toMatch(/IICRC|S500/);
+  });
+
+  it("goes by the job's category when an area's own isn't one", () => {
+    const dryCarpet = (category: string) =>
+      determineScopeItems({
+        category: "3", class: "2", waterSource: "Black Water",
+        affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 10, category, materials: [{ surfaceType: "Carpet", moistureLevel: 2 }] }],
+      }).some((i) => i.itemType === "remove_carpet");
+    for (const category of ["12", "31", "class 1 category 3", "", "CAT_3", "Category 2", "3"]) expect(dryCarpet(category), category).toBe(true);
+    for (const category of ["1", "CAT_1", "category 1"]) expect(dryCarpet(category), category).toBe(false);
+  });
+
+  it("a material with no reading of its own goes by the area's, whatever else was measured", () => {
+    const items = determineScopeItems({
+      category: "1", class: "2", waterSource: "Clean Water",
+      affectedAreas: [{
+        roomZoneId: "Hall", affectedSquareFootage: 10, surfaceType: "Carpet", moistureLevel: 50,
+        materials: [{ surfaceType: "Timber", moistureLevel: 2 }, { surfaceType: "Carpet" }] as never,
+      }],
+    });
+    expect(items.some((i) => i.itemType === "remove_carpet")).toBe(true);
+  });
+
   const carpetRemoval = (rows: DryingReading[], sharedRoomNames: string[] = []) =>
     determineScopeItems({
       category: "1", class: "2", waterSource: "Clean Water",
@@ -155,7 +192,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     for (const name of ["10mmGyprock", "wall_gypsum", "13mm gyp board", "GIB", "Plasterboard", "sheetrock"]) {
       expect(removed(name), name).toBe(true);
     }
-    for (const name of ["Gypcrete", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
+    for (const name of ["Gypcrete", "Gypsum floor topping", "gypsum_screed", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
   });
 
   it("a list of names with no readings doesn't hide the area's own wet material", () => {

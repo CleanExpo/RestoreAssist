@@ -297,6 +297,14 @@ describe("submit route — RA-7607 scope units and room join", () => {
     const carpet = at("carpet", 1, { moistureLevel: 40 });
     const wall = at("wall", 2, { surfaceType: "Plasterboard", moistureLevel: 30 });
     expect(await removed([carpet, wall])).toEqual(["demolish_drywall", "remove_carpet"]);
+    // A withdrawn reading condemns nothing, but the scale it named still leaves the others unconfirmed.
+    const dryWall = at("dry", 2, { surfaceType: "Plasterboard", moistureLevel: 1 });
+    expect(await removed([{ ...carpet, invalidatedAt: new Date() }, dryWall])).toEqual([]);
+    const described = () => createdScopeItems().find((item) => item.itemType === "remove_carpet")?.description;
+    await removed([carpet, { ...wall, unit: "WME", invalidatedAt: new Date() }]);
+    expect(described()).toContain("only if a reference reading confirms it needs removing");
+    await removed([carpet]);
+    expect(described()).toBe("Remove Affected Carpet");
     // Neither humidity, a reference nor a wall since dried condemns anything.
     expect(
       await removed([

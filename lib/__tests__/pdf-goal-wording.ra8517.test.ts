@@ -29,9 +29,24 @@ describe("PDF Section 9 wording (RA-8517 item 7)", () => {
         { location: "Lounge", material: "Plasterboard", surfaceType: "Plasterboard", moistureLevel: 3, unit: null },
       ]),
     );
-    expect(s9).toContain("The values above are a starting guide only");
+    expect(s9).toContain("No reference reading was recorded.");
+    expect(s9).toContain("Guide values are a starting guide only");
     expect(s9).toContain("Replace them with reference readings");
     expect(s9).not.toContain("Replace it with");
+  });
+
+  it("says what each material is held to, and never that a recorded reference doesn't exist (RA-9363)", async () => {
+    const reading = { location: "Kitchen", material: "Timber", surfaceType: "Timber", moistureLevel: 10, unit: "PERCENT_MC" };
+    const reference = { ...reading, location: "Study", moistureLevel: 12, isBaseline: true };
+    const unusable = section9(await pdfText([{ ...reference, unit: null }, reading]));
+    expect(unusable).toContain("A reference reading was recorded, but it can't be compared with the other readings.");
+    expect(unusable).not.toMatch(/No reference reading|starting guide/);
+    expect(unusable).toContain('A material marked "Not set" has no drying goal.');
+
+    const mixed = section9(await pdfText([reference, reading, { ...reading, surfaceType: "Carpet", material: "Carpet", unit: "WME" }]));
+    expect(mixed).toContain("Reference readings were taken on unaffected like material in the same building.");
+    expect(mixed).not.toContain("starting guide");
+    expect(mixed).toContain('A material marked "Not set" has no drying goal.');
   });
 
   it("capitalises material names as Section 4 does", async () => {

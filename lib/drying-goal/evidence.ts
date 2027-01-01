@@ -197,12 +197,17 @@ type Goal = { target: number; basis: DryingGoalBasis };
  * The one rule for which goal a reading is held to. The sign-off, the client's
  * copy and the PDF all use it, so they can't disagree about the same readings.
  */
-export function goalsFor<T extends GoalReading>(all: T[], stored: Record<string, number> = {}) {
+export function goalsFor<T extends GoalReading>(
+  all: T[],
+  stored: Record<string, number> = {},
+  /** True when a reading that isn't in `all`, such as a withdrawn one, names its scale. */
+  scaleNamedElsewhere = false,
+) {
   const recorded = all.filter(isMoisture);
   const rows = recorded.filter((row) => !row.invalidatedAt);
   // Once any reading names its scale, one that doesn't could be on either.
   // Withdrawing that reading doesn't say which scale the others were on.
-  const scaleInUse = recorded.some((row) => meterScale(row.unit));
+  const scaleInUse = scaleNamedElsewhere || recorded.some((row) => meterScale(row.unit));
   const scaleUnclear = (row: GoalReading) => scaleInUse && !meterScale(row.unit);
 
   // A point being dried can't be the dry material it is held to.

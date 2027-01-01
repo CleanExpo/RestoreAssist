@@ -8,12 +8,28 @@ import ts from "typescript";
 import { expect, it } from "vitest";
 
 const SAVES = /^`\/api\/inspections\/\$\{[^}]+\}\/(?:moisture|environmental)`$/;
+/** The end of that address inside any piece of text, whatever it is joined to or followed by. */
+const SAVES_PART = /\/(?:moisture|environmental)\/?(?:[?#]|$)/;
+/** The same before a `${…}`, where a slash means what follows is one saved reading's id. */
+const SAVES_BEFORE_VALUE = /\/(?:moisture|environmental)(?:\/?[?#].*)?$/;
+
+/** A piece of text, other than the name of a file to import. */
+const isText = (node: ts.Node): node is ts.LiteralLikeNode =>
+  (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) &&
+  !ts.isImportDeclaration(node.parent) &&
+  !ts.isExportDeclaration(node.parent) &&
+  !ts.isExternalModuleReference(node.parent) &&
+  !(ts.isCallExpression(node.parent) && node.parent.expression.kind === ts.SyntaxKind.ImportKeyword);
+
+/** A property whose name is worked out as it runs could replace any other. */
+const isPlain = (p: ts.ObjectLiteralElementLike) =>
+  !ts.isSpreadAssignment(p) && !(p.name && ts.isComputedPropertyName(p.name));
 
 /** True when the last thing the request's only headers do is add the time. Anything less plain is refused. */
 function sendsTheTime(call: ts.CallExpression): boolean {
   const options = call.arguments[1];
   if (!options || !ts.isObjectLiteralExpression(options)) return false;
-  if (options.properties.some((p) => ts.isSpreadAssignment(p))) return false;
+  if (!options.properties.every(isPlain)) return false;
   const named = options.properties.filter((p) => /^["']?headers["']?$/.test(p.name?.getText() ?? ""));
   if (named.length !== 1 || !ts.isPropertyAssignment(named[0])) return false;
   const headers = named[0].initializer;
@@ -22,7 +38,10 @@ function sendsTheTime(call: ts.CallExpression): boolean {
     last !== undefined &&
     ts.isSpreadAssignment(last) &&
     ts.isCallExpression(last.expression) &&
-    last.expression.expression.getText() === "takenAtHeader"
+    last.expression.expression.getText() === "takenAtHeader" &&
+    // The moment kept from when Save was pressed, never one read as the request goes.
+    last.expression.arguments.length === 1 &&
+    last.expression.arguments[0].getText() === "taken"
   );
 }
 
@@ -34,7 +53,7 @@ function keepsTheTime(use: ts.Node): boolean {
     ts.isObjectLiteralExpression(entry) &&
     ts.isCallExpression(entry.parent) &&
     entry.parent.expression.getText() === "queueWrite" &&
-    !entry.properties.some((p) => ts.isSpreadAssignment(p)) &&
+    entry.properties.every(isPlain) &&
     entry.properties.some((p) => ts.isShorthandPropertyAssignment(p) && p.name.text === "taken")
   );
 }
@@ -52,6 +71,13 @@ function readingSaves(file: string, code: string): boolean[] {
   };
   collect(source);
   const uses = new Set<ts.Node>();
+  // Only the plain address below can be followed to its request. Any other way of writing it is refused.
+  const otherwise = all.filter((node) => {
+    const part = ts.isTemplateHead(node) || ts.isTemplateMiddle(node) ? SAVES_BEFORE_VALUE : SAVES_PART;
+    if (!isText(node) || !part.test(node.text)) return false;
+    const whole = ts.isTemplateTail(node) ? node.parent.parent : node;
+    return !SAVES.test(whole.getText());
+  });
   for (const address of all.filter((node) => ts.isTemplateExpression(node) && SAVES.test(node.getText()))) {
     const named = address.parent;
     if (!ts.isVariableDeclaration(named)) {
@@ -71,15 +97,17 @@ function readingSaves(file: string, code: string): boolean[] {
     );
     for (const use of found.length > 0 ? found : [address]) uses.add(use);
   }
-  return [...uses]
+  return [...uses, ...otherwise]
     .sort((a, b) => a.pos - b.pos)
-    .map(({ parent, pos }) =>
-      ts.isCallExpression(parent)
-        ? /^(fetch|sendAs\(.*\))$/s.test(parent.expression.getText()) &&
-          parent.arguments[0]?.pos === pos &&
-          sendsTheTime(parent)
-        : keepsTheTime(parent),
-    );
+    .map((use) => !otherwise.includes(use) && timed(use));
+}
+
+function timed({ parent, pos }: ts.Node): boolean {
+  return ts.isCallExpression(parent)
+    ? /^(fetch|sendAs\(.*\))$/s.test(parent.expression.getText()) &&
+        parent.arguments[0]?.pos === pos &&
+        sendsTheTime(parent)
+    : keepsTheTime(parent);
 }
 
 it("only the request's own headers count", () => {
@@ -102,6 +130,7 @@ it("a request can't hide behind another, or lose the time again", () => {
   expect(code("send(url);")).toEqual([false]);
   expect(code("queueWrite({ url, taken });")).toEqual([true]);
   expect(code("queueWrite({ url, payload });")).toEqual([false]);
+  expect(code("queueWrite({ url, taken, [key]: late });")).toEqual([false]);
   for (const hidden of ["window.fetch(url, { body })", "fetch(new URL(url, location.origin), { body })", "save({ url })", "fetch(again ? url : url, { body })"]) {
     const found = code(`await fetch(url, ${timed}); await ${hidden};`);
     expect(found[0], hidden).toBe(true);
@@ -113,6 +142,9 @@ it("a request can't hide behind another, or lose the time again", () => {
     "{ headers: { ...takenAtHeader(taken) }, headers: {} }",
     "{ headers: { ...(takenAtHeader(taken) && {}) } }",
     "{ headers: { ...takenAtHeader(taken), ...others } }",
+    "{ headers: { ...takenAtHeader(taken) }, [key]: {} }",
+    "{ headers: { ...takenAtHeader(captureMoment()) } }",
+    "{ headers: { ...takenAtHeader(again ? captureMoment() : taken) } }",
     "{ headers }",
     "options",
   ]) {
@@ -120,12 +152,30 @@ it("a request can't hide behind another, or lose the time again", () => {
   }
 });
 
+it("refuses the save address written any other way", () => {
+  const timed = "{ headers: { ...takenAtHeader(taken) } }";
+  for (const address of [
+    "`/api/inspections/${id}/moisture?retry=1`",
+    "`/api/inspections/${id}/environmental/`",
+    "`/api/inspections/${id}/moisture#${n}`",
+    '"/api/inspections/" + id + "/moisture"',
+    "'/api/inspections/'.concat(id, '/environmental?again')",
+    "`${base}/moisture`",
+    "`/api/inspections/${id}/moisture${query}`",
+    "`/api/inspections/${id}/moisture/?retry=${n}`",
+  ]) {
+    expect(readingSaves("a.tsx", `fetch(${address}, ${timed});`), address).toEqual([false]);
+  }
+  // Names of files, and addresses that save something else, are not saves.
+  expect(readingSaves("a.tsx", 'import { a } from "@/lib/moisture"; import("@/lib/moisture"); fetch(`/api/inspections/${id}/moisture-map`); fetch(`/api/inspections/${id}/moisture/${readingId}`);')).toEqual([]);
+});
+
 it("every screen that saves a reading sends when it was taken", () => {
-  const files = execFileSync("git", ["ls-files", "-z", "--", "app/**/*.tsx", "components/**/*.tsx"], {
+  const files = execFileSync("git", ["ls-files", "-z", "--", "app", "components", "hooks", "lib"], {
     encoding: "utf8",
   })
     .split("\0")
-    .filter((file) => file && !file.includes("__tests__"));
+    .filter((file) => /\.tsx?$/.test(file) && !file.includes("__tests__") && !file.startsWith("app/api/"));
   const savers = files
     .map((file) => ({ file, saves: readingSaves(file, readFileSync(file, "utf8")) }))
     .filter(({ saves }) => saves.length > 0);

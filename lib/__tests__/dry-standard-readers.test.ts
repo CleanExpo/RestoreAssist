@@ -21,7 +21,6 @@ import {
   evaluateDryingGoal,
   getDryStandard,
   isProgressReading,
-  moistureRowGoal,
   pickReferenceReadings,
   readingGoalStatus,
   resolveDryingGoal,
@@ -118,15 +117,14 @@ describe("kind 1: every reader gets the goal from the owner", () => {
   });
 
   it("PDF Section 4 rows judge a reading against the job's reference, not fixed bands", () => {
-    const refs = { timber: 12.5 };
-    const row = moistureRowGoal({ material: "timber", moistureLevel: 15 }, refs);
-    expect(row.goalText).toBe("≤12.5%");
-    expect(row.status).not.toBe("WITHIN GOAL");
-    expect(moistureRowGoal({ material: "timber", moistureLevel: 12 }, refs).status).toBe("WITHIN GOAL");
+    const reference = { material: "timber", moistureLevel: 12.5, isBaseline: true };
+    const judged = (row: Record<string, unknown>) => reportGoals([row, reference]).rowGoal(0);
+    expect(judged({ material: "timber", moistureLevel: 15 })).toEqual({ goalText: "≤12.5%", status: "MONITORING" });
+    expect(judged({ material: "timber", moistureLevel: 12 }).status).toBe("WITHIN GOAL");
     // a reference reading is labelled as such, never judged against itself
-    expect(moistureRowGoal({ material: "timber", moistureLevel: 12.5, isBaseline: true }, refs).status).toBe("REFERENCE");
+    expect(judged(reference).status).toBe("REFERENCE");
     // no reference: the guide value, not a hard-coded 14% / 18%
-    expect(moistureRowGoal({ material: "plasterboard", moistureLevel: 1 }, refs).goalText).toBe(
+    expect(judged({ material: "plasterboard", moistureLevel: 1 }).goalText).toBe(
       `≤${getDryStandard("plasterboard").dryThreshold}%`,
     );
   });

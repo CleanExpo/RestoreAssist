@@ -18,9 +18,8 @@
  */
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { reportGoals, reportLevel } from "@/lib/drying-goal/report-goals";
+import { reportFigure, reportGoals, reportReadingText } from "@/lib/drying-goal/report-goals";
 import { lineTotal } from "@/lib/estimate-lines";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
 import {
   prepareReportPhotos,
@@ -147,7 +146,7 @@ export const CLIENT_REPORT_SELECT = {
         },
       },
       moistureReadings: {
-        where: { invalidatedAt: null },
+        // Withdrawn ones too: relationalMoistureToPdfRows leaves them out, and keeps what they say about the scale.
         orderBy: { recordedAt: "asc" },
         take: MAX_READINGS,
         select: {
@@ -159,6 +158,7 @@ export const CLIENT_REPORT_SELECT = {
           isMonitoringPoint: true,
           recordedAt: true,
           createdAt: true,
+          invalidatedAt: true,
         },
       },
       scopeItems: {
@@ -397,10 +397,11 @@ function moisture(
       location: str(r.location, r.room, r.roomZoneId),
       material: str(r.material, r.materialType, r.surfaceType),
       surfaceType: str(r.surfaceType),
-      moistureLevel: num(r.moistureLevel, r.value, r.reading, r.moisture),
+      moistureLevel: reportFigure(r),
       unit: str(r.unit),
       isBaseline: r.isBaseline === true,
       isMonitoringPoint: r.isMonitoringPoint === true,
+      jobNamesScale: r.jobNamesScale === true,
       date: dateText(r.date, r.readingDate),
     }))
     .filter((r) => r.moistureLevel !== null);
@@ -412,19 +413,12 @@ function moisture(
     // content is a percentage of it and has a drying goal. Anything else is
     // printed in its own unit and not judged, so a humidity figure never gets a
     // moisture verdict on a client copy.
-    const level = r.moistureLevel as number;
     return {
       ...r,
-      readingText: isMoistureContentUnit(r.unit) ? reportLevel(level, r.unit) : ownUnit(level, r.unit),
+      readingText: reportReadingText(r.moistureLevel as number, r.unit),
       ...goals.rowGoal(index),
     };
   });
-}
-
-/** A figure followed by its unit; a percent sign sits against the number. */
-function ownUnit(level: number, unit: string | null): string {
-  const named = unit?.trim() ?? "";
-  return `${level}${named.startsWith("%") ? "" : " "}${named}`.trimEnd();
 }
 
 function psychrometric(
