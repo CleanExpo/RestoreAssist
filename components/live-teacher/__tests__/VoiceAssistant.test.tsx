@@ -287,7 +287,7 @@ describe("VoiceAssistant", () => {
         return Promise.resolve({
           ok: true,
           status: 201,
-          json: async () => ({ data: { incidentId: "whs-1" } }),
+          json: async () => ({ data: { incidentId: "whs-1", hazard: { hazardType: "asbestos", severity: "HIGH", location: "Ceiling void" } } }),
         } as unknown as Response);
       }
       return Promise.resolve(
@@ -332,6 +332,8 @@ describe("VoiceAssistant", () => {
   it.each([
     [200, { data: { incidentId: "whs-1", hazard: { hazardType: "electrical", severity: "LOW", location: "Hall" } } }, /Recorded: electrical hazard/],
     [409, { error: { message: "This hazard was removed from the job." } }, /This hazard was removed from the job/],
+    [200, null, /Confirm it again to see what was recorded/],
+    [200, { data: { incidentId: "whs-1" } }, /Confirm it again to see what was recorded/],
     [503, { error: { message: "Internal detail" } }, /Could not record the hazard. Please try again/],
   ])("says what was saved, or why it was not (%s)", async (status, body, said) => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -346,6 +348,9 @@ describe("VoiceAssistant", () => {
     ask("There's asbestos in the ceiling");
     fireEvent.click(await screen.findByRole("button", { name: "Confirm & record" }));
     expect(await screen.findByText(said)).toBeInTheDocument();
+    // What was proposed is not what was recorded, so it is never read out as that.
+    expect(screen.queryByText(/Recorded: asbestos/)).not.toBeInTheDocument();
+    expect(screen.queryAllByText("Confirm WHS hazard")).toHaveLength(said.source.startsWith("Recorded") ? 0 : 1);
   });
 
   it("dismisses a WHS proposal without recording anything", async () => {

@@ -320,9 +320,16 @@ export function VoiceAssistant({
         const why = [404, 409, 422].includes(res.status) ? apiErrorMessage(body) : null;
         throw new Error(why ?? "Could not record the hazard. Please try again.");
       }
+      const { incidentId, hazard } = body?.data ?? {};
+      if (!incidentId || typeof hazard?.hazardType !== "string") {
+        // Cut short. Asking again never records a second one, and says what is saved.
+        throw new Error(
+          "The hazard was sent, but the answer did not arrive. Confirm it again to see what was recorded.",
+        );
+      }
       setProposals((prev) => prev.filter((p) => p.id !== proposal.id));
       // As it is saved, which can have been corrected since it was proposed.
-      const h = summariseHazardProposal(body?.data?.hazard ?? proposal.args);
+      const h = summariseHazardProposal(hazard);
       setTurns((prev) => [
         ...prev,
         {
