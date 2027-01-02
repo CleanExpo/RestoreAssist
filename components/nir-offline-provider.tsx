@@ -36,6 +36,7 @@ import {
   type ReactNode,
 } from "react";
 import { useSession } from "next-auth/react";
+import { readSessionAgain } from "@/lib/offline/read-session-again";
 import { clearOfflineContext, getOfflineOwner, setOfflineSession, refreshOfflineOwner, listenForOfflineInvalidation, OFFLINE_CONTEXT_EVENT } from "@/lib/offline/account-boundary";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
 import Link from "next/link";
@@ -407,8 +408,12 @@ export function NirOfflineProvider({ children }: NirOfflineProviderProps) {
     setOwnerVerified(getOfflineOwner() !== null);
     const stopListening = listenForOfflineInvalidation();
     let disposed = false;
-    const verify = async () => {
-      if (!sessionUserId || disposed) return;
+    const verify = async (event?: Event) => {
+      if (disposed) return;
+      if (!sessionUserId) {
+        if (event?.type === "online") readSessionAgain();
+        return;
+      }
       setOfflineSession(sessionUserId);
       await refreshOfflineOwner();
       if (!disposed && getOfflineOwner()) await triggerSync();

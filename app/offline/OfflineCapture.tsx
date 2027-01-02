@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { OFFLINE_CONTEXT_EVENT, resolveOfflineActor, type OfflineOwner } from "@/lib/offline/account-boundary";
 import { sameOfflineOwner } from "@/lib/offline/ownership";
-import { confirmDeviceIdentityOnline } from "@/lib/offline/device-identity";
+import { afterDeviceIdentity } from "@/lib/offline/device-identity";
 import {
   captureOfflineClaim,
   listOwnClaims,
@@ -46,20 +46,21 @@ export function OfflineCapture() {
     // Whoever the previous answer was for, it is not shown while this one is pending.
     setQueued([]);
     setRechecking(true);
-    await confirmDeviceIdentityOnline();
-    const owner = await resolveOfflineActor();
-    if (run !== latest.current) return;
-    const claims = owner ? await listOwnClaims().catch(() => []) : [];
-    if (run !== latest.current) return;
-    // A different account than the form was opened for: what was typed is gone.
-    if (!owner || !sameOfflineOwner(owner, formOwnerRef.current)) {
-      formOwnerRef.current = owner;
-      setFormOwner(owner);
-      setFormKey((k) => k + 1);
-    }
-    setGate(owner ? "open" : "closed");
-    setQueued(claims);
-    setRechecking(false);
+    await afterDeviceIdentity(() => run === latest.current, async () => {
+      const owner = await resolveOfflineActor();
+      if (run !== latest.current) return;
+      const claims = owner ? await listOwnClaims().catch(() => []) : [];
+      if (run !== latest.current) return;
+      // A different account than the form was opened for: what was typed is gone.
+      if (!owner || !sameOfflineOwner(owner, formOwnerRef.current)) {
+        formOwnerRef.current = owner;
+        setFormOwner(owner);
+        setFormKey((k) => k + 1);
+      }
+      setGate(owner ? "open" : "closed");
+      setQueued(claims);
+      setRechecking(false);
+    });
   }, []);
 
   useEffect(() => {

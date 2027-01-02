@@ -167,3 +167,21 @@ export async function confirmDeviceIdentityOnline(): Promise<void> {
     /* offline or unreachable: keep the copy */
   }
 }
+
+/** How long a weak signal may hold up what this device already has. */
+const CONFIRM_WAIT_MS = 4000;
+
+/**
+ * Ask the server who this device is for, then run `apply`. On a weak signal it
+ * runs without the answer, and again once it comes: a late no is still obeyed.
+ */
+export async function afterDeviceIdentity(isCurrent: () => boolean, apply: () => Promise<void>): Promise<void> {
+  const asked = confirmDeviceIdentityOnline().then(() => true);
+  const answered = await Promise.race([
+    asked,
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), CONFIRM_WAIT_MS)),
+  ]);
+  if (!isCurrent()) return;
+  await apply();
+  if (!answered) void asked.then(() => (isCurrent() ? apply() : undefined));
+}

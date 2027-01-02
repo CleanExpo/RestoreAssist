@@ -67,6 +67,12 @@ afterEach(() => {
 });
 
 const kept = async () => (await packs.listJobPacks(A)).map((p) => p.pack.id).sort();
+const stored = async () => {
+  await boundary.refreshOfflineOwner();
+  boundary.setOfflineSession(A.userId);
+  await boundary.refreshOfflineOwner();
+  return queue.getPendingEntries("1");
+};
 const open = async () => {
   const { OfflineJobs } = await import("@/app/offline/OfflineJobs");
   render(<OfflineJobs />);
@@ -80,11 +86,11 @@ describe("the jobs kept on a device", () => {
     expect(await kept()).toEqual([...ids].sort());
   });
 
-  it("stay as they were when only part of the list could be read", async () => {
+  it("lose none, and gain what was read, when only part of the list could be", async () => {
     await packs.saveJobPacks(A, [pack("before")], new Date().toISOString());
     packsAnswer = 500;
     await packs.refreshJobPacks(A, Array.from({ length: 25 }, (_, i) => `job${i}`));
-    expect(await kept()).toEqual(["before"]);
+    expect(await kept()).toEqual(["before", ...Array.from({ length: 20 }, (_, i) => `job${i}`)].sort());
   });
 
   it("go once none are left on the list", async () => {
@@ -109,10 +115,18 @@ describe("the offline page", () => {
     expect(await screen.findByText("Enter a location and a reading from 0 to 100.")).toBeInTheDocument();
     expect(await queue.countQueuedForOwner(A, "1")).toBe(0);
 
-    fireEvent.change(screen.getByLabelText("Reading (%)"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Reading"), { target: { value: "0" } });
+    fireEvent.click(save);
+    expect(await screen.findByText("Choose the scale the meter was on.")).toBeInTheDocument();
+    expect(await queue.countQueuedForOwner(A, "1")).toBe(0);
+
+    fireEvent.change(screen.getByLabelText("Scale on the meter"), { target: { value: "WME" } });
     fireEvent.click(save);
     expect(await screen.findByText(/Saved on this device/)).toBeInTheDocument();
     expect(await queue.countQueuedForOwner(A, "1")).toBe(1);
+    const [entry] = await stored();
+    expect(entry.payload).toMatchObject({ moistureLevel: 0, unit: "WME" });
+    expect(screen.getByLabelText("Scale on the meter")).toHaveValue("WME");
   });
 
   it("says which meter scale a reading was taken on", async () => {
@@ -121,11 +135,11 @@ describe("the offline page", () => {
     expect(screen.getByText(/^Wall:/)).toHaveTextContent("Wall: 22% WME (timber)");
   });
 
-  it("says when a save was not accepted", async () => {
-    vi.spyOn(queue, "countRefusedForOwner").mockResolvedValue(1);
+  it("says when a save needs checking, and not to enter it again", async () => {
+    vi.spyOn(queue, "countStoppedForOwner").mockResolvedValue(1);
     await open();
     fireEvent.click(await screen.findByRole("button", { name: /1 Example St/ }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("1 save was not accepted");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/1 save needs checking.*Don't enter it again/);
   });
 
   it("shows nothing once the server says the session is over", async () => {

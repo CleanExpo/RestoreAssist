@@ -415,8 +415,8 @@ export function countQueuedForOwner(owner: OfflineOwner | null, inspectionId: st
   return countForOwner(owner, inspectionId, (entry) => entry.status !== "failed");
 }
 
-/** How many saves for this job the server would not take. They are still on this device. */
-export function countRefusedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
+/** How many saves for this job won't be sent until somebody looks at them. They are still on this device. */
+export function countStoppedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
   return countForOwner(owner, inspectionId, (entry) => entry.status === "failed");
 }
 
@@ -1082,6 +1082,8 @@ async function drainQueueImpl(): Promise<number> {
       );
 
       if (!response) break;
+      // public/sw.js answers this when the signal drops: not one of this save's tries.
+      if (response.headers?.get("x-nir-offline")) continue;
       if (response.ok) {
         if (isInsertedReading(entry.type)) {
           const posted = await response.json().catch(() => null);
@@ -1154,6 +1156,17 @@ async function drainQueueImpl(): Promise<number> {
           rejectedStatus: response.status,
         });
         announceSketchRejection(entry, response.status);
+      } else if (
+        isInsertedReading(entry.type) &&
+        isPermanentRejection(response.status) &&
+        response.status !== FINISHED_JOB_STATUS
+      ) {
+        // The same answer would come every time. Keep it, and what the answer was.
+        // (A finished job is handled above; any other lock can lift.)
+        await markEntryFailed(db, entry.id, {
+          rejectedStatus: response.status,
+          ...(sentEarlier ? {} : { firstSentAt: undefined }),
+        });
       } else {
         // Retriable error
         await incrementRetry(db, entry.id);

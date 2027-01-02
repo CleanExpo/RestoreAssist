@@ -63,12 +63,17 @@ export function packVisibleTo(
   return Number.isFinite(at) && now - at <= PACK_MAX_AGE_MS && at - now <= 60_000;
 }
 
-/** Replace this owner's packs with a fresh set (jobs no longer active drop out). */
-export async function saveJobPacks(owner: OfflineOwner, packs: JobPack[], fetchedAt: string): Promise<void> {
+/**
+ * Replace this owner's packs with a fresh set (jobs no longer active drop out).
+ * With `partial`, more of the list is still to come, so nothing drops out yet.
+ */
+export async function saveJobPacks(owner: OfflineOwner, packs: JobPack[], fetchedAt: string, partial = false): Promise<void> {
   try {
     const prefix = `${JSON.stringify(owner)}::`;
     const existing = (await storeOperation(SPEC, "readonly", (store) => store.getAll())) as StoredPack[];
-    const stale = existing.map((r) => r.key).filter((k) => k.startsWith(prefix));
+    // Anyone's that are too old to be shown go too: they hold people's addresses.
+    const tooOld = (r: StoredPack) => !(Date.now() - Date.parse(r.fetchedAt) <= PACK_MAX_AGE_MS);
+    const stale = existing.filter((r) => tooOld(r) || (!partial && r.key.startsWith(prefix))).map((r) => r.key);
     await storeOperation(SPEC, "readwrite", (store) => {
       for (const key of stale) store.delete(key);
       let last: IDBRequest = store.count();
@@ -114,13 +119,16 @@ export async function refreshJobPacks(owner: OfflineOwner | null, jobIds: string
     for (let from = 0; from < jobIds.length; from += JOBS_PER_REQUEST) {
       const ids = jobIds.slice(from, from + JOBS_PER_REQUEST).map(encodeURIComponent).join(",");
       const res = await fetchOfflineReplay(owner, `/api/field/job-packs?ids=${ids}`, { cache: "no-store" });
-      // Part of the list isn't the list: what is kept already stays.
+      // What has come so far is kept, and so is everything kept before.
       if (!res?.ok) return;
       const body = await res.json();
       if (!Array.isArray(body?.data?.packs)) return;
-      packs.push(...(body.data.packs as JobPack[]));
+      const batch = body.data.packs as JobPack[];
+      packs.push(...batch);
       // All of them are as old as the first answer.
       if (from === 0 && typeof body.data.fetchedAt === "string") fetchedAt = body.data.fetchedAt;
+      if (!ownsOfflineEntry({ owner })) return;
+      if (from + JOBS_PER_REQUEST < jobIds.length) await saveJobPacks(owner, batch, fetchedAt, true);
     }
     if (!ownsOfflineEntry({ owner })) return;
     await saveJobPacks(owner, packs, fetchedAt);

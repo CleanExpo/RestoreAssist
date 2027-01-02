@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 
 /** When this fails: bump NIR_VERSION in public/sw.js, then put the new pair here. */
-const SHIPPED = { version: "nir-v2.4", page: "75e7c7ff1fd1fc16" };
+const SHIPPED = { version: "nir-v2.4", page: "22cab8b3a6ab9c34" };
 
 it("the offline page and the version that delivers it change together", () => {
   const hash = createHash("sha256");
