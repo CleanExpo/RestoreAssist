@@ -69,6 +69,7 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
   "lib/billing/fulfill-recurring-addon.ts": [],
   "lib/billing/technician-seats.ts": [
     "seatWorkspaceFor",
+    "technicianSeats",
     "technicianSeatUsage",
     "isTrialSeatLocked",
     "seatsNeededToBuy",

@@ -37,8 +37,10 @@ vi.mock("@/lib/stripe", () => ({
   stripe: new Proxy({}, { get: () => { throw new Error("stripe reached"); } }),
 }));
 vi.mock("@/lib/billing/technician-seats", () => ({
-  technicianSeatUsage: vi.fn().mockResolvedValue({ purchased: 999, free: 0, used: 3 }),
-  seatWorkspaceFor: vi.fn().mockResolvedValue(null),
+  technicianSeats: vi.fn().mockResolvedValue({
+    usage: { purchased: 999, free: 0, used: 3 },
+    holding: { stripePriceId: "complimentary:founding-trial", stripeSubscriptionId: null },
+  }),
 }));
 vi.mock("@/lib/billing/addon-checkout-workspace", () => ({
   addonCheckoutHasWorkspace: vi.fn().mockResolvedValue(true),
@@ -52,7 +54,7 @@ import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
 import { getEntitlementWorkspaceForUser } from "@/lib/entitlements";
 import { getOrganizationOwner } from "@/lib/organization-credits";
-import { technicianSeatUsage } from "@/lib/billing/technician-seats";
+import { technicianSeats } from "@/lib/billing/technician-seats";
 import { addonCheckoutHasWorkspace } from "@/lib/billing/addon-checkout-workspace";
 import { RECURRING_ADDONS } from "@/lib/billing/addon-registry";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
@@ -153,7 +155,7 @@ describe("GET /api/addons/catalog, preview on", () => {
     signedIn("founder-1");
     await get("founder-1");
     expect(prisma.featureEntitlement.findMany).not.toHaveBeenCalled();
-    expect(technicianSeatUsage).not.toHaveBeenCalled();
+    expect(technicianSeats).not.toHaveBeenCalled();
     expect(getEntitlementWorkspaceForUser).not.toHaveBeenCalled();
     expect(prisma.workspace.findUnique).not.toHaveBeenCalled();
     expect(addonCheckoutHasWorkspace).not.toHaveBeenCalled();

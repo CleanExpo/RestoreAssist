@@ -1031,7 +1031,7 @@ describe("AddonCardDeck (RA-8271)", () => {
       status: 200,
       json: async () =>
         url === "/api/addons/catalog"
-          ? { ...body, technicianSeats: { purchased: 1, free: 0, used: 3, short: 2, locked: "too_few" } }
+          ? { ...body, technicianSeats: { purchased: 1, free: 0, used: 3, buy: 2, locked: "too_few" } }
           : { updated: true, seats: 3 },
     }));
     vi.stubGlobal("fetch", fetchMock as never);
@@ -1039,7 +1039,43 @@ describe("AddonCardDeck (RA-8271)", () => {
     const card = await screen.findByTestId("addon-card-TECHNICIAN_SEATS");
     fireEvent.click(within(card).getByRole("button", { name: "Add 2 seats" }));
     expect(await within(card).findByText(/Seats added. You now have 3/)).toBeInTheDocument();
-    expect(sentBodies(fetchMock)).toEqual([{ addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, quantity: 2 }]);
+    expect(sentBodies(fetchMock)).toEqual([{ addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, seatTotal: 3 }]);
+  });
+
+  it("names an order whose result is unknown until it is settled, then offers the new number", async () => {
+    let need = 2;
+    let refuses = false;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/addons/catalog") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ...seatCatalog(1), technicianSeats: { purchased: 1, free: 0, used: 1 + need, buy: need } }),
+        };
+      }
+      if (!refuses) throw new TypeError("Failed to fetch");
+      return {
+        ok: false,
+        status: 409,
+        headers: new Headers(),
+        json: async () => ({ error: { code: "CONFLICT", message: "Your team changed. Nothing was charged." } }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock as never);
+    render(<AddonCardDeck />);
+    const card = await screen.findByTestId("addon-card-TECHNICIAN_SEATS");
+    fireEvent.click(within(card).getByRole("button", { name: "Add 2 seats" }));
+    // The team shrinks while that order hangs. The button still names the order it sends.
+    need = 1;
+    await waitFor(() => expect(within(card).getByText(/1 of 1 seat in use, 1 more needed/)).toBeInTheDocument());
+    refuses = true;
+    fireEvent.click(within(card).getByRole("button", { name: "Add 2 seats" }));
+    expect(await within(card).findByRole("button", { name: "Add a seat" })).toBeInTheDocument();
+    expect(within(card).getByText(/Nothing was charged/)).toBeInTheDocument();
+    expect(sentBodies(fetchMock)).toEqual([
+      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, seatTotal: 3 },
+      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, seatTotal: 3 },
+    ]);
   });
 
   it("RA-8271: a seat press sends the shown count; a retry with the same key sends the same count", async () => {

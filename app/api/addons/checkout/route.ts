@@ -26,6 +26,7 @@ import {
 import {
   seatWorkspaceFor,
   seatsNeededToBuy,
+  technicianSeatUsage,
 } from "@/lib/billing/technician-seats";
 import {
   addonFeatureLive,
@@ -105,6 +106,7 @@ export async function POST(request: NextRequest) {
         addonKey?: string;
         quantity?: number;
         expectedSeats?: unknown;
+        seatTotal?: unknown;
         returnTo?: unknown;
         addingTechnician?: unknown;
       } = {};
@@ -149,6 +151,19 @@ export async function POST(request: NextRequest) {
       // in-place raise below). Optional: callers that omit it keep today's
       // behaviour.
       const expectedSeats = parsedBody.expectedSeats;
+      // How many seats the button said the business would have afterwards. With it,
+      // the order is only made if the server still works out the same number.
+      const seatTotal = parsedBody.seatTotal;
+      if (
+        seatTotal !== undefined &&
+        !(typeof seatTotal === "number" && Number.isSafeInteger(seatTotal) && seatTotal >= 1)
+      ) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Seat total must be a whole number of 1 or more",
+          status: 400,
+        });
+      }
       if (
         expectedSeats !== undefined &&
         !(
@@ -347,6 +362,31 @@ export async function POST(request: NextRequest) {
         const customerId = await ensureCustomer();
         if (typeof customerId !== "string") return customerId;
 
+        const addingTechnician = parsedBody.addingTechnician === true;
+        /**
+         * The team, a payment or another tab can change the number after the button
+         * was drawn, so the button's number is never trusted: it must equal what the
+         * business needs at this moment. Returns the seats to add, or null if not.
+         */
+        const agreedOrder = async (held: number): Promise<number | null> => {
+          const usage = user.organizationId
+            ? await technicianSeatUsage(prisma, user.organizationId)
+            : null;
+          const add = usage ? (addingTechnician ? usage.buyForInvite : usage.buy) : 1;
+          const agrees =
+            (usage?.purchased ?? 0) === held &&
+            (expectedSeats === undefined || expectedSeats === held) &&
+            held + add === seatTotal;
+          return agrees ? add : null;
+        };
+        const orderChanged = () =>
+          apiError(request, {
+            code: "CONFLICT",
+            message:
+              "Your team or your seats changed since this page was loaded. Nothing was charged. Check the number of seats, then try again.",
+            status: 409,
+          });
+
         // J-09: one seat subscription per business. The entitlement row holds
         // a single subscription id and seat count, so a second checkout would
         // bill both subscriptions while the row kept only the newer quantity.
@@ -411,6 +451,11 @@ export async function POST(request: NextRequest) {
                 if (await foundingTrialGrantInProgress(prisma, userId, [workspace.id])) {
                   return foundingTrialBlocked(request, "grant_in_progress");
                 }
+                if (seatTotal !== undefined) {
+                  const add = await agreedOrder(current);
+                  if (add === null) return orderChanged();
+                  quantity = add;
+                }
                 const seats = current + quantity;
                 const requestKey = getIdempotencyKey(request);
                 await stripe.subscriptions.update(
@@ -470,12 +515,16 @@ export async function POST(request: NextRequest) {
         }
 
         try {
-          if (recurringAddon.perSeat && user.organizationId) {
+          if (recurringAddon.perSeat && seatTotal !== undefined) {
+            const add = await agreedOrder(0);
+            if (add === null) return orderChanged();
+            quantity = add;
+          } else if (recurringAddon.perSeat && user.organizationId) {
             quantity = await seatsNeededToBuy(
               prisma,
               user.organizationId,
               quantity,
-              { addingTechnician: parsedBody.addingTechnician === true },
+              { addingTechnician },
             );
           }
 

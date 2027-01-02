@@ -98,7 +98,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { formatInviteExpiry } from "./invite-expiry";
-import { SeatLimitPanel } from "./components/SeatLimitPanel";
+import { SeatLimitPanel, type SeatOrder } from "./components/SeatLimitPanel";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
 import type { SeatLock } from "@/lib/billing/technician-seats";
@@ -199,7 +199,7 @@ export default function TeamPage() {
   const [seatLimitHit, setSeatLimitHit] = useState(false);
   const [seatPaymentDue, setSeatPaymentDue] = useState(false);
   const [seatLock, setSeatLock] = useState<SeatLock | null>(null);
-  const [seatsShort, setSeatsShort] = useState(0);
+  const [seatOrder, setSeatOrder] = useState<SeatOrder | null>(null);
   const [focusRequest, setFocusRequest] = useState(0);
   const hasLoaded = useRef(false);
   const [members, setMembers] = useState<Member[]>([]);
@@ -266,7 +266,7 @@ export default function TeamPage() {
         setMembers(mJson.members || []);
         setSeatPaymentDue(mJson.seatPaymentDue === true);
         setSeatLock(mJson.seatLock ?? null);
-        setSeatsShort(mJson.seatsShort ?? 0);
+        setSeatOrder(mJson.seatOrder ?? null);
       }
       else toast.error(apiErrorMessage(mJson, "Failed to load team"));
       if (iRes) {
@@ -358,6 +358,8 @@ export default function TeamPage() {
           saveInviteDraft(userId, { email: inviteEmail, role: inviteRole });
         }
         setSeatLimitHit(true);
+        // The number of seats to buy is read again: the team may have changed.
+        void load();
         return;
       }
       if (!res.ok) {
@@ -549,6 +551,8 @@ export default function TeamPage() {
         return;
       }
       toast.success(json.message || "Role updated successfully");
+      // A role change takes or frees a seat, so the seat offer changes too.
+      await load();
     } catch {
       toast.error("Failed to change role");
       await load();
@@ -656,12 +660,13 @@ export default function TeamPage() {
       {seatPaymentDue && (
         <SeatLimitPanel
           headline={SEAT_LOCK_HEADLINE[seatLock ?? "free_ended"]}
-          seatsShort={seatsShort}
+          order={seatOrder}
           notPaid={seatLock === "not_paid"}
           sells={seatSeller === "trial"}
           soldElsewhere="Add the seat from the invite form below. That seat covers this technician too."
           onBeforeBuy={() => undefined}
           onSeatAdded={() => void load()}
+          onRefused={() => void load()}
         />
       )}
 
@@ -941,7 +946,7 @@ export default function TeamPage() {
                   {seatSeller === "invite" && (
                     <SeatLimitPanel
                       addingTechnician
-                      seatsShort={seatsShort}
+                      order={seatOrder}
                       onBeforeBuy={() => {
                         if (userId) saveInviteDraft(userId, inviteForm.getValues());
                       }}
@@ -950,6 +955,7 @@ export default function TeamPage() {
                         setFocusRequest((n) => n + 1);
                         void load();
                       }}
+                      onRefused={() => void load()}
                     />
                   )}
                   {inviteForm.formState.errors.root && (

@@ -32,8 +32,8 @@
  * lock while no seats are being paid for: an unpaid checkout or a cancelled seat
  * does not free them. That is read from the closed trial itself, which belongs to
  * the person who had it, and not from a mark on a workspace, which can change hands.
- * Inside the 15 days from signup, one technician already there keeps the free seat;
- * it is not offered to anyone new.
+ * The free seat belongs to a current trial, so a close ends it even within 15 days of
+ * signup; reopening the trial gives it back.
  *
  * Having one paid seat does not free the rest: after a close, more technicians than
  * paid seats lock until there are enough.
@@ -77,10 +77,13 @@ export interface TechnicianSeatUsage {
    * fits, whatever `purchased + free` says (lib/billing/trial-full-plan.ts).
    */
   unlimited: boolean;
-  /** How many seats the first purchase is for, when it is for one or for whoever waits. */
+  /**
+   * How many seats the next order is for: the number every button shows. Checkout
+   * works it out again and refuses an order that no longer matches.
+   */
   buy: number;
-  /** After a closed trial: technicians and invites beyond the seats already paid for. */
-  short: number;
+  /** The same, when it also buys a seat for a technician about to be invited. */
+  buyForInvite: number;
   /** Why technicians can't work, or null when they can. */
   locked: SeatLock | null;
 }
@@ -119,9 +122,15 @@ async function hadClosedTrial(db: SeatDb, ownerId: string): Promise<boolean> {
   return closed !== null;
 }
 
+/** How a seat count is paid for: what the seat card says the business holds. */
+export interface SeatHolding {
+  stripePriceId: string | null;
+  stripeSubscriptionId: string | null;
+}
+
 /**
- * Everything about a business's seats, from one read, so that the lock, the pages and
- * checkout can never answer from different moments or by different rules.
+ * Everything about a business's seats, so that the lock, the pages and checkout can
+ * never answer by different rules.
  */
 async function readSeats(
   db: SeatDb,
@@ -180,53 +189,71 @@ async function readSeats(
   const purchased = row?.active ? (row.seats ?? 0) : 0;
   const used = members + invites;
   // A taken seat lasts to day 15 even if the owner buys the plan on day 5. A row
-  // of any other kind means seats were bought, and bought seats replace it. After a
-  // close it covers the one technician there, or whose invite is being accepted.
-  const holders = used + (opts.excludeInviteId ? 1 : 0);
-  const open = marked || (!row && unlimited) || (closed && !row?.active && members <= 1 && holders > 0);
-  const free = workspace && windowOpen && open ? 1 : 0;
+  // of any other kind means seats were bought, and bought seats replace it.
+  const free = workspace && windowOpen && (marked || (!row && unlimited)) ? 1 : 0;
 
-  let locked: SeatLock | null = null;
-  if (marked && !windowOpen) locked = "free_ended";
   // An invite nobody has taken up yet is not a technician who can't work.
-  else if (closed && members > purchased + free) {
+  let locked: SeatLock | null = null;
+  if (marked && !windowOpen && members > 0) locked = "free_ended";
+  else if (closed && members > purchased) {
     if (purchased > 0) locked = "too_few";
     else locked = row?.stripeSubscriptionId ? "not_paid" : "free_ended";
   }
 
-  return {
-    workspaceId: workspace?.id ?? null,
-    purchased,
-    free,
-    used,
-    unlimited,
-    locked,
-    short: closed && row?.active ? Math.max(0, used - purchased) : 0,
-    /** The first purchase must cover everyone here, because no seat is paid for. */
-    coversAll: marked || (closed && !row?.active),
-    // The free seat goes when one is bought, so that purchase adds to it. After a
-    // close, whoever is beyond the free seat is who it is for.
-    keepsFree: free > 0 && (marked || used <= free),
+  /** How many seats an order is for. `requested` is how many more the owner wants. */
+  const order = (requested: number, addingTechnician: boolean): number => {
+    // Seats are being paid for: top up to everyone here, or one more.
+    if (row?.active) {
+      const short = closed ? Math.max(0, used - purchased) : 0;
+      return Math.max(requested, short + (addingTechnician ? requested : 0));
+    }
+    // A first purchase covers everyone here, because no seat is paid for. The free
+    // seat goes when one is bought, so that purchase adds to it.
+    if (!marked && !closed) return requested;
+    return Math.max(requested, used + (free > 0 || addingTechnician ? requested : 0));
   };
+
+  const holding: SeatHolding | null = row?.active
+    ? { stripePriceId: row.stripePriceId, stripeSubscriptionId: row.stripeSubscriptionId }
+    : null;
+  return { workspaceId: workspace?.id ?? null, purchased, free, used, unlimited, locked, order, holding };
 }
 
-type Seats = NonNullable<Awaited<ReturnType<typeof readSeats>>>;
+/**
+ * The same, as of one moment. Without it a payment, a close or an accepted invite
+ * landing between two of the reads gives an answer that was never true.
+ */
+async function readSeatsAtOnce(db: SeatDb, organizationId: string) {
+  if (!("$transaction" in db)) return readSeats(db, organizationId);
+  return db.$transaction((tx) => readSeats(tx, organizationId), {
+    isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+  });
+}
 
-function firstPurchase(seats: Seats, requested: number, addingTechnician = false): number {
-  if (!seats.coversAll) return requested;
-  const adding = seats.keepsFree || addingTechnician;
-  return Math.max(requested, seats.used - seats.purchased + (adding ? requested : 0));
+/** What the pages show and sell from, and the payment those seats come from. */
+export async function technicianSeats(
+  db: SeatDb,
+  organizationId: string,
+): Promise<{ usage: TechnicianSeatUsage; holding: SeatHolding | null }> {
+  const seats = await readSeatsAtOnce(db, organizationId);
+  if (!seats) {
+    return {
+      usage: { purchased: 0, free: 0, used: 0, unlimited: false, buy: 1, buyForInvite: 1, locked: null },
+      holding: null,
+    };
+  }
+  const { purchased, free, used, unlimited, locked, order, holding } = seats;
+  return {
+    usage: { purchased, free, used, unlimited, buy: order(1, false), buyForInvite: order(1, true), locked },
+    holding,
+  };
 }
 
 export async function technicianSeatUsage(
   db: SeatDb,
   organizationId: string,
-  opts: { excludeInviteId?: string } = {},
 ): Promise<TechnicianSeatUsage> {
-  const seats = await readSeats(db, organizationId, opts);
-  if (!seats) return { purchased: 0, free: 0, used: 0, unlimited: false, buy: 1, short: 0, locked: null };
-  const { purchased, free, used, unlimited, short, locked } = seats;
-  return { purchased, free, used, unlimited, buy: firstPurchase(seats, 1), short, locked };
+  return (await technicianSeats(db, organizationId)).usage;
 }
 
 /**
@@ -281,7 +308,7 @@ export async function isTrialSeatLocked(
   db: SeatDb,
   organizationId: string,
 ): Promise<boolean> {
-  return ((await readSeats(db, organizationId))?.locked ?? null) !== null;
+  return ((await readSeatsAtOnce(db, organizationId))?.locked ?? null) !== null;
 }
 
 /**
@@ -289,7 +316,8 @@ export async function isTrialSeatLocked(
  * covering, or an owner who pays for one more technician would be refused, because
  * the paid seat only replaced the free one. Once the free seat is gone, paying only to
  * unlock covers the technicians already here, while `addingTechnician` also buys for
- * the new one being invited.
+ * the new one being invited. The answer can pass the 100 a buyer may ask for at once:
+ * that limit is on what is typed in, and a large team still needs a seat each.
  */
 export async function seatsNeededToBuy(
   db: SeatDb,
@@ -297,6 +325,6 @@ export async function seatsNeededToBuy(
   requested: number,
   opts: { addingTechnician?: boolean } = {},
 ): Promise<number> {
-  const seats = await readSeats(db, organizationId);
-  return seats ? firstPurchase(seats, requested, opts.addingTechnician) : requested;
+  const seats = await readSeatsAtOnce(db, organizationId);
+  return seats ? seats.order(requested, opts.addingTechnician === true) : requested;
 }

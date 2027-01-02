@@ -29,7 +29,6 @@ const SEAT_REQUEST = {
   url: "/api/addons/checkout",
   body: {
     addonKey: TECHNICIAN_SEATS_ADDON.sku,
-    quantity: 1,
     returnTo: "team-invite",
   },
 };
@@ -37,6 +36,8 @@ const PLAN_REQUEST = {
   url: "/api/create-checkout-session",
   body: { plan: "monthly", returnTo: "team-invite" },
 };
+
+export type SeatOrder = { held: number; buy: number; buyForInvite: number };
 
 type Props = {
   headline?: string;
@@ -51,16 +52,18 @@ type Props = {
   /** Buying to invite one more, not only to unlock the technician already here. */
   addingTechnician?: boolean;
   /**
-   * Technicians beyond the seats already paid for. Seats added to a paid
-   * subscription are charged at once, so the button names how many.
+   * What the server says the next order is for. The button names that number and
+   * sends it back, and checkout refuses it if the business has changed since.
    */
-  seatsShort?: number;
+  order?: SeatOrder | null;
   /** Seats bought here are off: the card was declined, or they were cancelled. */
   notPaid?: boolean;
   /** Runs before the page can leave for Stripe, so the entry survives the trip. */
   onBeforeBuy: () => void;
   /** A seat was added without leaving the page. */
   onSeatAdded: () => void;
+  /** Checkout refused, perhaps because the numbers changed: read them again. */
+  onRefused?: () => void;
 };
 
 /**
@@ -108,10 +111,11 @@ export function SeatLimitPanel({
 
 function SeatOffer({
   addingTechnician = false,
-  seatsShort = 0,
+  order = null,
   notPaid = false,
   onBeforeBuy,
   onSeatAdded,
+  onRefused,
 }: Omit<Props, "headline" | "sells" | "soldElsewhere">) {
   const verdict = useAddonVerdict(TECHNICIAN_SEATS_ADDON.sku);
   const control = addonControl(verdict);
@@ -120,8 +124,10 @@ function SeatOffer({
   const [portal, setPortal] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
   // One key per click. A lost or unclear response keeps it, so the retry
-  // replays the same purchase instead of buying a second seat.
-  const lostKeys = useRef(new Map<string, string>());
+  // replays the same order: the key only stands for the body first sent with it.
+  const lostKeys = useRef(new Map<string, { key: string; body: string }>());
+  // How many seats that order is for, which the button names until it is settled.
+  const [unsettled, setUnsettled] = useState<number | null>(null);
   // False once this offer is gone (account changed or page left).
   const stillCurrent = useStillCurrent();
 
@@ -134,21 +140,29 @@ function SeatOffer({
     return () => window.removeEventListener("pageshow", onPageShow);
   }, []);
 
-  const seats = Math.max(1, seatsShort > 0 && addingTechnician ? seatsShort + 1 : seatsShort);
+  const needed = order ? (addingTechnician ? order.buyForInvite : order.buy) : 1;
+  const seats = unsettled ?? needed;
   const buyLabel = seats === 1 ? "Buy a seat" : `Buy ${seats} seats`;
   const seatRequest = {
     url: SEAT_REQUEST.url,
-    body: { ...SEAT_REQUEST.body, quantity: seats, addingTechnician },
+    body: {
+      ...SEAT_REQUEST.body,
+      addingTechnician,
+      ...(order ? { expectedSeats: order.held, seatTotal: order.held + needed } : {}),
+    },
   };
 
   async function send(request: typeof seatRequest | typeof PLAN_REQUEST) {
     const kept = lostKeys.current.get(request.url);
-    const key = kept ?? globalThis.crypto.randomUUID();
-    lostKeys.current.set(request.url, key);
+    const sent = kept ?? {
+      key: globalThis.crypto.randomUUID(),
+      body: JSON.stringify(request.body),
+    };
+    lostKeys.current.set(request.url, sent);
     const res = await fetch(request.url, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
-      body: JSON.stringify(request.body),
+      headers: { "Content-Type": "application/json", "Idempotency-Key": sent.key },
+      body: sent.body,
     });
     const json: unknown = await res.json().catch(() => null);
     const reply = parseCheckoutReply(res.status, json);
@@ -189,6 +203,7 @@ function SeatOffer({
         return false;
       case "refused":
         setMessage(reply.message);
+        onRefused?.();
         return false;
     }
   }
@@ -196,6 +211,7 @@ function SeatOffer({
   async function buySeat() {
     setBuying(true);
     setMessage(null);
+    setUnsettled(seats);
     onBeforeBuy();
     let leaving = false;
     try {
@@ -221,7 +237,10 @@ function SeatOffer({
     } catch {
       if (stillCurrent()) setMessage(NETWORK_MESSAGE);
     } finally {
-      if (!leaving && stillCurrent()) setBuying(false);
+      if (!leaving && stillCurrent()) {
+        setBuying(false);
+        if (!lostKeys.current.has(SEAT_REQUEST.url)) setUnsettled(null);
+      }
     }
   }
 

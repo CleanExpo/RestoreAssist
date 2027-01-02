@@ -96,6 +96,7 @@ vi.mock("@/lib/analytics/track", () => ({ track: vi.fn(async () => {}) }));
 vi.mock("@/lib/billing/technician-seats", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/billing/technician-seats")>()),
   seatsNeededToBuy: vi.fn(),
+  technicianSeatUsage: vi.fn(),
 }));
 vi.mock("@/lib/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/observability")>()),
@@ -278,6 +279,80 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     });
   });
 
+  describe("seatTotal: only the number on the button is ever bought", () => {
+    const needs = (purchased: number, buy: number, buyForInvite = buy + 1) =>
+      vi.mocked(technicianSeatUsage).mockResolvedValue({ purchased, buy, buyForInvite } as never);
+    const order = (expectedSeats: number, seatTotal: number, addingTechnician = false) =>
+      POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats, seatTotal, addingTechnician }));
+    const paying = (quantity: number) => {
+      vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue({
+        active: true,
+        stripeSubscriptionId: "sub_seats_1",
+      } as never);
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: "sub_seats_1",
+        status: "active",
+        items: { data: [{ id: "si_1", quantity }] },
+      });
+      stripeMock.subscriptions.update.mockResolvedValue({ id: "sub_seats_1" });
+    };
+    const charged = () => stripeMock.subscriptions.update.mock.calls.map((c) => c[1].items[0].quantity);
+
+    beforeEach(() => {
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({
+        role: "ADMIN",
+        subscriptionStatus: "ACTIVE",
+        stripeCustomerId: "cus_1",
+        subscriptionId: "sub_base_1",
+        organizationId: "org_1",
+      } as never);
+    });
+
+    it("tops a short team up to the total shown, past 100 too", async () => {
+      paying(1);
+      needs(1, 2);
+      expect((await order(1, 3)).status).toBe(200);
+      needs(1, 101);
+      expect((await order(1, 102)).status).toBe(200);
+      expect(charged()).toEqual([3, 102]);
+    });
+
+    it.each([
+      ["another tab already bought them", 3, 1, 1, 3],
+      ["a technician became a manager", 1, 1, 1, 3],
+      ["someone else joined", 1, 3, 1, 3],
+      ["the row and Stripe disagree", 2, 2, 1, 3],
+    ])("charges nothing when %s", async (_why, held, buy, expected, total) => {
+      paying(held === 2 ? 1 : held);
+      needs(held, buy);
+      const res = await order(expected, total);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error.message).toMatch(/Nothing was charged/);
+      expect(charged()).toEqual([]);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("opens a first checkout for the total shown, the new technician included", async () => {
+      needs(0, 3);
+      expect((await order(0, 4, true)).status).toBe(200);
+      expect(stripeMock.checkout.sessions.create.mock.calls[0][0].line_items[0].quantity).toBe(4);
+    });
+
+    it("opens no checkout for an order drawn before the seats were cancelled", async () => {
+      needs(0, 3);
+      const res = await order(1, 4, true);
+      expect(res.status).toBe(409);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+      expect(stripeMock.checkout.sessions.expire).not.toHaveBeenCalled();
+    });
+
+    it.each([[0], [1.5], ["2"], [null]])("rejects seatTotal %j before touching Stripe", async (bad) => {
+      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", seatTotal: bad }));
+      expect(res.status).toBe(400);
+      expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
+    });
+  });
+
   it("J-09: a cancelled seat pack starts a fresh checkout", async () => {
     vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue({
       active: false,
@@ -428,7 +503,8 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       foundingTrialEnrolment: { findFirst: vi.fn(async () => null) },
       userInvite: { count: vi.fn(async () => 0) },
     };
-    await technicianSeatUsage(db as never, "org1");
+    const real = await vi.importActual<typeof import("@/lib/billing/technician-seats")>("@/lib/billing/technician-seats");
+    await real.technicianSeatUsage(db as never, "org1");
     expect(db.workspace.findFirst.mock.calls[0][0]).toEqual(checkoutQuery);
   });
 

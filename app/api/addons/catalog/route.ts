@@ -29,7 +29,7 @@ import {
   ADDON_PREVIEW_COOKIE,
   ADDON_PREVIEW_MAX_AGE_SECONDS,
 } from "@/lib/billing/addon-preview-guard";
-import { seatWorkspaceFor, technicianSeatUsage } from "@/lib/billing/technician-seats";
+import { technicianSeats } from "@/lib/billing/technician-seats";
 import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
 import { getOrganizationOwner } from "@/lib/organization-credits";
 import { addonCheckoutHasWorkspace } from "@/lib/billing/addon-checkout-workspace";
@@ -93,6 +93,20 @@ export async function GET(req: NextRequest) {
     const trialFullPlan = workspace
       ? await workspaceHasTrialFullPlan(workspace.id)
       : false;
+    // J-09: seats in use vs purchased, so the seat card can say how many are
+    // left and offer another seat once the pack is active.
+    const caller = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: {
+        organizationId: true,
+        role: true,
+        subscriptionStatus: true,
+        trialEndsAt: true,
+      },
+    });
+    const seats = caller?.organizationId
+      ? await technicianSeats(prisma, caller.organizationId)
+      : null;
     if (workspace) {
       const skus = addons.map((a) => a.sku);
       const entitlements = await prisma.featureEntitlement.findMany({
@@ -101,19 +115,11 @@ export async function GET(req: NextRequest) {
         take: 100,
       });
       for (const e of entitlements) rows.set(e.sku, e);
-      // Seats can be paid for on another of the owner's workspaces. The card must
-      // show the ones the seat count and checkout use.
-      const seatWorkspace = await seatWorkspaceFor(
-        prisma,
-        (await getOrganizationOwner(session.user.id)) ?? session.user.id,
-      );
-      if (seatWorkspace && seatWorkspace.id !== workspace.id) {
-        const seats = await prisma.featureEntitlement.findFirst({
-          where: { workspaceId: seatWorkspace.id, active: true, sku: TECHNICIAN_SEATS_SKU },
-          select: { sku: true, stripePriceId: true, stripeSubscriptionId: true },
-        });
+      // The seat card is drawn from the one seat count checkout uses, which can be
+      // paid for on another of the owner's workspaces.
+      if (seats) {
         rows.delete(TECHNICIAN_SEATS_SKU);
-        if (seats) rows.set(TECHNICIAN_SEATS_SKU, seats);
+        if (seats.holding) rows.set(TECHNICIAN_SEATS_SKU, seats.holding);
       }
       // The trial adds every pack that works today; a switched-off one is not
       // drawn as owned unless the business holds a row for it.
@@ -126,21 +132,6 @@ export async function GET(req: NextRequest) {
       if (row) return holdingFor(row);
       return trialFullPlan ? "trial" : "none";
     };
-
-    // J-09: seats in use vs purchased, so the seat card can say how many are
-    // left and offer another seat once the pack is active.
-    const caller = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: {
-        organizationId: true,
-        role: true,
-        subscriptionStatus: true,
-        trialEndsAt: true,
-      },
-    });
-    const technicianSeats = caller?.organizationId
-      ? await technicianSeatUsage(prisma, caller.organizationId)
-      : null;
 
     // RA-8466: the label and the one action each card may offer, decided by
     // the same rules checkout applies (lib/billing/addon-access.ts).
@@ -180,7 +171,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       addons,
       owned,
-      technicianSeats,
+      technicianSeats: seats?.usage ?? null,
       access,
       // Only platform support staff get this field, so only they can be shown
       // the switch.

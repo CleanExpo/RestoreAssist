@@ -88,7 +88,8 @@ export async function GET(request: NextRequest) {
       members,
       seatPaymentDue: seats !== null && seats.locked !== null,
       seatLock: seats?.locked ?? null,
-      seatsShort: seats?.short ?? 0,
+      // What the next seat order is for. The page sends it back to checkout.
+      seatOrder: seats && { held: seats.purchased, buy: seats.buy, buyForInvite: seats.buyForInvite },
     });
   } catch (err) {
     return fromException(request, err, { stage: "team-members-get" });

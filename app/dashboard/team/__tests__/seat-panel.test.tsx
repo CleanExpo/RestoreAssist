@@ -280,7 +280,6 @@ describe("Team page at the seat limit", () => {
     const body = JSON.parse(String(postsTo(calls, "/api/addons/checkout")[0].init?.body));
     expect(body).toEqual({
       addonKey: "TECHNICIAN_SEATS",
-      quantity: 1,
       returnTo: "team-invite",
       addingTechnician: true,
     });
@@ -581,30 +580,99 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
     expect(within(invitePanel).getByRole("button", { name: /buy a seat/i })).toBeInTheDocument();
   });
 
-  it("says how many paid seats are missing, and buys that many, or one more for an invite", async () => {
+  const sentOrders = () =>
+    vi.mocked(fetch).mock.calls
+      .filter(([u]) => u === "/api/addons/checkout")
+      .map(([, init]) => JSON.parse(String(init?.body)));
+  const tooFew = (held: number, buy: number) =>
+    json(200, {
+      members: [{ id: "t1", name: "Sam Field", email: "sam@example.com", role: "USER", managedById: null, createdAt: "2026-12-01T00:00:00Z" }],
+      seatPaymentDue: true,
+      seatLock: "too_few",
+      seatOrder: { held, buy, buyForInvite: buy + 1 },
+    });
+
+  it("says how many paid seats are missing, and orders exactly the number on the button", async () => {
     stubFetch({
-      "/api/team/members": () =>
-        json(200, { members: [], seatPaymentDue: true, seatLock: "too_few", seatsShort: 2 }),
+      "/api/team/members": () => tooFew(1, 2),
       "POST /api/team/invites": () => SEAT_402,
       "POST /api/addons/checkout": () => json(200, { updated: true, seats: 3 }),
     });
     render(<TeamPage />);
     expect(await screen.findByText(/more technicians than paid seats/i)).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Buy 2 seats" }));
-    const sent = () =>
-      vi.mocked(fetch).mock.calls.filter(([u]) => u === "/api/addons/checkout").map(([, init]) => JSON.parse(String(init?.body)));
-    await waitFor(() => expect(sent()).toHaveLength(1));
-    expect(sent()[0]).toMatchObject({ quantity: 2, addingTechnician: false });
+    await waitFor(() => expect(sentOrders()).toHaveLength(1));
+    expect(sentOrders()[0]).toEqual({
+      addonKey: "TECHNICIAN_SEATS", returnTo: "team-invite", addingTechnician: false, expectedSeats: 1, seatTotal: 3,
+    });
 
     fireEvent.click(await screen.findByRole("button", { name: /invite member/i }));
     fireEvent.change(await screen.findByPlaceholderText("colleague@example.com"), { target: { value: "tech@example.com" } });
     fireEvent.click(screen.getByRole("button", { name: /send invitation/i }));
-    expect(await screen.findByRole("button", { name: "Buy 3 seats" })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Buy 3 seats" }));
+    await waitFor(() => expect(sentOrders()).toHaveLength(2));
+    expect(sentOrders()[1]).toMatchObject({ addingTechnician: true, expectedSeats: 1, seatTotal: 4 });
+  });
+
+  it("reads the number again when checkout says it changed, and keeps saying why", async () => {
+    let buy = 2;
+    stubFetch({
+      "/api/team/members": () => tooFew(1, buy),
+      "POST /api/addons/checkout": () => {
+        buy = 1;
+        return json(409, { error: { code: "CONFLICT", message: "Your team changed. Nothing was charged." } });
+      },
+    });
+    render(<TeamPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Buy 2 seats" }));
+    expect(await screen.findByRole("button", { name: "Buy a seat" })).toBeInTheDocument();
+    expect(screen.getByText(/nothing was charged/i)).toBeInTheDocument();
+  });
+
+  it("offers the new number once a technician becomes a manager", async () => {
+    let buy = 2;
+    stubFetch({
+      "/api/team/members": () => tooFew(1, buy),
+      "/api/team/members/t1": () => {
+        buy = 1;
+        return json(200, { message: "Role updated" });
+      },
+    });
+    render(<TeamPage />);
+    expect(await screen.findByRole("button", { name: "Buy 2 seats" })).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("Technician"), { target: { value: "MANAGER" } });
+    expect(await screen.findByRole("button", { name: "Buy a seat" })).toBeInTheDocument();
+  });
+
+  it("sends an order whose reply was lost again as it was, and names it until it is settled", async () => {
+    let buy = 2;
+    let online = false;
+    stubFetch({
+      "/api/team/members": () => tooFew(1, buy),
+      "/api/team/members/t1": () => {
+        buy = 1;
+        return json(200, { message: "Role updated" });
+      },
+      "POST /api/addons/checkout": () => {
+        if (!online) throw new TypeError("Failed to fetch");
+        return json(409, { error: { code: "CONFLICT", message: "Your team changed. Nothing was charged." } });
+      },
+    });
+    render(<TeamPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Buy 2 seats" }));
+    expect(await screen.findByText(/could not reach the server/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("Technician"), { target: { value: "MANAGER" } });
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([u]) => u === "/api/team/members")).toHaveLength(2));
+    online = true;
+    fireEvent.click(screen.getByRole("button", { name: "Buy 2 seats" }));
+    expect(await screen.findByRole("button", { name: "Buy a seat" })).toBeInTheDocument();
+    expect(sentOrders()).toHaveLength(2);
+    expect(sentOrders()[1]).toEqual(sentOrders()[0]);
   });
 
   it("points to the unpaid invoice, not an ended free seat, when bought seats are off", async () => {
     stubFetch({
-      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true, seatLock: "not_paid", seatsShort: 0 }),
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true, seatLock: "not_paid", seatOrder: { held: 0, buy: 3, buyForInvite: 4 } }),
     });
     render(<TeamPage />);
     expect(await screen.findByText(/seats aren't being paid for/i)).toBeInTheDocument();
