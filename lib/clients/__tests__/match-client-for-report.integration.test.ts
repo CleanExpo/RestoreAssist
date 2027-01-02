@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
+import { resolveClientMatchScope } from "@/lib/auth/assert-tenancy";
 import { matchClientForReport } from "../match-client-for-report";
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -13,9 +13,9 @@ const S = `wp02-${Date.now().toString(36)}`;
 let userId = "";
 let firstId = "";
 
-const run = async (input: Parameters<typeof matchClientForReport>[2]) => {
-  const own = await ownRecords(userId);
-  return prisma.$transaction((tx) => matchClientForReport(tx, own, input));
+const run = async (input: Parameters<typeof matchClientForReport>[3]) => {
+  const scope = await resolveClientMatchScope(userId);
+  return prisma.$transaction((tx) => matchClientForReport(tx, userId, scope, input));
 };
 
 describe.skipIf(!HAS_DB)("client matching for a new report (WP-02)", () => {
@@ -100,6 +100,13 @@ describe.skipIf(!HAS_DB)("client matching for a new report (WP-02)", () => {
       address: "1 Epsilon St",
     });
     expect(r).toMatchObject({ clientId: null, warning: expect.any(String) });
+    expect(r.warning).toMatch(/another business or workspace/);
+    // Once it is the only workspace they are in, it is their own client.
+    await prisma.workspaceMember.create({ data: { workspaceId: workspace.id, userId, status: "ACTIVE" } });
+    const own = await prisma.client.findFirstOrThrow({ where: { workspaceId: workspace.id } });
+    expect(await run({ name: "Kept Apart", email: `${S}-w@test.local`, phone: null, address: "" })).toEqual({
+      clientId: own.id,
+    });
     await prisma.client.deleteMany({ where: { workspaceId: workspace.id } });
     await prisma.workspace.delete({ where: { id: workspace.id } });
   });
@@ -116,6 +123,38 @@ describe.skipIf(!HAS_DB)("client matching for a new report (WP-02)", () => {
     expect((await sent).clientId).toBeNull();
     expect((await prisma.client.findUniqueOrThrow({ where: { id: held.id } })).phone).toBeNull();
     await prisma.client.delete({ where: { id: held.id } });
+  });
+
+  it("a name saved from a form is the same name", async () => {
+    const made = await prisma.client.create({
+      data: { userId, name: "Pat O&#x27;Brien", email: `${S}-pat@test.local` },
+    });
+    expect(await run({ name: "Pat O'Brien", email: `${S}-pat@test.local`, phone: null, address: "" })).toEqual({
+      clientId: made.id,
+    });
+  });
+
+  it("two clients with the email give neither, and no third", async () => {
+    const mailbox = `${S}-both@test.local`;
+    for (const email of [mailbox, mailbox.toUpperCase()]) {
+      await prisma.client.create({ data: { userId, name: "Sam Lee", email } });
+    }
+    const before = await prisma.client.count({ where: { userId } });
+    expect(await run({ name: "Sam Lee", email: mailbox, phone: null, address: "" })).toMatchObject({
+      clientId: null,
+      warning: expect.stringMatching(/more than one client/),
+    });
+    expect(await prisma.client.count({ where: { userId } })).toBe(before);
+  });
+
+  it("an address saved in its encoded form is found, not made again", async () => {
+    await prisma.client.create({
+      data: { userId, name: "Kim Shea", email: `o&#x27;shea-${S}@test.local` },
+    });
+    expect(await run({ name: "Kim Shea", email: `o'shea-${S}@test.local`, phone: null, address: "" })).toMatchObject({
+      clientId: null,
+      warning: expect.stringMatching(/stored incorrectly/),
+    });
   });
 
   it("a name match with no email never links to the existing client", async () => {

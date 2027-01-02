@@ -33,6 +33,7 @@ vi.mock("@/lib/prisma", () => ({
       idempotencyRecord: { updateMany: (...a: unknown[]) => idemComplete(...a) },
     }),
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
+    workspaceMember: { findMany: async () => [] },
     client: {
       findFirst: (...a: unknown[]) => clientFindFirst(...a),
       create: (...a: unknown[]) => clientCreate(...a),
@@ -137,6 +138,13 @@ describe("POST /api/reports/initial-entry never binds a real job to a sample cli
 });
 
 describe("POST /api/reports/initial-entry keeps the whole client email (RA-8960)", () => {
+  it("gives the report no client when two people's addresses are named", async () => {
+    const res = await POST(req({ ...QUICK_FILL_BODY, clientContactDetails: "agent@example.com, owner@example.com" }));
+    expect(res.status).toBe(200);
+    expect(clientCreate).not.toHaveBeenCalled();
+    expect((await res.json()).clientLinkWarning).toMatch(/one clear email address/);
+  });
+
   it.each([
     ["0401 987 654 - o'brien@example.com", "o'brien@example.com"],
     ["0401 987 654 - name+tag@example.com", "name+tag@example.com"],

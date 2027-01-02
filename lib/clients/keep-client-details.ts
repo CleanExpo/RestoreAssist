@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { decodeAllSanitizedEntities } from "@/lib/sanitize";
 
 /**
  * Holds the client until the transaction ends, so two synced records with one
@@ -66,9 +67,11 @@ export async function findClientByEmail(
   return same.find((client) => client.email === email) ?? same[0] ?? null;
 }
 
-const plainName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+/** As people write it: forms save O'Brien as "O&#x27;Brien", imports don't. */
+const plainName = (name: string) =>
+  (decodeAllSanitizedEntities(name) ?? name).trim().replace(/\s+/g, " ").toLowerCase();
 
-/** The same name, whatever the spacing or capitals. */
+/** The same name, whatever the spacing, capitals or way it was saved. */
 export const sameName = (a: string, b: string) => plainName(a) === plainName(b);
 
 /** Not a name: left empty, filled in for one that was, or the email itself. */

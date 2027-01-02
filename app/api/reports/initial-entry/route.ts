@@ -21,14 +21,14 @@ import {
 import { isRecentlyIssuedCreationKey } from "@/lib/creation-attempt-key";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
-import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
+import { resolveClientMatchScope, resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import type { Prisma } from "@prisma/client";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
 import { resolveEffectivePricing } from "@/lib/pricing/effective-pricing";
 import { getEquipmentGroupById, getEquipmentPricingField } from "@/lib/equipment-matrix";
-import { extractEmailFromText } from "@/lib/contact-email";
+import { extractEmailFromText, onlyEmailInText } from "@/lib/contact-email";
 
 class InspectionLinkConflictError extends Error {}
 
@@ -299,11 +299,14 @@ export async function POST(request: NextRequest) {
       // Extract email and phone from clientContactDetails if provided
       let clientEmail = "";
       let clientPhone = "";
+      let unclearEmail = false;
       if (data.clientContactDetails) {
         const contactDetails = data.clientContactDetails.trim();
         // RA-8960: the whole address, or none. A truncated one can link this
         // report to a different client and later receive their signing request.
-        clientEmail = extractEmailFromText(contactDetails) ?? "";
+        // Two different addresses give none: the first may be an agent's.
+        clientEmail = onlyEmailInText(contactDetails) ?? "";
+        unclearEmail = !clientEmail && extractEmailFromText(contactDetails) !== null;
         // Try to extract phone (look for phone patterns)
         const phoneMatch = contactDetails.match(
           /(\+?\d{1,3}[\s-]?)?\(?\d{2,4}\)?[\s-]?\d{1,4}[\s-]?\d{1,4}[\s-]?\d{1,9}/,
@@ -588,18 +591,21 @@ export async function POST(request: NextRequest) {
       // in one transaction. A refusal or failed insert leaves none of them.
       let report;
       let successPayload;
-      const own = await ownRecords(user.id);
+      const scope = await resolveClientMatchScope(user.id);
       try {
         const result = await prisma.$transaction(async (tx) => {
           await deductCreditsAndTrackUsage(user.id, tx);
-          const match = await matchClientForReport(tx, own, {
+          const match = await matchClientForReport(tx, user.id, scope, {
             name: data.clientName,
             email: clientEmail || null,
             phone: clientPhone || null,
             address: data.propertyAddress,
           });
           const linkedClientId = match.clientId;
-          if (match.warning) clientLinkWarning = match.warning;
+          if (unclearEmail) {
+            clientLinkWarning =
+              "Report saved without a client link: the contact details don't name one clear email address. Keep only the client's own.";
+          } else if (match.warning) clientLinkWarning = match.warning;
           const created = await tx.report.create({
             data: { ...reportData, clientId: linkedClientId },
           });
