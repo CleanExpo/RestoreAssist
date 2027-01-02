@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
 import { ownRecords } from "@/lib/auth/own-records";
+import { incidentsOnClosableJobs } from "@/lib/whs/reachable";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const STATUSES = [
@@ -50,10 +51,26 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       });
     }
 
-    const existing = await prisma.wHSIncident.findFirst({
+    let existing = await prisma.wHSIncident.findFirst({
       where: { id, ...(await ownRecords(session.user.id)) },
       select: { id: true },
     });
+    if (!existing) {
+      // Whoever may close the job may say where its incident stands. What
+      // happened stays in the words of the person who logged it.
+      const office = await incidentsOnClosableJobs({ user: session.user });
+      existing = office && await prisma.wHSIncident.findFirst({
+        where: { id, ...office },
+        select: { id: true },
+      });
+      if (existing && Object.keys(parsed.data).some((field) => field !== "status")) {
+        return apiError(request, {
+          code: "FORBIDDEN",
+          message: "Only the person who logged this incident can change its details. You can change its status.",
+          status: 403,
+        });
+      }
+    }
     if (!existing) {
       return apiError(request, {
         code: "NOT_FOUND",
@@ -80,15 +97,29 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       // Hold the row so the job it is on cannot change, then queue behind any
       // claim step on that job and on the job it is moving to.
       const [current] = await tx.$queryRaw<
-        Array<{ inspectionId: string | null }>
+        Array<{ inspectionId: string | null; status: string }>
       >(
-        Prisma.sql`SELECT "inspectionId" FROM "WHSIncident" WHERE "id" = ${id} FOR UPDATE`,
+        Prisma.sql`SELECT "inspectionId", "status"::text AS "status" FROM "WHSIncident" WHERE "id" = ${id} FOR UPDATE`,
       );
       await lockInspectionIncidents(
         tx,
         current?.inspectionId,
         parsed.data.inspectionId,
       );
+      const { status } = parsed.data;
+      if (current?.inspectionId && status !== undefined && status !== current.status) {
+        await tx.auditLog.create({
+          data: {
+            inspectionId: current.inspectionId,
+            action: "WHS incident status changed",
+            entityType: "WHSIncident",
+            entityId: id,
+            userId: session.user.id,
+            previousValue: current.status,
+            newValue: status,
+          },
+        });
+      }
       return tx.wHSIncident.update({
         where: { id },
         data: {

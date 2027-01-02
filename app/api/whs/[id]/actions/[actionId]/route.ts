@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { reachableIncidents } from "@/lib/whs/reachable";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const patchActionSchema = z.object({
@@ -43,7 +44,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       where: {
         id: actionId,
         incidentId,
-        incident: { userId: session.user.id },
+        incident: await reachableIncidents({ user: session.user }),
       },
       select: { id: true },
     });

@@ -143,6 +143,10 @@ const CloseJobPrompt = dynamic(
   () => import("@/components/inspection/CloseJobPrompt"),
   { ssr: false },
 );
+const ScopeVariationLog = dynamic(
+  () => import("@/components/inspection/ScopeVariationLog").then((m) => m.ScopeVariationLog),
+  { ssr: false },
+);
 const ReopenInspectionPrompt = dynamic(
   () => import("@/components/inspection/ReopenInspectionPrompt"),
   { ssr: false },
@@ -1364,6 +1368,7 @@ export default function InspectionDetailPage({
     0,
   );
   const isAdmin = session?.user?.role === "ADMIN";
+  const canSeeVariations = isAdmin || session?.user?.role === "MANAGER";
   // D-028: the assigned technician records field data; deleting readings and
   // the client progress-update toggle stay with the job owner and managers,
   // and the dispute pack with the owner only. The routes enforce this; the
@@ -1810,6 +1815,11 @@ export default function InspectionDetailPage({
           onRequiredProgress={setRequiredEvidence}
         />
       </div>
+
+      {/* Variations awaiting an answer stop the job being closed. */}
+      {inspection.status === "IN_BILLING" && canSeeVariations && (
+        <ScopeVariationLog inspectionId={inspection.id} canDecide={isAdmin} />
+      )}
 
       {/* SP-A close-job Sidekick card. Renders while the inspection is in
           its pre-close billing state, and stays mounted in its locked
