@@ -42,6 +42,7 @@ import {
   type CachedJob,
 } from "@/lib/offline/job-cache";
 import { refreshJobPacks } from "@/lib/offline/job-pack";
+import { StoppedReadings } from "@/components/inspection/StoppedReadings";
 import {
   fetchOfflineReplay,
   getOfflineOwner,
@@ -320,6 +321,7 @@ export default function FieldDashboardPage() {
 
   return (
     <DashboardPageFrame className="space-y-6 pb-[calc(5rem+env(safe-area-inset-bottom))] pt-2">
+      <StoppedReadings />
       {(isOffline || fromCache) && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
           <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden />

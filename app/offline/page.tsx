@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { OfflineCapture } from "./OfflineCapture";
 import { OfflineJobs } from "./OfflineJobs";
 
@@ -36,12 +35,15 @@ export default function OfflinePage() {
           When you are back online, sign in if asked. Once your account is
           verified, saved work is sent automatically.
         </p>
-        <Link
+        {/* A plain link: this page may have started with no signal, and only a
+            full load finds out again who is signed in. */}
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+        <a
           href="/dashboard/field"
           className="inline-flex items-center gap-2 px-6 py-3 bg-brand-harbour-500 hover:bg-brand-harbour-600 text-white rounded-lg font-medium transition-colors"
         >
           Try again
-        </Link>
+        </a>
         <OfflineJobs />
         <OfflineCapture />
       </div>

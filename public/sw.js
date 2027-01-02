@@ -25,6 +25,9 @@
  *
  *   ✓ The fetch handler logic (network-first / cache-first decisions)
  *   ✓ The cache strategy or precache list (PRECACHE_URLS)
+ *   ✓ The /offline page itself (app/offline/**): a phone with the app keeps
+ *     the page it has until this file changes. offline-page-version.test.ts
+ *     fails until it does.
  *   ✓ The sync event handler signature/behaviour
  *   ✓ Anything else that the SW itself executes
  *
@@ -48,7 +51,9 @@
 // asset entry below, preserving usable cached assets and offline documents.
 // RA-7877: the install step now also caches the /_next/static files the
 // /offline page needs, so a cold start with no signal can run its JavaScript.
-const NIR_VERSION = "nir-v2.3";
+// nir-v2.4: /offline lists the jobs kept on the device. A phone that already had
+// the app kept the page from before, because this file had not changed.
+const NIR_VERSION = "nir-v2.4";
 const CACHE_APP = `${NIR_VERSION}-app`;
 const CACHE_STATIC = `${NIR_VERSION}-static`;
 const ALL_CACHES = [CACHE_APP, CACHE_STATIC];

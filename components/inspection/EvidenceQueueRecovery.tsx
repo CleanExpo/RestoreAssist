@@ -24,6 +24,7 @@ import {
   REMOVE_READING_COPY,
   REMOVE_WRONG_TIME_COPY,
   checkReadingTime,
+  readingRefused,
 } from "@/lib/inspections/finished-job";
 import { saveFileCopy } from "@/lib/save-file-copy";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
@@ -97,13 +98,14 @@ function readingStatusMessage(entry: SyncQueueEntry): string {
       : FINISHED_JOB_KEPT_ON_DEVICE;
   }
   if (mayBeOnJob) return READING_MAY_BE_ON_JOB;
+  if (entry.rejectedStatus !== undefined) return readingRefused(entry.rejectedStatus);
   return "Needs attention. This reading is still saved on this device.";
 }
 
 /** Keeps parked photos and readings visible on their job. They remain in
  * IndexedDB until an owner-verified upload succeeds. The one exception is a
- * reading that may already be on the job, or whose time can't be trusted: the user can
- * remove it. */
+ * reading that may already be on the job, whose time can't be trusted, or that the
+ * server refused: the user can remove it. */
 export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId: string; onSynced?: () => void }) {
   const [entries, setEntries] = useState<EvidenceQueueEntry[]>([]);
   const [readings, setReadings] = useState<SyncQueueEntry[]>([]);
@@ -247,7 +249,7 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
             >
               Save backup
             </button>
-            {(mayAlreadyBeOnJob(entry) || entry.checkTime) && (
+            {(mayAlreadyBeOnJob(entry) || entry.checkTime || (entry.rejectedStatus !== undefined && !isParkedByFinishedJob(entry))) && (
               <button type="button" onClick={() => void removeReading(entry)} disabled={retrying !== null} className="rounded border px-2 py-1 disabled:opacity-50">
                 {mayAlreadyBeOnJob(entry) ? "It is on the job, remove this copy" : "Remove this copy"}
               </button>

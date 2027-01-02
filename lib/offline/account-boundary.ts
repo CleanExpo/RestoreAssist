@@ -217,6 +217,8 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
       const asked = performance.now();
       const response = await fetch("/api/auth/offline-context", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
       if (generation !== started) return null;
+      // public/sw.js answers this when the signal drops. The server said nothing.
+      if (response.headers?.get("x-nir-offline")) return null;
       const body = response.ok ? await response.json() : null;
       // Once all of it is here: the clock can be changed while the rest arrives.
       const answeredAt = Date.now();

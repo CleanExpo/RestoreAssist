@@ -21,6 +21,9 @@ export const checkReadingTime = (shown: string) =>
   `Saved as taken ${shown}. This device's clock was changed or could not be checked, so that may be wrong. If it is right, retry. If not, take the reading again and remove this copy.`;
 export const REMOVE_WRONG_TIME_COPY =
   "Remove this reading from the device? It will not be added to the job. This cannot be undone.";
+/** The server answered no to this reading. `status` is that answer. */
+export const readingRefused = (status: number) =>
+  `${status === 404 ? "This job can't be found, or you no longer have access to it" : "The job did not accept this reading"}. Save a backup, then retry or remove this copy.`;
 export const REMOVE_READING_COPY =
   "Remove this reading from the device? Only do this if you can see it on the job. This cannot be undone.";
 

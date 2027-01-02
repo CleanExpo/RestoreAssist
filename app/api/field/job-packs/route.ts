@@ -69,6 +69,7 @@ export async function GET(request: NextRequest) {
             surfaceType: true,
             moistureLevel: true,
             depth: true,
+            unit: true,
             recordedAt: true,
           },
         });

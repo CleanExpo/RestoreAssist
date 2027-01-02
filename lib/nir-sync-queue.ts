@@ -411,13 +411,26 @@ export async function queueOfflineReading(input: {
 }
 
 /** Gap 2 — how many saves for this job are waiting on this device, for the given owner only. */
-export async function countQueuedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
+export function countQueuedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
+  return countForOwner(owner, inspectionId, (entry) => entry.status !== "failed");
+}
+
+/** How many saves for this job won't be sent until somebody looks at them. They are still on this device. */
+export function countStoppedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
+  return countForOwner(owner, inspectionId, (entry) => entry.status === "failed");
+}
+
+async function countForOwner(
+  owner: OfflineOwner | null,
+  inspectionId: string,
+  counts: (entry: SyncQueueEntry) => boolean,
+): Promise<number> {
   if (!owner) return 0;
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const req = db.transaction(QUEUE_STORE, "readonly").objectStore(QUEUE_STORE).index("by-inspection").getAll(inspectionId);
     req.onsuccess = () =>
-      resolve((req.result as SyncQueueEntry[]).filter((e) => e.status !== "failed" && sameOfflineOwner(e.owner, owner)).length);
+      resolve((req.result as SyncQueueEntry[]).filter((e) => counts(e) && sameOfflineOwner(e.owner, owner)).length);
     req.onerror = () => reject(req.error);
   });
 }
@@ -1069,6 +1082,8 @@ async function drainQueueImpl(): Promise<number> {
       );
 
       if (!response) break;
+      // public/sw.js answers this when the signal drops: not one of this save's tries.
+      if (response.headers?.get("x-nir-offline")) continue;
       if (response.ok) {
         if (isInsertedReading(entry.type)) {
           const posted = await response.json().catch(() => null);
@@ -1141,6 +1156,17 @@ async function drainQueueImpl(): Promise<number> {
           rejectedStatus: response.status,
         });
         announceSketchRejection(entry, response.status);
+      } else if (
+        isInsertedReading(entry.type) &&
+        isPermanentRejection(response.status) &&
+        response.status !== FINISHED_JOB_STATUS
+      ) {
+        // The same answer would come every time. Keep it, and what the answer was.
+        // (A finished job is handled above; any other lock can lift.)
+        await markEntryFailed(db, entry.id, {
+          rejectedStatus: response.status,
+          ...(sentEarlier ? {} : { firstSentAt: undefined }),
+        });
       } else {
         // Retriable error
         await incrementRetry(db, entry.id);

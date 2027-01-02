@@ -27,6 +27,8 @@ export interface JobPackReading {
   surfaceType: string;
   moistureLevel: number;
   depth: string;
+  /** What the meter counts in. Packs kept before this was sent have none. */
+  unit?: string | null;
   recordedAt: string;
 }
 
@@ -61,12 +63,17 @@ export function packVisibleTo(
   return Number.isFinite(at) && now - at <= PACK_MAX_AGE_MS && at - now <= 60_000;
 }
 
-/** Replace this owner's packs with a fresh set (jobs no longer active drop out). */
-export async function saveJobPacks(owner: OfflineOwner, packs: JobPack[], fetchedAt: string): Promise<void> {
+/**
+ * Replace this owner's packs with a fresh set (jobs no longer active drop out).
+ * With `partial`, more of the list is still to come, so nothing drops out yet.
+ */
+export async function saveJobPacks(owner: OfflineOwner, packs: JobPack[], fetchedAt: string, partial = false): Promise<void> {
   try {
     const prefix = `${JSON.stringify(owner)}::`;
     const existing = (await storeOperation(SPEC, "readonly", (store) => store.getAll())) as StoredPack[];
-    const stale = existing.map((r) => r.key).filter((k) => k.startsWith(prefix));
+    // Anyone's that are too old to be shown go too: they hold people's addresses.
+    const tooOld = (r: StoredPack) => !(Date.now() - Date.parse(r.fetchedAt) <= PACK_MAX_AGE_MS);
+    const stale = existing.filter((r) => tooOld(r) || (!partial && r.key.startsWith(prefix))).map((r) => r.key);
     await storeOperation(SPEC, "readwrite", (store) => {
       for (const key of stale) store.delete(key);
       let last: IDBRequest = store.count();
@@ -95,23 +102,36 @@ export async function listJobPacks(owner: OfflineOwner | null, now = Date.now())
   }
 }
 
-/** At most this many jobs are kept offline (the API's own cap). */
-export const MAX_OFFLINE_JOBS = 20;
+/** The API answers for this many jobs at a time. */
+const JOBS_PER_REQUEST = 20;
 
 /**
  * Online, after the job list loads: fetch and store packs for those jobs.
  * Only for the verified owner, and dropped if the account changed meanwhile.
  */
 export async function refreshJobPacks(owner: OfflineOwner | null, jobIds: string[]): Promise<void> {
-  if (!owner || jobIds.length === 0 || !ownsOfflineEntry({ owner })) return;
-  const ids = jobIds.slice(0, MAX_OFFLINE_JOBS).map(encodeURIComponent).join(",");
+  if (!owner || !ownsOfflineEntry({ owner })) return;
+  // Every job on the list is kept: the older ones are those most often gone
+  // back to. With none on the list, the ones kept before are cleared.
+  const packs: JobPack[] = [];
+  let fetchedAt = new Date().toISOString();
   try {
-    const res = await fetchOfflineReplay(owner, `/api/field/job-packs?ids=${ids}`, { cache: "no-store" });
-    if (!res?.ok) return;
-    const body = await res.json();
-    const packs = Array.isArray(body?.data?.packs) ? (body.data.packs as JobPack[]) : [];
+    for (let from = 0; from < jobIds.length; from += JOBS_PER_REQUEST) {
+      const ids = jobIds.slice(from, from + JOBS_PER_REQUEST).map(encodeURIComponent).join(",");
+      const res = await fetchOfflineReplay(owner, `/api/field/job-packs?ids=${ids}`, { cache: "no-store" });
+      // What has come so far is kept, and so is everything kept before.
+      if (!res?.ok) return;
+      const body = await res.json();
+      if (!Array.isArray(body?.data?.packs)) return;
+      const batch = body.data.packs as JobPack[];
+      packs.push(...batch);
+      // All of them are as old as the first answer.
+      if (from === 0 && typeof body.data.fetchedAt === "string") fetchedAt = body.data.fetchedAt;
+      if (!ownsOfflineEntry({ owner })) return;
+      if (from + JOBS_PER_REQUEST < jobIds.length) await saveJobPacks(owner, batch, fetchedAt, true);
+    }
     if (!ownsOfflineEntry({ owner })) return;
-    await saveJobPacks(owner, packs, typeof body?.data?.fetchedAt === "string" ? body.data.fetchedAt : new Date().toISOString());
+    await saveJobPacks(owner, packs, fetchedAt);
   } catch {
     // Offline packs are a convenience; the list itself already loaded.
   }

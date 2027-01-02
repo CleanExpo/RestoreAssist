@@ -16,8 +16,11 @@ import {
   type OfflineOwner,
 } from "@/lib/offline/account-boundary";
 import { sameOfflineOwner } from "@/lib/offline/ownership";
+import { afterDeviceIdentity } from "@/lib/offline/device-identity";
 import { listJobPacks, type JobPack } from "@/lib/offline/job-pack";
-import { countQueuedForOwner, queueOfflineReading } from "@/lib/nir-sync-queue";
+import { countQueuedForOwner, countStoppedForOwner, queueOfflineReading } from "@/lib/nir-sync-queue";
+import { moistureText } from "@/lib/moisture/units";
+import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
 
 const MATERIALS = [
   { value: "plasterboard", label: "Plasterboard" },
@@ -35,13 +38,13 @@ export function OfflineJobs() {
   const [packs, setPacks] = useState<{ pack: JobPack; fetchedAt: string }[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(0);
+  const [stopped, setStopped] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const latest = useRef(0);
   const ownerRef = useRef<OfflineOwner | null>(null);
 
-  const refresh = useCallback(async () => {
-    const run = ++latest.current;
+  const show = useCallback(async (run: number) => {
     const actor = await resolveOfflineActor();
     if (run !== latest.current) return;
     // Another account on this device sees nothing of the previous one's jobs.
@@ -53,18 +56,35 @@ export function OfflineJobs() {
     setPacks(rows);
   }, []);
 
+  const refresh = useCallback(async () => {
+    const run = ++latest.current;
+    // With a signal, the server says first who this device is for: a session
+    // that has ended shows nothing.
+    await afterDeviceIdentity(() => run === latest.current, () => show(run));
+  }, [show]);
+
   useEffect(() => {
     void refresh();
     const onChange = () => void refresh();
+    window.addEventListener("online", onChange);
     window.addEventListener(OFFLINE_CONTEXT_EVENT, onChange);
-    return () => window.removeEventListener(OFFLINE_CONTEXT_EVENT, onChange);
+    return () => {
+      window.removeEventListener("online", onChange);
+      window.removeEventListener(OFFLINE_CONTEXT_EVENT, onChange);
+    };
   }, [refresh]);
 
   const open = packs.find((p) => p.pack.id === openId)?.pack ?? null;
 
   useEffect(() => {
     if (!open || !owner) return;
-    countQueuedForOwner(owner, open.id).then(setWaiting).catch(() => setWaiting(0));
+    const count = () => {
+      countQueuedForOwner(owner, open.id).then(setWaiting).catch(() => setWaiting(0));
+      countStoppedForOwner(owner, open.id).then(setStopped).catch(() => setStopped(0));
+    };
+    count();
+    window.addEventListener(SYNC_QUEUE_CHANGED_EVENT, count);
+    return () => window.removeEventListener(SYNC_QUEUE_CHANGED_EVENT, count);
   }, [open, owner]);
 
   const save = async (e: FormEvent<HTMLFormElement>) => {
@@ -74,9 +94,18 @@ export function OfflineJobs() {
     const formElement = e.currentTarget;
     const form = new FormData(formElement);
     const location = String(form.get("location") ?? "").trim();
-    const moistureLevel = Number(form.get("moistureLevel"));
-    if (!location || !Number.isFinite(moistureLevel) || moistureLevel < 0 || moistureLevel > 100) {
+    // Left empty is not a reading of 0: that would say the material is dry.
+    const typed = String(form.get("moistureLevel") ?? "").trim();
+    const moistureLevel = Number(typed);
+    if (!location || !typed || !Number.isFinite(moistureLevel) || moistureLevel < 0 || moistureLevel > 100) {
       setMessage("Enter a location and a reading from 0 to 100.");
+      return;
+    }
+    // The same wall reads differently on each scale, and a wrong one is compared
+    // with the wrong dry figure.
+    const scale = String(form.get("scale") ?? "");
+    if (!scale) {
+      setMessage("Choose the scale the meter was on.");
       return;
     }
     setBusy(true);
@@ -90,12 +119,14 @@ export function OfflineJobs() {
           surfaceType: String(form.get("surfaceType") ?? "plasterboard"),
           moistureLevel,
           depth: "Surface",
-          meterType: "pin",
+          ...(scale === "UNKNOWN" ? {} : { unit: scale }),
           isBaseline: false,
           isMonitoringPoint: false,
         },
       });
       formElement.reset();
+      // One meter does the whole visit.
+      (formElement.elements.namedItem("scale") as HTMLSelectElement).value = scale;
       setWaiting(await countQueuedForOwner(owner, open.id));
       setMessage("Saved on this device. It will be sent when you are back online and signed in.");
     } catch (err) {
@@ -118,7 +149,10 @@ export function OfflineJobs() {
             <li key={pack.id}>
               <button
                 type="button"
-                onClick={() => setOpenId(pack.id)}
+                onClick={() => {
+                  setMessage(null);
+                  setOpenId(pack.id);
+                }}
                 className="w-full rounded-lg border border-white/10 bg-slate-900 px-4 py-3 text-left text-white hover:border-brand-harbour-400"
               >
                 <span className="block font-medium">{pack.propertyAddress}</span>
@@ -144,11 +178,17 @@ export function OfflineJobs() {
       <p className="text-sm text-slate-400 mb-4">
         {open.inspectionNumber} · {waiting} {waiting === 1 ? "save" : "saves"} waiting to send
       </p>
+      {stopped > 0 && (
+        <p role="alert" className="text-sm text-amber-300 mb-4">
+          {stopped} {stopped === 1 ? "save needs" : "saves need"} checking and {stopped === 1 ? "is" : "are"} still on this
+          device. Don&apos;t enter {stopped === 1 ? "it" : "them"} again yet: open Field Mode with a signal to see why.
+        </p>
+      )}
 
-      <form method="post" onSubmit={save} className="space-y-3">
+      <form method="post" noValidate onSubmit={save} className="space-y-3">
         <label className="block text-sm text-slate-300">
           Location
-          <input name="location" list="offline-job-locations" className={field} />
+          <input name="location" list="offline-job-locations" required className={field} />
         </label>
         <datalist id="offline-job-locations">
           {open.locations.map((l) => (
@@ -166,8 +206,19 @@ export function OfflineJobs() {
           </select>
         </label>
         <label className="block text-sm text-slate-300">
-          Reading (%)
-          <input name="moistureLevel" type="number" inputMode="decimal" min={0} max={100} step="0.1" className={field} />
+          Scale on the meter
+          <select name="scale" required className={field} defaultValue="">
+            <option value="" disabled>
+              Choose one
+            </option>
+            <option value="PERCENT_MC">% MC</option>
+            <option value="WME">WME</option>
+            <option value="UNKNOWN">Not sure</option>
+          </select>
+        </label>
+        <label className="block text-sm text-slate-300">
+          Reading
+          <input name="moistureLevel" type="number" inputMode="decimal" min={0} max={100} step="0.1" required className={field} />
         </label>
         <button
           type="submit"
@@ -189,7 +240,7 @@ export function OfflineJobs() {
           <ul className="text-sm text-slate-400 space-y-1">
             {open.recentReadings.map((r, i) => (
               <li key={`${r.location}-${r.recordedAt}-${i}`}>
-                {r.location}: {r.moistureLevel}% ({r.surfaceType})
+                {r.location}: {moistureText(r.moistureLevel, r.unit)} ({r.surfaceType})
               </li>
             ))}
           </ul>
