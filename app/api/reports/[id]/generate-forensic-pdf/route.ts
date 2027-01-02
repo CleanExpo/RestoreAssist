@@ -1,3 +1,4 @@
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -56,6 +57,7 @@ export async function GET(
         name: true,
         email: true,
         subscriptionStatus: true,
+        organization: { select: { country: true } },
         businessName: true,
         businessAddress: true,
         businessLogo: true,
@@ -225,10 +227,10 @@ export async function GET(
     }
 
     const { inspection, ...reportFields } = report;
-    void inspection;
 
     // Prepare report data with all assessment report fields
     const reportData = {
+      country: standardsWordingCountry(inspection?.propertyCountry, user.organization?.country),
       report: {
         ...reportFields,
         pricingConfig: user.pricingConfig,

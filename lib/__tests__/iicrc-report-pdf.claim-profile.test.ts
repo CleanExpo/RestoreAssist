@@ -8,7 +8,12 @@ import { PDFParse } from "pdf-parse";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { generateIICRCReportPDF } from "../generate-iicrc-report-pdf";
-import { standardCite, standardDesignation } from "../nir-standards-mapping";
+import {
+  customerStandardCite,
+  customerStandardDesignation,
+  standardCite,
+  standardDesignation,
+} from "../nir-standards-mapping";
 
 async function pdfText(bytes: Uint8Array): Promise<string> {
   const parser = new PDFParse({ data: bytes });
@@ -70,8 +75,8 @@ describe("main PDF follows the claim profile", () => {
     expect(text).not.toContain("Trauma / Biohazard");
     // Amendment 4 (Codex round 2): the header and footer follow the same
     // profile as the body, so the stamp cannot make them cite S540.
-    expect(text).toContain(`Aligned to IICRC ${standardCite("S500")}`);
-    expect(text).toContain(`References ${standardDesignation("S500")}`);
+    expect(text).toContain(`Aligned to ${customerStandardCite("S500")}`);
+    expect(text).toContain(`References ${customerStandardDesignation("S500")}`);
     expect(text).not.toContain("S540");
   });
 
@@ -85,8 +90,8 @@ describe("main PDF follows the claim profile", () => {
     );
     expect(text).toMatch(WATER_TITLE);
     expect(text).toContain(WATER_SECTION);
-    expect(text).toContain(`Aligned to IICRC ${standardCite("S500")}`);
-    expect(text).toContain(`References ${standardDesignation("S500")}`);
+    expect(text).toContain(`Aligned to ${customerStandardCite("S500")}`);
+    expect(text).toContain(`References ${customerStandardDesignation("S500")}`);
     expect(text).not.toContain("S540");
   });
 
@@ -128,7 +133,7 @@ describe("main PDF follows the claim profile", () => {
     expect(text).toMatch(WATER_TITLE);
     expect(text).toContain(WATER_SECTION);
     expect(text).toContain("DRYING GOAL BASIS");
-    expect(text).toContain(`Aligned to IICRC ${standardCite("S500")}`);
+    expect(text).toContain(`Aligned to ${customerStandardCite("S500")}`);
     expect(text).not.toContain("Trauma / Biohazard");
   });
 

@@ -1,3 +1,4 @@
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import { timeZoneReader } from "@/lib/reports/report-time-zone";
 import { isStructuredReportDocument } from "@/lib/reports/render-text-document";
 import { prisma } from "@/lib/prisma";
@@ -84,6 +85,7 @@ export async function renderReportPdf(
           // Firm branding (setup BrandCard) → drives the report's logo + accent.
           organization: {
             select: {
+              country: true,
               logoUrl: true,
               primaryColor: true,
               timezone: true,
@@ -106,6 +108,7 @@ export async function renderReportPdf(
         select: {
           id: true,
           // RA-7686: Section 6A (sampling & laboratory results).
+          propertyCountry: true,
           claimType: true,
           mouldRemediationAssessment: {
             select: {
@@ -289,6 +292,7 @@ export async function renderReportPdf(
         scopeAreas: report.scopeAreas
           ? JSON.parse(report.scopeAreas as string)
           : null,
+        country: standardsWordingCountry(report.inspection?.propertyCountry, report.user?.organization?.country),
         claimType: report.inspection?.claimType ?? null,
         mouldAssessment: report.inspection?.mouldRemediationAssessment ?? null,
         stormAssessment: report.inspection?.stormDamageAssessment ?? null,

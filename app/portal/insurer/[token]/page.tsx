@@ -8,7 +8,7 @@ import {
 } from "@/lib/portal/client-report-view";
 import { verifyReportReaderToken } from "@/lib/report-share/access";
 import { reportStandard } from "@/lib/claims/claim-profiles";
-import { standardCite } from "@/lib/nir-standards-mapping";
+import { customerStandardCite } from "@/lib/nir-standards-mapping";
 
 interface PageProps {
   params: Promise<{ token: string }>;
@@ -65,7 +65,8 @@ export default async function InsurerPortalPage({ params }: PageProps) {
     hazardType: report.hazardType,
     claimType: report.claimType,
   });
-  const alignedCite = alignedStd ? `IICRC ${standardCite(alignedStd)}` : null;
+  const water = customerStandardCite("S500", report.country);
+  const alignedCite = alignedStd ? customerStandardCite(alignedStd, report.country) : null;
 
   return (
     <main className="min-h-screen bg-slate-50">
@@ -146,7 +147,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
           <h2 className="text-sm font-semibold text-slate-700 mb-3">
             Water Damage Classification
             <span className="ml-2 text-xs font-normal text-slate-400">
-              IICRC S500:2021 §3, §7.1
+              {water} §10.4
             </span>
           </h2>
           <div className="grid grid-cols-2 gap-3">
@@ -231,12 +232,12 @@ export default async function InsurerPortalPage({ params }: PageProps) {
             <h2 className="text-sm font-semibold text-slate-700 mb-1">
               Moisture Readings
               <span className="ml-2 text-xs font-normal text-slate-400">
-                IICRC S500:2021 §8
+                {water} §10
               </span>
             </h2>
             <p className="text-xs text-slate-400 mb-3">
-              Drying goal: all affected materials must reach equilibrium MC per
-              S500:2021 §12.
+              Drying goal: all affected materials must reach equilibrium MC per{" "}
+              {water}.
             </p>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
@@ -302,7 +303,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
             <h2 className="text-sm font-semibold text-slate-700 mb-3">
               Equipment Deployment Log
               <span className="ml-2 text-xs font-normal text-slate-400">
-                IICRC S500:2021 §9.2.3
+                {water} §6
               </span>
             </h2>
             <div className="overflow-x-auto">
@@ -423,11 +424,12 @@ export default async function InsurerPortalPage({ params }: PageProps) {
       </div>
 
       <footer className="max-w-3xl mx-auto px-4 py-6 text-center mt-4">
-        <p className="text-xs text-slate-400">
-          This report has been prepared in accordance with{" "}
-          <span className="font-semibold">IICRC S500:2021</span> — Standard and
-          Reference Guide for Professional Water Damage Restoration.
-        </p>
+        {alignedCite && (
+          <p className="text-xs text-slate-400">
+            Reference standard:{" "}
+            <span className="font-semibold">{alignedCite}</span>
+          </p>
+        )}
         <p className="text-xs text-slate-300 mt-1">
           Powered by{" "}
           <span className="font-semibold text-brand-harbour-600">RestoreAssist</span>

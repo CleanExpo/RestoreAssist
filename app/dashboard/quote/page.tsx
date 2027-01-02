@@ -1,5 +1,6 @@
 "use client";
 
+import { currentS500Citations } from "@/lib/nir-standards-mapping";
 import { useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import {
@@ -90,7 +91,7 @@ const JOB_TYPES = [
     id: "water",
     label: "Water Damage",
     icon: Droplets,
-    standard: "ANSI/IICRC S500:2021",
+    standard: "AS-IICRC S500:2025",
     color: "text-blue-500",
   },
   {
@@ -111,7 +112,7 @@ const JOB_TYPES = [
     id: "storm",
     label: "Storm Damage",
     icon: Wind,
-    standard: "ANSI/IICRC S500:2021",
+    standard: "AS-IICRC S500:2025",
     color: "text-brand-harbour-500",
   },
   {
@@ -400,7 +401,7 @@ export default function QuotePage() {
                     {jt.label}
                   </span>
                   <span className="text-[10px] text-brand-slate dark:text-slate-500 text-center leading-tight">
-                    {jt.standard}
+                    {currentS500Citations(jt.standard, gstTreatment.country)}
                   </span>
                 </button>
               );
@@ -983,9 +984,7 @@ export default function QuotePage() {
                 This quote is valid for 30 days from the date of issue.
               </p>
               <p>
-                All work performed in accordance with{" "}
-                {quoteResult.standardApplied} and applicable Australian
-                Standards.
+                Reference standard: {quoteResult.standardApplied}.
               </p>
               <p>
                 Prices are in Australian Dollars (AUD) and include GST where

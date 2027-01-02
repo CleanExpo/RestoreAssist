@@ -16,6 +16,7 @@
  * The one price keeps the name `lib/auth/redact-money.ts` already knows
  * (`totalCost`), so that file stays the only rule about who may see it.
  */
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import type { Prisma } from "@prisma/client";
 import { shownCompletionDate } from "@/lib/analytics/report-period";
 import { prisma } from "@/lib/prisma";
@@ -93,7 +94,9 @@ export const CLIENT_REPORT_SELECT = {
       businessPhone: true,
       businessEmail: true,
       role: WORKSPACE_OWNER_SELECT.role,
-      organization: WORKSPACE_OWNER_SELECT.organization,
+      organization: {
+        select: { ...WORKSPACE_OWNER_SELECT.organization.select, country: true },
+      },
     },
   },
   client: { select: { name: true } },
@@ -103,6 +106,7 @@ export const CLIENT_REPORT_SELECT = {
       userId: true,
       workspaceId: true,
       user: { select: { organizationId: true } },
+      propertyCountry: true,
       claimType: true,
       mouldRemediationAssessment: {
         select: {
@@ -230,6 +234,7 @@ export interface ClientReportView {
   title: string;
   status: string;
   hazardType: string;
+  country: string | null;
   claimType: string | null;
   clientName: string;
   propertyAddress: string;
@@ -584,6 +589,7 @@ export function toClientReportView(source: unknown): ClientReportView {
     title: str(r.title) ?? "Report",
     status: str(r.status) ?? "",
     hazardType: str(r.hazardType) ?? "Water",
+    country: standardsWordingCountry(str(inspection?.propertyCountry), str(rec(user.organization).country)),
     claimType: str(inspection?.claimType),
     clientName: str(r.clientName) ?? "",
     propertyAddress: str(r.propertyAddress) ?? "",
@@ -674,6 +680,7 @@ export function clientReportPdfData(view: ClientReportView): IICRCReportData {
     sourceOfWater: view.sourceOfWater,
     affectedArea: view.affectedArea,
     hazardType: view.hazardType,
+    country: view.country,
     claimType: view.claimType,
     user: { ...view.user, ...view.workspace },
     client: view.client,

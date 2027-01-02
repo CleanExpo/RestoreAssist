@@ -9,6 +9,7 @@
  * the server-generated IICRC PDF (secondary, via /api/reports/[id]/pdf).
  */
 
+import { customerStandardDesignation } from "@/lib/nir-standards-mapping";
 import { useState } from "react";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,6 +30,7 @@ import { statusErrorMessage } from "@/lib/client/customer-error-copy";
 
 /** RA-8847: the fields of the client view this page draws. */
 interface ReportViewData {
+  country?: string | null;
   id: string;
   reportNumber: string | null;
   title: string;
@@ -421,10 +423,7 @@ export function DamageReportView({
         {/* 8. Standards */}
         <Section title="Standards we're working to" number={8}>
           <p>
-            Your property is being assessed and dried to the IICRC S500:2021
-            Standard §7.1 for professional water damage restoration. This is the
-            same standard that every licensed restorer in Australia works to,
-            and it is the standard your insurer expects.
+            Reference standard: {customerStandardDesignation("S500", report.country)}.
           </p>
           <p className="mt-3">
             Australian Consumer Law and the applicable state building code apply

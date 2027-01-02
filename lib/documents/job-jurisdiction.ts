@@ -87,3 +87,14 @@ export function resolveJobJurisdiction(
     mayBeSchemaDefault: false,
   };
 }
+
+/**
+ * The country whose S500 wording a customer document prints. Both stored
+ * columns default to "AU", so a stored "AU" must never hide an "NZ" recorded on
+ * the other one. Wording only: use resolveJobJurisdiction for the governing law.
+ */
+export function standardsWordingCountry(
+  ...recorded: Array<string | null | undefined>
+): "AU" | "NZ" {
+  return recorded.some((value) => normalise(value) === "NZ") ? "NZ" : "AU";
+}

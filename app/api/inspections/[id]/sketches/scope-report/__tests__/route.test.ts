@@ -84,7 +84,8 @@ describe("POST scope-report", () => {
     expect(body.structured.schemaVersion).toBe("1.1");
     expect(body.structured.floors[0].rooms[0].areaM2).toBeCloseTo(12, 5);
     expect(body.narrative).toContain("# Scope of Works");
-    expect(body.narrative).toContain("ANSI/IICRC S500:2021");
+    expect(body.narrative).toContain("AS-IICRC S500:2025");
+    expect(body.narrative).not.toContain("S500:2021");
   });
 
   it("RA-7617: bills an untagged legacy room the same as a tagged one", async () => {

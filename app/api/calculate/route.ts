@@ -167,7 +167,7 @@ export async function POST(request: NextRequest) {
     });
 
     // Look up restoration invoice type for standards/labels
-    const invoiceType = getRestorationInvoiceTypeById(input.jobType);
+    const invoiceType = getRestorationInvoiceTypeById(input.jobType, user?.organization?.country);
 
     // Build line items.
     // RA-8281 (B2): with a price list, every line reads its own rate through

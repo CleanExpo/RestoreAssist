@@ -7,6 +7,9 @@
 
 import { getS500Section } from "@/lib/standards/s500-sections";
 
+/** The edition the titles here were checked against. Not the one that is cited. */
+const TITLED_EDITION = "S500:2021";
+
 /** Matches an S500:2021 clause ref and captures the bare section number. */
 const S500_CLAUSE = /^S500:2021\s+§?\s*([\d.]+)$/;
 
@@ -76,7 +79,11 @@ export const CLAUSE_DESCRIPTIONS: Record<string, string> = {
  *   3. "Standards reference" for anything still unrecognised.
  */
 export function describeClause(clauseRef: string): string {
-  const normalised = clauseRef.trim();
+  // Customer surfaces print "AS-IICRC S500:2025 §x" (owner ruling 17/12/2026);
+  // the titles below are kept under the edition they were checked against.
+  const normalised = clauseRef
+    .trim()
+    .replace(/^(?:(?:ANSI\/|AS-)?IICRC\s+)?S500(?::\d{4})?(?=\s)/, TITLED_EDITION);
 
   const explicit = CLAUSE_DESCRIPTIONS[normalised];
   if (explicit !== undefined) return explicit;

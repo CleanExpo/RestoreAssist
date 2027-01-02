@@ -50,7 +50,7 @@ describe("buildScopeNarrative (AU)", () => {
     expect(md).toContain("# Scope of Works");
     expect(md).toContain("1 Test St, Brisbane");
     expect(md).toContain("RA-0001");
-    expect(md).toContain("ANSI/IICRC S500:2021");
+    expect(md).toContain("AS-IICRC S500:2025");
   });
 
   it("lists affected areas with metric areas + materials", () => {
@@ -144,6 +144,10 @@ describe("buildScopeNarrative (NZ)", () => {
       nhCause: "flood",
     });
     const md = buildScopeNarrative(nzScope);
+    expect(md).toContain("Reference standard: IICRC S500");
+    expect(md).toContain("Drying equipment (IICRC S500 §6)");
+    expect(md).toContain("IICRC S500 §12.5");
+    expect(md).not.toMatch(/AS-IICRC|S500[:-]\d{4}/);
     expect(md).toContain("NHCover");
     expect(md).toContain("NZ$300,000");
     expect(md).not.toContain("NCC 2022");

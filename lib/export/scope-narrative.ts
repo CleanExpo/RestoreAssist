@@ -2,18 +2,29 @@
  * Scope-of-works narrative generator (spec §11 — the human deliverable).
  *
  * Deterministically renders the versioned scope contract (`ScopeExport`) into a
- * plain-English, ANSI/IICRC S500:2021-grounded scope-of-works document (Markdown).
+ * plain-English, S500-grounded scope-of-works document (Markdown).
  * It is a FAITHFUL rendering of already-verified contract data — no LLM, no
  * inference, nothing fabricated. ANZ-native: AU reinstatement cites the NCC; NZ
  * routes via NHCover (Natural Hazards Insurance Act 2023). It references no
  * US/foreign estimating format.
  */
-import { standardCite } from "@/lib/nir-standards-mapping";
+import {
+  currentS500Citations,
+  customerStandardDesignation,
+} from "@/lib/nir-standards-mapping";
 import type { ScopeExport } from "./scope-contract";
 
 const area = (m2: number) => `${m2.toFixed(1)} m²`;
 
-export function buildScopeNarrative(scope: ScopeExport): string {
+/**
+ * `wordingCountry` is the country whose S500 wording to print, when the job or
+ * business is recorded as NZ but its sketch still says AU.
+ */
+export function buildScopeNarrative(
+  scope: ScopeExport,
+  wordingCountry: "AU" | "NZ" = scope.jurisdiction,
+): string {
+  const water = customerStandardDesignation("S500", wordingCountry);
   const lines: string[] = [];
 
   // ── Header ──
@@ -22,9 +33,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   lines.push(
     `Report: ${scope.property.reportNumber || "—"} · Jurisdiction: ${scope.jurisdiction} · Contract v${scope.schemaVersion}`,
   );
-  lines.push(
-    "Standard: ANSI/IICRC S500:2021 — Professional Water Damage Restoration",
-  );
+  lines.push(`Reference standard: ${water}`);
   lines.push("");
 
   // ── Affected areas ──
@@ -65,7 +74,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   lines.push("");
 
   // ── Water category ──
-  lines.push("## Water category (ANSI/IICRC S500:2021)");
+  lines.push(`## Water category (${water})`);
   if (scope.compliance.waterCategories.length === 0) {
     lines.push("No water category assigned.");
   }
@@ -86,7 +95,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   lines.push("");
 
   // ── Drying scope ──
-  lines.push("## Drying scope (ANSI/IICRC S500:2021)");
+  lines.push(`## Drying scope (${water})`);
   if (scope.compliance.dryingLog.length === 0) {
     lines.push("No moisture readings recorded.");
   }
@@ -106,7 +115,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   // count and lose the S520 gate that makes it safe.
   const plan = scope.dryingPlan;
   lines.push(
-    `## Drying equipment (${plan ? plan.citation : standardCite("S500", "6")})`,
+    `## Drying equipment (${plan ? currentS500Citations(plan.citation, wordingCountry) : `${water} §6`})`,
   );
   if (!plan) {
     lines.push(
@@ -120,7 +129,9 @@ export function buildScopeNarrative(scope: ScopeExport): string {
       lines.push("");
     }
     for (const phase of plan.phases) {
-      lines.push(`### Phase ${phase.phase} — ${phase.label}`);
+      // The planner also embeds a section citation in its generated phase label.
+      const label = currentS500Citations(phase.label, wordingCountry) ?? phase.label;
+      lines.push(`### Phase ${phase.phase} — ${label}`);
       lines.push(`- Dehumidifiers: ${phase.equipment.dehumidifier}`);
       lines.push(
         `- Air movers: ${phase.equipment.airMover}${phase.airMoversAllowed ? "" : " (NONE this phase — gated behind PRV clearance)"}`,

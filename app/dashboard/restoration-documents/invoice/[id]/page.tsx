@@ -13,6 +13,7 @@ export default function EditRestorationInvoicePage() {
   const id = typeof params.id === "string" ? params.id : "";
   const [doc, setDoc] = useState<
     | {
+        country?: string | null;
         reportId: string | null;
         data: RestorationInvoiceFormData;
       }
@@ -31,6 +32,7 @@ export default function EditRestorationInvoicePage() {
       .then((data) => {
         if (!cancelled && data.document?.data) {
           setDoc({
+            country: data.country,
             reportId: data.document.reportId ?? null,
             data: data.document.data as RestorationInvoiceFormData,
           });
@@ -92,6 +94,7 @@ export default function EditRestorationInvoicePage() {
       <RestorationInvoiceForm
         documentId={id}
         reportId={doc.reportId ?? undefined}
+        country={doc.country}
         initialSavedData={doc.data}
       />
     </div>

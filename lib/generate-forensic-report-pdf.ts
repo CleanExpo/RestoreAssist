@@ -19,7 +19,10 @@ import {
   asbestosEraBasis,
   presumeAsbestosFromEra,
 } from "@/lib/compliance/asbestos-era";
-import { standardDesignation } from "./nir-standards-mapping";
+import {
+  currentS500Citations,
+  customerStandardDesignation,
+} from "./nir-standards-mapping";
 import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { extractWaterCategory } from "@/lib/reports/extract-report-data";
 import {
@@ -97,6 +100,7 @@ interface TimelineDataResult {
 }
 
 interface ReportData {
+  country?: string | null;
   report: any; // Prisma Report with 110+ fields + parsed JSON blobs — fully typed in a future refactor
   analysis: any;
   tier1: any;
@@ -116,7 +120,7 @@ interface ScopeItem {
   description: string;
   justification: string;
   standardReference: string;
-  /** Optional IICRC/AS-NZS/NZBS clause reference, e.g. "S500:2021 §7.1" */
+  /** Optional IICRC/AS-NZS/NZBS clause reference, e.g. "AS-IICRC S500:2025 §7.1" */
   clauseRef?: string;
 }
 
@@ -260,6 +264,7 @@ export async function generateForensicReportPDF(
     colors: { darkBlue, black, white, lightGray, darkGray },
     jobRef,
     scopeItems,
+    country: data.country,
     report,
     equipmentSelection,
     pricingConfig: data.report.pricingConfig,
@@ -287,6 +292,7 @@ export async function generateForensicReportPDF(
     helveticaBold,
     colors: { darkBlue, black, white, lightGray, darkGray },
     scopeItems,
+    country: data.country,
   });
 
   // PAGE 5: Authorisation & Terms
@@ -684,6 +690,7 @@ async function renderPage2(
     colors: PdfColors;
     jobRef: string;
     scopeItems: ScopeItem[];
+    country?: string | null;
     report: any;
     equipmentSelection?: unknown;
     pricingConfig?: JsonRecord;
@@ -873,7 +880,7 @@ async function renderPage2(
 
     // Standard Reference
     const stdLines = wrapText(
-      item.standardReference,
+      currentS500Citations(item.standardReference, options.country) ?? "",
       colWidths.standard - 10,
       helvetica,
       9,
@@ -893,7 +900,7 @@ async function renderPage2(
 
     // Clause reference — small grey annotation below standard reference
     if (item.clauseRef) {
-      const clauseLabel = `[${item.clauseRef}]`;
+      const clauseLabel = `[${currentS500Citations(item.clauseRef, options.country)}]`;
       const clauseLines = wrapText(
         clauseLabel,
         colWidths.standard - 10,
@@ -1696,6 +1703,23 @@ async function renderPage3(
 }
 
 /**
+ * Distinct clause references for the appendix, sorted. Clauses saved under an
+ * older S500 edition are rewritten first so one clause is never listed twice.
+ */
+export function distinctClauseRefs(
+  scopeItems: ReadonlyArray<{ clauseRef?: string }>,
+  country?: string | null,
+): string[] {
+  const water = customerStandardDesignation("S500", country);
+  const clauses = new Set([`${water} §10.4.1`]);
+  scopeItems.forEach((item) => {
+    const clause = currentS500Citations(item.clauseRef?.trim(), country);
+    if (clause) clauses.add(clause);
+  });
+  return Array.from(clauses).sort();
+}
+
+/**
  * Render Standards Compliance Index page.
  * Lists every distinct clauseRef cited across scope items, sorted alphabetically,
  * with a brief description from the clause-descriptions lookup.
@@ -1713,6 +1737,7 @@ async function renderComplianceIndexPage(
       darkGray: RGB;
     };
     scopeItems: ScopeItem[];
+    country?: string | null;
   },
 ): Promise<void> {
   const { helvetica, helveticaBold, colors, scopeItems } = options;
@@ -1757,14 +1782,7 @@ async function renderComplianceIndexPage(
   yPosition -= 16;
 
   // ── Collect distinct clause refs from scope items ─────────────────────────
-  const clauseSet = new Set<string>();
-  // Always include core S500:2021 references
-  clauseSet.add("S500:2021 §7.1");
-  clauseSet.add("S500:2021 §10.1");
-  scopeItems.forEach((item) => {
-    if (item.clauseRef) clauseSet.add(item.clauseRef.trim());
-  });
-  const clauses = Array.from(clauseSet).sort();
+  const clauses = distinctClauseRefs(scopeItems, options.country);
 
   // ── Bullet list ───────────────────────────────────────────────────────────
   clauses.forEach((clauseRef) => {
@@ -1793,9 +1811,7 @@ async function renderComplianceIndexPage(
 
   // ── Standard metadata footer ──────────────────────────────────────────────
   const footerY = margin + 20;
-  const footerText = `Prepared per ${standardDesignation(
-    "S500",
-  )} (5th ed.), Standard for Professional Water Damage Restoration.`;
+  const footerText = `Reference standard: ${customerStandardDesignation("S500", options.country)}.`;
   const footerLines = wrapText(footerText, width - 2 * margin, helvetica, 8);
   footerLines.forEach((line: string, fi: number) => {
     page.drawText(sanitizeTextForPDF(line), {

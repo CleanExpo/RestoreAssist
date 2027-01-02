@@ -770,6 +770,7 @@ export default function InspectionReportViewer({
             <div className="w-full p-0 px-4 space-y-8">
               {isBasicReport && structuredReportData ? (
                 <RestorationInspectionReportViewer
+                  country={report?.standardCountry}
                   data={structuredReportData}
                 />
               ) : editing ? (

@@ -3,6 +3,8 @@
  * Each type has its own title, default line items, and applicable standards.
  */
 
+import { currentS500Citations } from "@/lib/nir-standards-mapping";
+
 export interface RestorationInvoiceTypeLineItem {
   description: string;
   qty: string;
@@ -27,12 +29,12 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
     label: "Water Damage Restoration",
     title: "Water Damage Restoration — Tax Invoice (Cost Incurred)",
     subtitle: "Cost Incurred",
-    standardApplied: "ANSI/IICRC S500:2021",
-    applicableStandards: ["ANSI/IICRC S500:2021"],
+    standardApplied: "AS-IICRC S500:2025",
+    applicableStandards: ["AS-IICRC S500:2025"],
     defaultLineItems: [
       {
         description:
-          "Emergency Response & Site Assessment — Initial attendance, moisture mapping, hazard assessment, containment setup, and emergency water extraction per ANSI/IICRC S500:2021 §1.2",
+          "Emergency Response & Site Assessment — Initial attendance, moisture mapping, hazard assessment, containment setup, and emergency water extraction (reference: AS-IICRC S500:2025)",
         qty: "1",
         unit: "EA",
         rate: "550.00",
@@ -53,7 +55,7 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
       },
       {
         description:
-          "Antimicrobial Treatment — Application of antimicrobial solution to all affected surfaces to prevent microbial amplification per ANSI/IICRC S500:2021",
+          "Antimicrobial Treatment — Application of antimicrobial solution to all affected surfaces to prevent microbial amplification (reference: AS-IICRC S500:2025)",
         qty: "45",
         unit: "m²",
         rate: "8.50",
@@ -89,7 +91,7 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
     standardApplied: "BSR/IICRC S700 (Fire & Smoke)",
     applicableStandards: [
       "BSR/IICRC S700",
-      "ANSI/IICRC S500:2021 where applicable",
+      "AS-IICRC S500:2025 where applicable",
     ],
     defaultLineItems: [
       {
@@ -149,7 +151,7 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
     title: "Mould Remediation — Tax Invoice (Cost Incurred)",
     subtitle: "Cost Incurred",
     standardApplied: "IICRC S520 (Mould)",
-    applicableStandards: ["IICRC S520", "ANSI/IICRC S500:2021 where applicable"],
+    applicableStandards: ["IICRC S520", "AS-IICRC S500:2025 where applicable"],
     defaultLineItems: [
       {
         description:
@@ -259,12 +261,12 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
     label: "Fire + Water (Combined)",
     title: "Fire & Water Damage Restoration — Tax Invoice (Cost Incurred)",
     subtitle: "Cost Incurred",
-    standardApplied: "BSR/IICRC S700, ANSI/IICRC S500:2021",
-    applicableStandards: ["BSR/IICRC S700", "ANSI/IICRC S500:2021"],
+    standardApplied: "BSR/IICRC S700, AS-IICRC S500:2025",
+    applicableStandards: ["BSR/IICRC S700", "AS-IICRC S500:2025"],
     defaultLineItems: [
       {
         description:
-          "Emergency Response & Site Assessment — Safety assessment, board-up, moisture mapping, containment per S700 and S500",
+          "Emergency Response & Site Assessment — Safety assessment, board-up, moisture mapping, containment (reference: S700 and AS-IICRC S500:2025)",
         qty: "1",
         unit: "EA",
         rate: "650.00",
@@ -292,7 +294,7 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
       },
       {
         description:
-          "Antimicrobial Treatment — Application to all affected surfaces per S500",
+          "Antimicrobial Treatment — Application to all affected surfaces (reference: AS-IICRC S500:2025)",
         qty: "45",
         unit: "m²",
         rate: "8.50",
@@ -318,12 +320,12 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
     label: "Water + Mould",
     title: "Water Damage & Mould Remediation — Tax Invoice (Cost Incurred)",
     subtitle: "Cost Incurred",
-    standardApplied: "ANSI/IICRC S500:2021, IICRC S520",
-    applicableStandards: ["ANSI/IICRC S500:2021", "IICRC S520"],
+    standardApplied: "AS-IICRC S500:2025, IICRC S520",
+    applicableStandards: ["AS-IICRC S500:2025", "IICRC S520"],
     defaultLineItems: [
       {
         description:
-          "Emergency Response & Water Extraction — Initial attendance, moisture mapping, water extraction per S500",
+          "Emergency Response & Water Extraction — Initial attendance, moisture mapping, water extraction (reference: AS-IICRC S500:2025)",
         qty: "1",
         unit: "EA",
         rate: "550.00",
@@ -358,7 +360,7 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
       },
       {
         description:
-          "Surface Cleaning & Antimicrobial Treatment — Per S500 and S520",
+          "Surface Cleaning & Antimicrobial Treatment (reference: AS-IICRC S500:2025 and S520)",
         qty: "45",
         unit: "m²",
         rate: "12.00",
@@ -377,8 +379,8 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
     label: "Biohazard Structural Drying",
     title: "Biohazard / Structural Drying — Tax Invoice (Cost Incurred)",
     subtitle: "Cost Incurred",
-    standardApplied: "IICRC S540, ANSI/IICRC S500:2021",
-    applicableStandards: ["IICRC S540", "ANSI/IICRC S500:2021", "AS/NZS 4145"],
+    standardApplied: "IICRC S540, AS-IICRC S500:2025",
+    applicableStandards: ["IICRC S540", "AS-IICRC S500:2025", "AS/NZS 4145"],
     defaultLineItems: [
       {
         description:
@@ -403,7 +405,7 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
       },
       {
         description:
-          "Structural Drying (if applicable) — Air movers, dehumidifiers, monitoring per S500",
+          "Structural Drying (if applicable) — Air movers, dehumidifiers, monitoring (reference: AS-IICRC S500:2025)",
         qty: "4",
         unit: "Days",
         rate: "385.00",
@@ -429,12 +431,12 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
     label: "Storm / Wind / Hail",
     title: "Storm Damage Restoration — Tax Invoice (Cost Incurred)",
     subtitle: "Cost Incurred",
-    standardApplied: "ANSI/IICRC S500:2021 (water), industry best practice",
-    applicableStandards: ["ANSI/IICRC S500:2021", "Building Code of Australia"],
+    standardApplied: "AS-IICRC S500:2025 (water), industry best practice",
+    applicableStandards: ["AS-IICRC S500:2025", "Building Code of Australia"],
     defaultLineItems: [
       {
         description:
-          "Emergency Response & Tarping — Stabilisation activities per ANSI/IICRC S500:2021, roof tarping, board-up to prevent further water ingress",
+          "Emergency Response & Tarping — Stabilisation activities (reference: AS-IICRC S500:2025), roof tarping, board-up to prevent further water ingress",
         qty: "1",
         unit: "EA",
         rate: "620.00",
@@ -480,6 +482,33 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
 
 export function getRestorationInvoiceTypeById(
   id: string,
+  country?: string | null,
 ): RestorationInvoiceTypeConfig | undefined {
-  return RESTORATION_INVOICE_TYPES.find((t) => t.id === id);
+  const config = RESTORATION_INVOICE_TYPES.find((t) => t.id === id);
+  if (!config) return undefined;
+  const cite = (text: string) => currentS500Citations(text, country) ?? text;
+  return {
+    ...config,
+    standardApplied: cite(config.standardApplied),
+    applicableStandards: config.applicableStandards.map(cite),
+    defaultLineItems: config.defaultLineItems.map((item) => ({
+      ...item,
+      description: cite(item.description),
+    })),
+  };
+}
+
+/**
+ * A template line with the edition and the way it is cited taken out, so a line
+ * saved under an older edition is recognised as today's
+ * "... (reference: AS-IICRC S500:2025)". A line somebody edited matches nothing.
+ */
+export function templateLineKey(description: string): string {
+  return description
+    .replace(/ \(reference: ([^()]*)\)/, " per $1")
+    .replace(/ — Per (?=[^—]*$)/, " per ")
+    .replace(/(?:ANSI\/|AS-)?IICRC (?=S500)/g, "")
+    .replace(/\bS500[:-]\d{4}/g, "S500")
+    // Older water templates printed a section number that is no longer cited.
+    .replace(/\bS500 §1\.2(?![.\d])/g, "S500");
 }

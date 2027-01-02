@@ -1,5 +1,6 @@
 "use client";
 
+import { customerStandardDesignation, currentS500Citations } from "@/lib/nir-standards-mapping";
 import {
   AlertTriangle,
   Building2,
@@ -272,11 +273,13 @@ interface RestorationInspectionReportData {
 }
 
 interface RestorationInspectionReportViewerProps {
+  country?: string | null;
   data: RestorationInspectionReportData;
 }
 
 
 export default function RestorationInspectionReportViewer({
+  country,
   data,
 }: RestorationInspectionReportViewerProps) {
   const [_detailedAnalysis, _setDetailedAnalysis] = useState<any>(null);
@@ -421,7 +424,7 @@ export default function RestorationInspectionReportViewer({
     // Water classification per IICRC S500
     if (data.incident.waterCategory && data.incident.waterClass) {
       summaryParts.push(
-        `In accordance with IICRC S500 classification standards, the water has been categorised as ${data.incident.waterCategory} and classified as ${data.incident.waterClass}.`,
+        `Reference standard: ${customerStandardDesignation("S500", country)}. The water has been categorised as ${data.incident.waterCategory} and classified as ${data.incident.waterClass}.`,
       );
     }
 
@@ -437,11 +440,11 @@ export default function RestorationInspectionReportViewer({
       const moistureLevel = data.summary.averageMoisture;
       if (moistureLevel > 20) {
         summaryParts.push(
-          `Moisture readings indicate significant saturation with an average moisture level of ${moistureLevel.toFixed(1)}%, requiring immediate remediation in accordance with IICRC S500 protocols.`,
+          `Moisture readings indicate significant saturation with an average moisture level of ${moistureLevel.toFixed(1)}%, requiring immediate remediation.`,
         );
       } else if (moistureLevel > 15) {
         summaryParts.push(
-          `Moisture assessment reveals elevated moisture levels averaging ${moistureLevel.toFixed(1)}%, necessitating structured drying procedures per IICRC S500 guidelines.`,
+          `Moisture assessment reveals elevated moisture levels averaging ${moistureLevel.toFixed(1)}%, necessitating structured drying procedures.`,
         );
       } else {
         summaryParts.push(
@@ -492,7 +495,7 @@ export default function RestorationInspectionReportViewer({
     // Duration and cost
     if (data.summary.estimatedDuration) {
       summaryParts.push(
-        `The estimated restoration duration is ${data.summary.estimatedDuration} day${data.summary.estimatedDuration > 1 ? "s" : ""}, subject to ongoing monitoring and verification per IICRC S500 completion criteria.`,
+        `The estimated restoration duration is ${data.summary.estimatedDuration} day${data.summary.estimatedDuration > 1 ? "s" : ""}, subject to ongoing monitoring and verification.`,
       );
     }
 
@@ -1721,7 +1724,7 @@ export default function RestorationInspectionReportViewer({
                           Standard Reference
                         </p>
                         <p className="text-slate-900 text-sm print:text-xs font-mono">
-                          {data.classification.standardReference}
+                          {currentS500Citations(data.classification.standardReference, country)}
                         </p>
                       </div>
                     )}
@@ -2097,7 +2100,7 @@ export default function RestorationInspectionReportViewer({
                   <div key={index} className="flex items-start gap-2">
                     <CheckCircle className="w-4 h-4 print:w-3 print:h-3 text-success mt-0.5 flex-shrink-0" />
                     <p className="text-sm print:text-xs text-slate-900">
-                      {standard}
+                      {currentS500Citations(standard, country)}
                     </p>
                   </div>
                 ))}

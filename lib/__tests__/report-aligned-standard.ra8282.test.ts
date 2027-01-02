@@ -11,6 +11,8 @@ import { describe, expect, it } from "vitest";
 import {
   alignedStandardForClaimType,
   reportAlignedStandard,
+  customerStandardCite,
+  customerStandardDesignation,
   standardCite,
   standardDesignation,
 } from "../nir-standards-mapping";
@@ -67,8 +69,8 @@ describe("PDF header and footer wording", () => {
     for (const std of ["S500", "S520", "S700", "S540"] as const) {
       const header = reportPdfHeaderStrap(std);
       const footer = reportPdfFooterLine(std);
-      expect(header).toContain(standardCite(std));
-      expect(footer).toContain(standardDesignation(std));
+      expect(header).toContain(customerStandardCite(std));
+      expect(footer).toContain(customerStandardDesignation(std));
       expect(`${header} ${footer}`).not.toMatch(/complian|complies/i);
     }
     expect(reportPdfHeaderStrap(null)).not.toMatch(/IICRC|S\d{3}/);
@@ -81,8 +83,8 @@ describe("generated report PDF (RA-7665 verifier)", () => {
     const text = await pdfText(
       await generateIICRCReportPDF({ id: "ra7665-water", claimType: "WATER" }),
     );
-    expect(text).toContain(`Aligned to IICRC ${standardCite("S500")}`);
-    expect(text).toContain(`References ${standardDesignation("S500")}`);
+    expect(text).toContain(`Aligned to ${customerStandardCite("S500")}`);
+    expect(text).toContain(`References ${customerStandardDesignation("S500")}`);
     expect(text).not.toMatch(/Compliant with IICRC/i);
     expect(text).not.toMatch(/S500[^\n]{0,12}compliant/i);
   });
@@ -92,7 +94,7 @@ describe("generated report PDF (RA-7665 verifier)", () => {
       await generateIICRCReportPDF({ id: "ra8282-mould", claimType: "MOULD" }),
     );
     expect(text).toContain(`Aligned to IICRC ${standardCite("S520")}`);
-    expect(text).not.toContain(`Aligned to IICRC ${standardCite("S500")}`);
+    expect(text).not.toContain(`Aligned to ${customerStandardCite("S500")}`);
     expect(text).not.toMatch(/complian/i);
   });
 
@@ -101,6 +103,6 @@ describe("generated report PDF (RA-7665 verifier)", () => {
       await generateIICRCReportPDF({ id: "ra8282-fire", claimType: "FIRE" }),
     );
     expect(text).toContain(`Aligned to IICRC ${standardCite("S700")}`);
-    expect(text).not.toContain(`Aligned to IICRC ${standardCite("S500")}`);
+    expect(text).not.toContain(`Aligned to ${customerStandardCite("S500")}`);
   });
 });
