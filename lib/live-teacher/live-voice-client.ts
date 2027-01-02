@@ -50,6 +50,8 @@ export interface LiveVoiceOptions {
   onRemoteStream: (stream: MediaStream) => void;
   onStatus?: (status: LiveVoiceStatus) => void;
   onTranscript?: (source: "user" | "model", text: string) => void;
+  /** Aborting it stops the microphone and the connection at once, at any point. */
+  signal?: AbortSignal;
 }
 
 export type LiveVoiceStart =
@@ -66,6 +68,12 @@ export const GEMINI_LIVE_BASE = "https://generativelanguage.googleapis.com/v1bet
 
 /** Refresh this long before the token's stated expiry. */
 export const TOKEN_REFRESH_LEAD_MS = 5 * 60_000;
+/** Never ask again sooner than this, however short a pass is or wrong the phone's clock. */
+export const MIN_REFRESH_MS = 30_000;
+/** Nor later: a pass lasts half an hour, whatever the phone's clock makes of its expiry. */
+export const MAX_REFRESH_MS = 25 * 60_000;
+/** How long a renewal may take before the call ends, rather than run on unanswered. */
+export const RENEWAL_TIMEOUT_MS = 60_000;
 
 interface LivePass {
   interactionId: string;
@@ -75,28 +83,38 @@ interface LivePass {
 
 async function requestPass(
   deps: LiveVoiceDeps,
+  signal?: AbortSignal,
   interactionId?: string,
 ): Promise<{ ok: true; pass: LivePass } | { ok: false; fallback: LiveFallbackReason }> {
-  const res = await deps.fetch("/api/live-teacher/live-token", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(interactionId ? { interactionId } : {}),
-  });
-  if (res.status === 402) {
-    const body = (await res.json().catch(() => ({}))) as {
+  const res = await deps
+    .fetch("/api/live-teacher/live-token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(interactionId ? { interactionId } : {}),
+      signal,
+    })
+    .catch(() => null);
+  if (!res) return { ok: false, fallback: "connect_failed" };
+  // Only a first refusal is explained. A live call ends on the refusal itself,
+  // without waiting for the rest of the answer with the microphone on.
+  if (res.status === 402 && !interactionId) {
+    const body = (await res.json().catch(() => null)) as {
       error?: { code?: string };
-      code?: string;
-      upgradeRequired?: boolean;
-    };
+    } | null;
     return {
       ok: false,
-      fallback: body.error?.code === "PAYMENT_REQUIRED" ? "no_gemini_key" : "not_entitled",
+      fallback: body?.error?.code === "PAYMENT_REQUIRED" ? "no_gemini_key" : "not_entitled",
     };
   }
   if (!res.ok) return { ok: false, fallback: "connect_failed" };
-  const json = (await res.json()) as { data?: Partial<LivePass> };
-  const pass = json.data;
-  if (!pass?.interactionId || !pass.token || !pass.expiresAt) {
+  const json = (await res.json().catch(() => null)) as { data?: Partial<LivePass> } | null;
+  const pass = json?.data;
+  if (
+    !pass?.interactionId ||
+    !pass.token ||
+    Number.isNaN(Date.parse(pass.expiresAt ?? "")) ||
+    (interactionId && pass.interactionId !== interactionId)
+  ) {
     return { ok: false, fallback: "connect_failed" };
   }
   return { ok: true, pass: pass as LivePass };
@@ -161,9 +179,12 @@ export async function startLiveVoice(
     return { ok: false, fallback: "unsupported" };
   }
 
-  const first = await requestPass(deps);
+  const { signal } = options;
+  if (signal?.aborted) return { ok: false, fallback: "connect_failed" };
+  const first = await requestPass(deps, signal);
   if (!first.ok) return first;
   let pass = first.pass;
+  if (signal?.aborted) return { ok: false, fallback: "connect_failed" };
 
   let mic: MediaStream;
   try {
@@ -174,8 +195,7 @@ export async function startLiveVoice(
     return { ok: false, fallback: "mic_denied" };
   }
 
-  options.onStatus?.("connecting");
-  const pc = deps.createPeerConnection();
+  let pc: RTCPeerConnection | null = null;
   let ended = false;
   let refreshHandle: unknown = null;
 
@@ -183,15 +203,28 @@ export async function startLiveVoice(
     if (ended) return;
     ended = true;
     if (refreshHandle !== null) deps.clearTimeout(refreshHandle);
+    signal?.removeEventListener("abort", end);
     for (const track of mic.getTracks()) track.stop();
-    pc.close();
+    pc?.close();
     options.onStatus?.("ended");
   };
+  // From here the microphone is on. Nothing below may leave it on: not a step
+  // that never answers, a page that is closed, or a connection that drops.
+  signal?.addEventListener("abort", end);
 
   try {
+    if (signal?.aborted) throw new Error("stopped while the microphone was being allowed");
+    options.onStatus?.("connecting");
+    if (ended) throw new Error("stopped as it began connecting");
+    pc = deps.createPeerConnection();
+    const connection = pc;
+    connection.onconnectionstatechange = () => {
+      if (["failed", "closed"].includes(connection.connectionState)) end();
+    };
     for (const track of mic.getAudioTracks()) pc.addTrack(track, mic);
     pc.addTransceiver?.("audio", { direction: "sendrecv" });
     pc.ontrack = (e: RTCTrackEvent) => {
+      if (ended) return;
       const stream = e.streams[0] ?? new MediaStream([e.track]);
       options.onRemoteStream(stream);
     };
@@ -215,12 +248,14 @@ export async function startLiveVoice(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ offer_sdp: offer.sdp }),
+        signal,
       },
     );
     if (!sdp.ok) throw new Error(`webrtc exchange ${sdp.status}`);
     const answer = (await sdp.json()) as { answer_sdp?: string };
     if (!answer.answer_sdp) throw new Error("no answer_sdp");
     await pc.setRemoteDescription({ type: "answer", sdp: answer.answer_sdp });
+    if (ended) throw new Error("stopped while connecting");
   } catch {
     end();
     return { ok: false, fallback: "connect_failed" };
@@ -230,8 +265,10 @@ export async function startLiveVoice(
   // same interaction before the current one expires.
   const scheduleRefresh = () => {
     refreshHandle = deps.setTimeout(() => {
-      void requestPass(deps, pass.interactionId).then((next) => {
+      refreshHandle = deps.setTimeout(end, RENEWAL_TIMEOUT_MS);
+      void requestPass(deps, signal, pass.interactionId).then((next) => {
         if (ended) return;
+        deps.clearTimeout(refreshHandle);
         if (next.ok) {
           pass = next.pass;
           scheduleRefresh();
@@ -239,7 +276,7 @@ export async function startLiveVoice(
           end();
         }
       });
-    }, refreshDelayMs(pass.expiresAt, deps.now()));
+    }, Math.min(MAX_REFRESH_MS, Math.max(MIN_REFRESH_MS, refreshDelayMs(pass.expiresAt, deps.now()))));
   };
   scheduleRefresh();
 
