@@ -48,7 +48,7 @@ import {
 } from "@/lib/reports/independent-verification-handoff";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import { shownCompletionDate } from "@/lib/analytics/report-period";
-import { zoneOfDate } from "@/lib/locale/format";
+import { zoneOfDate, zoneOfTyped } from "@/lib/locale/format";
 import {
   hexToRgb,
   RA_DEFAULT_PRIMARY_COLOR,
@@ -410,14 +410,18 @@ export function sanitise(s: any): string {
 }
 
 /** A date as the report prints it: the day it was where the business is. */
-export function fmtDate(d: Date | string | null | undefined, timeZone?: string | null): string {
+export function fmtDate(
+  d: Date | string | null | undefined,
+  timeZone?: string | null,
+  zoneOf: typeof zoneOfDate = zoneOfDate,
+): string {
   if (!d) return "—";
   try {
     return new Date(d).toLocaleDateString("en-AU", {
       day: "2-digit",
       month: "long",
       year: "numeric",
-      timeZone: zoneOfDate(d, timeZone),
+      timeZone: zoneOf(d, timeZone),
     });
   } catch {
     return "—";
@@ -637,7 +641,7 @@ export async function generateIICRCReportPDF(
     "Insurer Claim No.:",
     data.insurerClaimNumber ?? "(To be completed by insurer)",
   );
-  w.kv("Date of Inspection:", day(data.inspectionDate));
+  w.kv("Date of Inspection:", fmtDate(data.inspectionDate, options.timeZone, zoneOfTyped));
   const { completionDate, status, createdAt, lastEditedAt = null } = data;
   if (completionDate && new Date(completionDate) > new Date()) {
     w.kv("Expected Completion:", day(completionDate));

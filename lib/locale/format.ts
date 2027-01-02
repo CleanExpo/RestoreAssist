@@ -52,6 +52,15 @@ export function zoneOfDate(value: Date | string | number, timezone?: string | nu
 }
 
 /**
+ * The same for a date somebody types into a report with a time, such as when the
+ * inspection was. It is kept exactly as typed, so 2:30 pm is never the next day.
+ * One with seconds wasn't typed: a save stamped it.
+ */
+export function zoneOfTyped(value: Date | string | number, timezone?: string | null): string {
+  return new Date(value).getTime() % 60_000 === 0 ? "UTC" : zoneOfMoment(value, timezone);
+}
+
+/**
  * The same for something that happened at a moment, such as when a report was
  * made. Midnight in UTC is a moment like any other there: only text that is a
  * day and no time is a day.
