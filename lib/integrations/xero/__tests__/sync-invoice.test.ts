@@ -23,6 +23,7 @@ vi.mock("../../gst-treatment-rules", () => ({
 }));
 
 import { syncInvoiceToXero } from "../../xero";
+import { SyncRefusedError } from "../../sync-error";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE } from "@/lib/invoices/__tests__/fixtures/adjusted-invoice";
 
@@ -354,6 +355,29 @@ describe("syncInvoiceToXero", () => {
       const fake = xeroWith([there(over)]);
       await expect(syncInvoiceToXero(linked(), makeIntegration(), "AU")).rejects.toThrow(message);
       expect(writes(fake)).toEqual([]);
+    });
+
+    it.each([["paid", { AmountPaid: 10 }], ["credited", { AmountCredited: 10 }]])(
+      "says why when Xero won't change one that is part %s", async (_name, over) => {
+        const fake = xeroWith([there({ Status: "AUTHORISED", ...over })]);
+        const real = fake.getMockImplementation()!;
+        fake.mockImplementation(async (url, init) => init.method === "POST" ? Response.json({ Detail: "no" }, { status: 400 }) : real(url, init));
+        const refused = await syncInvoiceToXero(linked(), makeIntegration(), "AU").catch((error) => error);
+        expect(refused).toBeInstanceOf(SyncRefusedError);
+        expect(refused.message).toMatch(/payment or credit on it.*Nothing was changed/);
+      },
+    );
+
+    it("names no state or damage type that isn't known", async () => {
+      const fake = xeroWith([]);
+      await syncInvoiceToXero(makeInvoice({ id: "inv-1" }), makeIntegration(), "AU");
+      expect(JSON.stringify(writes(fake)[0].sent)).not.toMatch(/TrackingCategories|QLD/);
+    });
+
+    it("names the state it is given", async () => {
+      const fake = xeroWith([]);
+      await syncInvoiceToXero(makeInvoice({ id: "inv-1", propertyState: "VIC" }), makeIntegration(), "AU");
+      expect(writes(fake)[0].sent.LineItems[0].TrackingCategories).toEqual([{ Name: "State", Option: "VIC" }]);
     });
 
     it("makes one in the company connected now when the last was in another", async () => {

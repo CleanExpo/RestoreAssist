@@ -8,6 +8,7 @@
  * - Line item category → Xero account code via account-code-resolver (RA-869)
  */
 
+import { xeroTracking } from "@/lib/integrations/xero";
 import { prisma } from "@/lib/prisma";
 import { updateXeroBinding } from "@/lib/services/xero/binding";
 import { getValidXeroCredentials } from "@/lib/services/xero/credentials";
@@ -81,7 +82,7 @@ export interface NIRJobPayload {
   clientAddress?: string;
   clientABN?: string; // RA-870: ABN → Xero Contact.TaxNumber for ATO reporting
   propertyAddress: string;
-  propertyState?: string; // RA-855: Australian state for Xero Tracking Category (defaults to QLD)
+  propertyState?: string; // RA-855: Australian state for Xero Tracking Category, when it is known
   reportNumber: string;
   damageType:
     | "WATER"
@@ -209,10 +210,7 @@ export async function syncNIRJobToXero(
         TaxType: taxType,
         LineAmount: cents(item.subtotalExGST),
         // RA-855: Tracking categories — Xero reports can filter by Damage Type + State
-        TrackingCategories: [
-          { Name: "Damage Type", Option: job.damageType },
-          { Name: "State", Option: job.propertyState ?? "QLD" },
-        ],
+        TrackingCategories: xeroTracking(job),
       };
     }),
     // RA-7736: taxed at the jurisdiction rate, as on the invoice.
@@ -225,10 +223,7 @@ export async function syncNIRJobToXero(
             AccountCode: damageAccountCode,
             TaxType: jurisdiction.xeroTaxType,
             LineAmount: cents(job.contingencyExGST),
-            TrackingCategories: [
-              { Name: "Damage Type", Option: job.damageType },
-              { Name: "State", Option: job.propertyState ?? "QLD" },
-            ],
+            TrackingCategories: xeroTracking(job),
           },
         ]
       : []),

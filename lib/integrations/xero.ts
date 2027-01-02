@@ -46,6 +46,20 @@ function xeroTaxType(
     : "NONE";
 }
 
+/**
+ * RA-855: what Xero's reports can be filtered by. Only what is known: a state
+ * that was guessed would count the work in the wrong one.
+ */
+export function xeroTracking(work: {
+  damageType?: string | null;
+  propertyState?: string | null;
+}): Array<{ Name: string; Option: string }> {
+  return [
+    { Name: "Damage Type", Option: work.damageType },
+    { Name: "State", Option: work.propertyState },
+  ].flatMap(({ Name, Option }) => (Option ? [{ Name, Option }] : []));
+}
+
 interface XeroInvoice {
   Url?: string;
   Type: "ACCREC"; // Accounts Receivable (customer invoice)
@@ -159,11 +173,7 @@ export async function syncInvoiceToXero(
     // with the same number.
     ...(invoice.id && { Url: `${getAppUrl()}${ourPath(invoice.id)}` }),
     LineItems: invoice.lineItems.map((item: any) => {
-      // RA-855: Tracking categories let Xero reports slice by Damage Type + State
-      const tracking: Array<{ Name: string; Option: string }> = [];
-      if (invoice.damageType)
-        tracking.push({ Name: "Damage Type", Option: invoice.damageType });
-      tracking.push({ Name: "State", Option: invoice.propertyState ?? "QLD" });
+      const tracking = xeroTracking(invoice);
       return {
         Description:
           item.description + (item.category ? ` (${item.category})` : ""),
@@ -178,7 +188,7 @@ export async function syncInvoiceToXero(
         // Given, so that Xero's own rounding can't make the total a cent out.
         ...(typeof item.gstAmount === "number" && { TaxAmount: item.gstAmount / 100 }),
         LineAmount: (item.subtotal / 100).toFixed(2),
-        TrackingCategories: tracking,
+        ...(tracking.length > 0 && { TrackingCategories: tracking }),
       };
     }),
     CurrencyCode: invoice.currency || gst.currency,
@@ -227,6 +237,14 @@ export async function syncInvoiceToXero(
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
+
+    // Xero limits what can change once there is money on an invoice. That is
+    // about this invoice, not the connection.
+    if (response.status === 400 && existing && (Number(existing.AmountPaid) > 0 || Number(existing.AmountCredited) > 0)) {
+      throw new SyncRefusedError(
+        "This invoice is in Xero with a payment or credit on it, and Xero did not take the change. Nothing was changed there. Compare the two, and change it in Xero if they differ.",
+      );
+    }
 
     // 400 Bad Request / 404 Not Found: payload or data problem — not recoverable by retry.
     // Queue will exhaust retries and set status FAILED; error message is the audit trail.
@@ -343,6 +361,8 @@ interface XeroInvoiceThere {
   Status?: string;
   Url?: string;
   Total?: number;
+  AmountPaid?: number;
+  AmountCredited?: number;
   Contact?: { Name?: string };
 }
 
