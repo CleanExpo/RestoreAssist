@@ -30,7 +30,7 @@ const PICK =
 const NOTE_SUPPORT = "RestoreAssist support can link this job once the client record is right.";
 
 /** The address as typed, plus the encoded ways a client record may hold it. */
-function storedSpellings(email: string): string[] {
+export function storedSpellings(email: string): string[] {
   const spellings = [email];
   // An address sent already encoded must still find the plain one.
   let plain = email;
@@ -59,7 +59,7 @@ interface Placed {
 }
 
 /** Not another workspace's client, nor one kept by a business they have left. */
-function usableClient(client: Placed, scope: ClientMatchScope): boolean {
+export function usableClient(client: Placed, scope: ClientMatchScope): boolean {
   if (client.workspaceId && client.workspaceId !== scope.workspaceId) return false;
   const left = scope.leftWindow;
   return !(left && client.createdAt >= left.from && client.createdAt < left.until);
@@ -67,7 +67,7 @@ function usableClient(client: Placed, scope: ClientMatchScope): boolean {
 
 // Compare literally so underscores and percent signs in email addresses
 // never act as wildcards.
-async function clientsByEmail(
+export async function clientsByEmail(
   tx: Prisma.TransactionClient,
   userId: string,
   spellings: string[],

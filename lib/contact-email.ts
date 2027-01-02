@@ -127,6 +127,23 @@ function readEmailToken(token: string): string | null {
 }
 
 /**
+ * The first phone number in `text`, as typed, or null. Australian and New
+ * Zealand numbers only, so digits in an email address, a business number or a
+ * claim number are not saved as somebody's phone.
+ */
+export function phoneInText(text: string | null | undefined): string | null {
+  const rest = (text ?? "")
+    .replace(/\S*@\S*/g, " , ")
+    .replace(/\b(abn|acn|nzbn)\b[:\s]*[\d ]+/gi, " , ");
+  // Not part of a longer code: "CLM-0400123456" is a claim number.
+  for (const [found] of rest.matchAll(/(?<![\w-])(?:\+|\(\+?)?\d[\d ()-]{4,20}\d(?![\w-])/g)) {
+    const digits = found.replace(/\D/g, "");
+    if (/^(0[2-9]\d{7,9}|61[2-9]\d{8}|64[2-9]\d{7,9}|1[38]00\d{6}|13\d{4})$/.test(digits)) return found.trim();
+  }
+  return null;
+}
+
+/**
  * The address a client signing request goes to. The linked Client record is
  * the structured source and wins; the free-text contact line is only a
  * fallback for reports with no linked client, or a client record whose email

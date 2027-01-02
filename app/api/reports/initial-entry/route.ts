@@ -21,14 +21,14 @@ import {
 import { isRecentlyIssuedCreationKey } from "@/lib/creation-attempt-key";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
-import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
+import { resolveClientMatchScope, resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import type { Prisma } from "@prisma/client";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
 import { resolveEffectivePricing } from "@/lib/pricing/effective-pricing";
 import { getEquipmentGroupById, getEquipmentPricingField } from "@/lib/equipment-matrix";
-import { extractEmailFromText } from "@/lib/contact-email";
+import { extractEmailFromText, onlyEmailInText, phoneInText } from "@/lib/contact-email";
 
 class InspectionLinkConflictError extends Error {}
 
@@ -229,6 +229,7 @@ export async function POST(request: NextRequest) {
       // "Not yours" and "does not exist" are the same 404, so an id from
       // another tenant reveals nothing.
       let inspectionLinkWhere: Prisma.InspectionWhereInput | null = null;
+      let jobClientId: string | null = null;
       let inspectionLinkProperty: { propertyAddress: string; propertyPostcode: string } | null = null;
       if (data.inspectionId !== undefined && data.inspectionId !== null) {
         if (typeof data.inspectionId !== "string" || !data.inspectionId) {
@@ -249,7 +250,7 @@ export async function POST(request: NextRequest) {
         inspectionLinkWhere = write.data.inspectionManyWhere;
         const linkTarget = await prisma.inspection.findFirst({
           where: { AND: [inspectionLinkWhere, { userId, reportId: null }] },
-          select: { id: true, propertyAddress: true, propertyPostcode: true },
+          select: { id: true, clientId: true, propertyAddress: true, propertyPostcode: true },
         });
         if (!linkTarget ||
             linkTarget.propertyAddress.trim().toLowerCase() !== data.propertyAddress.trim().toLowerCase() ||
@@ -260,6 +261,7 @@ export async function POST(request: NextRequest) {
             status: 409,
           });
         }
+        jobClientId = linkTarget.clientId;
         inspectionLinkProperty = {
           propertyAddress: linkTarget.propertyAddress,
           propertyPostcode: linkTarget.propertyPostcode,
@@ -299,18 +301,15 @@ export async function POST(request: NextRequest) {
       // Extract email and phone from clientContactDetails if provided
       let clientEmail = "";
       let clientPhone = "";
+      let unclearEmail = false;
       if (data.clientContactDetails) {
         const contactDetails = data.clientContactDetails.trim();
         // RA-8960: the whole address, or none. A truncated one can link this
         // report to a different client and later receive their signing request.
-        clientEmail = extractEmailFromText(contactDetails) ?? "";
-        // Try to extract phone (look for phone patterns)
-        const phoneMatch = contactDetails.match(
-          /(\+?\d{1,3}[\s-]?)?\(?\d{2,4}\)?[\s-]?\d{1,4}[\s-]?\d{1,4}[\s-]?\d{1,9}/,
-        );
-        if (phoneMatch) {
-          clientPhone = phoneMatch[0].trim();
-        }
+        // Two different addresses give none: the first may be an agent's.
+        clientEmail = onlyEmailInText(contactDetails) ?? "";
+        unclearEmail = !clientEmail && extractEmailFromText(contactDetails) !== null;
+        clientPhone = phoneInText(contactDetails) ?? "";
       }
 
       let clientLinkWarning: string | null = null;
@@ -588,18 +587,22 @@ export async function POST(request: NextRequest) {
       // in one transaction. A refusal or failed insert leaves none of them.
       let report;
       let successPayload;
-      const own = await ownRecords(user.id);
+      const scope = await resolveClientMatchScope(user.id);
       try {
         const result = await prisma.$transaction(async (tx) => {
           await deductCreditsAndTrackUsage(user.id, tx);
-          const match = await matchClientForReport(tx, own, {
+          const match = await matchClientForReport(tx, user.id, scope, {
             name: data.clientName,
             email: clientEmail || null,
             phone: clientPhone || null,
             address: data.propertyAddress,
+            jobClientId,
           });
           const linkedClientId = match.clientId;
-          if (match.warning) clientLinkWarning = match.warning;
+          if (unclearEmail) {
+            clientLinkWarning =
+              "Report saved without a client link: the contact details don't name one clear email address. Keep only the client's own.";
+          } else if (match.warning) clientLinkWarning = match.warning;
           const created = await tx.report.create({
             data: { ...reportData, clientId: linkedClientId },
           });
@@ -607,7 +610,7 @@ export async function POST(request: NextRequest) {
             const linked = await tx.inspection.updateMany({
               where: { AND: [
                 inspectionLinkWhere,
-                { userId, reportId: null, ...inspectionLinkProperty },
+                { userId, reportId: null, clientId: jobClientId, ...inspectionLinkProperty },
               ] },
               data: { reportId: created.id },
             });

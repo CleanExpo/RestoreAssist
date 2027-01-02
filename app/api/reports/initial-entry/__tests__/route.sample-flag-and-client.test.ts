@@ -25,14 +25,15 @@ vi.mock("@/lib/prisma", () => ({
     $transaction: (callback: (tx: unknown) => Promise<unknown>) => callback({
       $executeRaw: async () => 0,
       report: { create: (...a: unknown[]) => reportCreate(...a) },
+      $queryRaw: async (...a: unknown[]) => [await clientFindFirst(...a)].filter(Boolean),
       client: {
-        findMany: async (...a: unknown[]) => [await clientFindFirst(...a)].filter(Boolean),
-        create: (...a: unknown[]) => clientCreate(...a),
+        createManyAndReturn: async (a: { data: unknown[] }) => [await clientCreate({ ...a, data: a.data[0] })],
         update: (...a: unknown[]) => clientUpdate(...a),
       },
       idempotencyRecord: { updateMany: (...a: unknown[]) => idemComplete(...a) },
     }),
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
+    workspaceMember: { findMany: async () => [] },
     client: {
       findFirst: (...a: unknown[]) => clientFindFirst(...a),
       create: (...a: unknown[]) => clientCreate(...a),
@@ -118,11 +119,11 @@ describe("POST /api/reports/initial-entry ignores a browser sample flag (RA-7711
 describe("POST /api/reports/initial-entry never binds a real job to a sample client (RA-7711)", () => {
   it("creates a real client when the only name match is a sample client", async () => {
     // The account holds a sample client with the same name (the setup demo,
-    // or a sample written before this change). The mock honours the where
-    // clause: a lookup that does not exclude samples finds it.
+    // or a sample written before this change). The mock honours the
+    // query: a lookup that does not exclude samples finds it.
     clientFindFirst.mockImplementation(
-      async (args: { where: { isSample?: boolean } }) =>
-        args.where.isSample === false
+      async (query: TemplateStringsArray) =>
+        query.join("?").includes('"isSample" = false')
           ? null
           : { id: "c-sample", email: "john.smith@abcco.com.au", isSample: true },
     );
@@ -137,6 +138,13 @@ describe("POST /api/reports/initial-entry never binds a real job to a sample cli
 });
 
 describe("POST /api/reports/initial-entry keeps the whole client email (RA-8960)", () => {
+  it("gives the report no client when two people's addresses are named", async () => {
+    const res = await POST(req({ ...QUICK_FILL_BODY, clientContactDetails: "agent@example.com, owner@example.com" }));
+    expect(res.status).toBe(200);
+    expect(clientCreate).not.toHaveBeenCalled();
+    expect((await res.json()).clientLinkWarning).toMatch(/one clear email address/);
+  });
+
   it.each([
     ["0401 987 654 - o'brien@example.com", "o'brien@example.com"],
     ["0401 987 654 - name+tag@example.com", "name+tag@example.com"],
