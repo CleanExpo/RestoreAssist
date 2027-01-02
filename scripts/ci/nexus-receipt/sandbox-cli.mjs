@@ -12,7 +12,7 @@ import {
   codexPackageDir, findCodex, hasProjectConfig, install, run, runReview, runScript, writeConfig,
 } from './sandbox-run.mjs';
 import {
-  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, copyExclusions, hiddenFileChanged, hiddenProblems, hideFiles,
+  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, copyExclusions, editedCopies, hiddenFileChanged, hiddenProblems, hideFiles,
 } from './hidden-files.mjs';
 import { runExecSuite, runSuite } from './sandbox-probe.mjs';
 
@@ -143,10 +143,13 @@ function hide(f) {
   if (!f.checkout || !validBaseRef(f.base)) { say('usage: hide --checkout DIR --base REF'); return 2; }
   if (hiddenFileChanged(f.checkout, f.base))
     say(`::warning::This PR changes ${HIDDEN_PATHS.join(', ')}. The AI reviewer cannot see it; a person must check that change.`);
+  // Compared with the hidden text, so before it goes.
+  const edited = editedCopies(f.checkout, f.base);
+  for (const p of edited) say(`::error::hide: ${JSON.stringify(p)} holds text from a hidden file; a person must review this PR`);
   const n = hideFiles(f.checkout);
   const problems = hiddenProblems(f.checkout);
   for (const p of problems) say(`hide: ${p}`);
-  if (problems.length > 0) return HIDDEN_EXIT;
+  if (problems.length + edited.length > 0) return HIDDEN_EXIT;
   say(`hide: removed ${n} version(s); none can be read from disk or git history`);
   return 0;
 }

@@ -16,7 +16,8 @@
 // A COPY under another name (a rename, say) has the same object id. Its history
 // goes with the rest, but its file on disk would not, so a PR that holds one is
 // refused: a person reviews it. The panel leaves it out of the diff it sends.
-// KNOWN LIMIT. An EDITED copy under another name is not recognised.
+// An EDITED copy has a new id, so it is known by its words: see sharesText().
+// KNOWN LIMIT. A few sentences, a translation or an encoded copy is not noticed.
 //
 // Never print the contents of a hidden file here, not even in an error.
 import { spawnSync } from 'node:child_process';
@@ -71,11 +72,60 @@ export function hiddenCopies(checkout, refs = ['HEAD']) {
   return [...found];
 }
 
+// Every run of eight words in a text, whatever its layout or punctuation.
+const RUN = 8;
+function runsOf(text) {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const runs = new Set();
+  for (let i = 0; i + RUN <= words.length; i += 1) runs.add(words.slice(i, i + RUN).join(' '));
+  return runs;
+}
+
+// The real file has about 1,600 runs. On 02/01/2027 no other file in this
+// repository shared more than 6 of them, so 40 is a copied part, not a phrase.
+const SHARED_RUNS = 40;
+function sharesText(text, hidden) {
+  let shared = 0;
+  for (const run of runsOf(text)) if (hidden.has(run) && (shared += 1) >= SHARED_RUNS) return true;
+  return false;
+}
+
+/**
+ * Files this PR adds, changes or removes, in any of its commits, that hold a
+ * part of a hidden file under another name. Ask BEFORE hideFiles(): the hidden
+ * text is what they are compared with.
+ */
+export function editedCopies(checkout, baseRef) {
+  const dir = resolve(checkout);
+  const hidden = new Set();
+  for (const id of readable(dir, hiddenBlobs(dir)))
+    for (const run of runsOf(git(dir, ['cat-file', 'blob', id]))) hidden.add(run);
+  if (hidden.size === 0) return [];
+  const raw = git(dir, ['log', '-m', '--format=', '--raw', '--no-renames', '--no-abbrev', '-z', `origin/${baseRef}..HEAD`]);
+  const found = new Set();
+  const seen = new Map();
+  const parts = raw.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 1) {
+    const m = /^\n*:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*$/.exec(parts[i]);
+    if (!m) continue;
+    const path = parts[i += 1];
+    if (HIDDEN_PATHS.includes(path) || found.has(path)) continue;
+    for (const [mode, id] of [[m[1], m[3]], [m[2], m[4]]]) {
+      // 160000 is another repository's commit, not a file.
+      if (NO_OBJECT.test(id) || mode === '160000') continue;
+      if (!seen.has(id)) seen.set(id, sharesText(git(dir, ['cat-file', 'blob', id]), hidden));
+      if (seen.get(id)) found.add(path);
+    }
+  }
+  return [...found];
+}
+
 /** Pathspecs that also keep those copies out of a PR's diff, added or removed. */
 export function copyExclusions(checkout, baseRef) {
   const dir = resolve(checkout);
   const base = git(dir, ['merge-base', `origin/${baseRef}`, 'HEAD']).trim();
-  return hiddenCopies(dir, [base, 'HEAD']).map((p) => `:(top,exclude,literal)${p}`);
+  const copies = new Set([...hiddenCopies(dir, [base, 'HEAD']), ...editedCopies(dir, baseRef)]);
+  return [...copies].map((p) => `:(top,exclude,literal)${p}`);
 }
 
 function readable(checkout, ids) {

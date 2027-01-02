@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, copyExclusions, hiddenBlobs, hiddenCopies, hiddenFileChanged, hiddenProblems, hideFiles,
+  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, copyExclusions, editedCopies, hiddenBlobs, hiddenCopies, hiddenFileChanged, hiddenProblems, hideFiles,
 } from './hidden-files.mjs';
 import { diffCommand, reviewPrompt } from './sandbox-lib.mjs';
 import { runReview } from './sandbox-run.mjs';
@@ -143,6 +143,30 @@ test('a copy under another name stops the review, and stays out of the panel\'s 
       assert.ok(!hide.out.includes('FAKE-SUMMARY'));
     });
   }
+});
+
+test('an edited copy is known by its words, also in a commit since replaced', async () => {
+  const words = (from, n) => Array.from({ length: n }, (_, i) => `fake${from + i}`);
+  await withCloneAsync(async (pr) => {
+    for (const [k, v] of [['user.email', 'f@example.invalid'], ['user.name', 'fake'], ['core.autocrlf', 'false']])
+      git(pr, 'config', k, v);
+    commit(pr, FILE, `{"text": "${words(0, 200).join(' ')}"}\n`);
+    commit(pr, 'docs/quote.md', words(0, 20).join(' '));
+    commit(pr, 'docs/other.md', words(5000, 200).join(' '));
+    assert.deepEqual(editedCopies(pr, 'main'), [], 'a phrase, or other words, is not a copy');
+    // Another layout, other capitals, one word changed.
+    commit(pr, 'docs/my "notes".md', words(0, 200).map((w, i) => (i === 90 ? 'changed' : w.toUpperCase())).join(',\n'));
+    commit(pr, 'docs/gone.md', words(50, 100).join('\n'));
+    git(pr, 'rm', '-q', 'docs/gone.md');
+    git(pr, 'commit', '-qm', 'gone');
+    assert.deepEqual(editedCopies(pr, 'main').sort(), ['docs/gone.md', 'docs/my "notes".md']);
+    const list = await captured(() => main(['exclusions', '--checkout', pr, '--base', 'main']));
+    assert.ok(list.out.split('\0').includes(':(top,exclude,literal)docs/my "notes".md'));
+    const hide = await captured(() => main(['hide', '--checkout', pr, '--base', 'main']));
+    assert.equal(hide.value, HIDDEN_EXIT, hide.out);
+    assert.match(hide.out, /holds text from a hidden file; a person must review/);
+    assert.doesNotMatch(hide.out, /fake\d/i);
+  });
 });
 
 test('a shared object store is refused, so nobody\'s working copy loses history', () => {

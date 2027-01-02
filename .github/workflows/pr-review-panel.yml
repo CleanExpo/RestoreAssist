@@ -86,20 +86,31 @@ jobs:
 
       # standards-corpus.json: standards text never goes to an AI tool (RA-9197).
       - name: Collect the diff
+        id: diff
         if: steps.configured.outputs.any == 'true'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           # A renamed or copied one has its old text under a new name.
-          node scripts/ci/nexus-receipt/sandbox.mjs exclusions --checkout . \
-            --base "${{ github.event.pull_request.base.ref }}" > /tmp/copies
+          node scripts/ci/nexus-receipt/sandbox.mjs exclusions --checkout . --base "$BASE_REF" > /tmp/copies
           mapfile -d '' -t copies < /tmp/copies
-          git diff --unified=3 \
-            "origin/${{ github.event.pull_request.base.ref }}...HEAD" \
+          git diff --unified=3 "origin/$BASE_REF...HEAD" \
             -- . ':(exclude)scripts/data/standards-corpus.json' ':(exclude)package-lock.json' ':(exclude)**/*.snap' "${copies[@]}" \
             > /tmp/pr.diff
           echo "diff bytes: $(wc -c < /tmp/pr.diff)"
+          withheld=${#copies[@]}
+          git diff --quiet "origin/$BASE_REF...HEAD" -- scripts/data/standards-corpus.json || withheld=$((withheld + 1))
+          echo "withheld=$withheld" >> "$GITHUB_OUTPUT"
+          # No diff to read is not a clean review, so nothing is posted.
+          if [ -s /tmp/pr.diff ]; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "any=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Nothing in this PR can go to the review panel, so it did not run. A person must review it."
+          fi
 
       - name: Run the panel
-        if: steps.configured.outputs.any == 'true'
+        if: steps.diff.outputs.any == 'true'
         env:
           # The platform key. Safe to share with the OpenRouter seats because
           # openrouter-call.sh refuses a non-`:free` model against OpenRouter
@@ -118,7 +129,9 @@ jobs:
 
       - name: Summarise
         id: summarise
-        if: steps.configured.outputs.any == 'true'
+        if: steps.diff.outputs.any == 'true'
+        env:
+          WITHHELD: ${{ steps.diff.outputs.withheld }}
         run: |
           set +e
           npx --no-install tsx scripts/ci/review-panel/summarise.ts < /tmp/panel.json > /tmp/comment.md
@@ -135,6 +148,9 @@ jobs:
           else
             echo "degraded=false" >> "$GITHUB_OUTPUT"
           fi
+          if [ "$WITHHELD" -gt 0 ]; then
+            printf '\n**Not reviewed: %s changed file(s) hold text that must not go to an AI tool. A person must check them.**\n' "$WITHHELD" >> /tmp/comment.md
+          fi
           cat /tmp/comment.md
 
       # Posted with curl rather than actions/github-script, which is not on this
@@ -142,7 +158,7 @@ jobs:
       # comment rather than adding one per push: a PR with fifteen stale review
       # comments is worse than none.
       - name: Post the comment
-        if: steps.configured.outputs.any == 'true'
+        if: steps.diff.outputs.any == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           API: ${{ github.api_url }}/repos/${{ github.repository }}
