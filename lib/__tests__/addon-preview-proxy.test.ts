@@ -72,7 +72,6 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
     "technicianSeats",
     "technicianSeatUsage",
     "isTrialSeatLocked",
-    "seatsNeededToBuy",
   ],
   // Opens and closes the Checkout session for both invoice checkout routes.
   "lib/invoices/checkout-session.ts": [],

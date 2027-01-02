@@ -19,7 +19,9 @@ const store = vi.hoisted(() => ({
   failNextCreate: false,
 }));
 
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+// What Stripe holds now: a changed seat count is asked of it again.
+const retrieve = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/stripe", () => ({ stripe: { subscriptions: { retrieve } } }));
 vi.mock("@/lib/prisma", () => {
   const key = (w: { workspaceId: string; sku: string }) => `${w.workspaceId}:${w.sku}`;
   const conflict = () =>
@@ -57,7 +59,7 @@ vi.mock("@/lib/prisma", () => {
           // Evaluate the conditions the code actually sent, including SQL null rules.
           const holdsAll = (
             r: Record<string, unknown>,
-            and: { OR: Record<string, unknown>[] }[],
+            and: { OR: Record<string, unknown>[] }[] = [],
           ) =>
             and.every(({ OR }) =>
               OR.some((c) =>
@@ -153,6 +155,7 @@ describe("Stripe events never replace a Founding Trial grant (RA-7721)", () => {
       stripeSubscriptionId: "sub_new",
       stripePriceId: "price_seats_1",
     });
+    retrieve.mockResolvedValue(seatSubscription("active", 5));
     await handleRecurringAddonSubscription(seatSubscription("active", 5));
     expect(store.rows.get("ws_9:TECHNICIAN_SEATS")).toMatchObject({
       seats: 5,

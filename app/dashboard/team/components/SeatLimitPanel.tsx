@@ -83,7 +83,7 @@ type Props = {
  * checkout reply that outlives it changes nothing (account-scope.tsx).
  */
 export function SeatLimitPanel({
-  headline = "All your technician seats are in use. Your entry is saved.",
+  headline,
   sells = true,
   soldElsewhere,
   ...offer
@@ -94,7 +94,12 @@ export function SeatLimitPanel({
       aria-label="Technician seat needed"
       className="mt-4 space-y-3 rounded-lg border border-neutral-300 bg-white p-4 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-50"
     >
-      <p>{headline}</p>
+      <p>
+        {headline ??
+          (offer.addingTechnician && offer.order?.buyForInvite === 0
+            ? "Your entry is saved."
+            : "All your technician seats are in use. Your entry is saved.")}
+      </p>
       {/* Everything but the headline is billing, so all of it sits in one
           BillingGate: the iOS app shows the headline only. */}
       <BillingGate fallback={null}>
@@ -268,7 +273,7 @@ function SeatOffer({
         </>
       )}
       {(control === "checkout" || control === "preview") && !blocked && order && seats === 0 && (
-        <p>You have a free seat now. Send the invitation again.</p>
+        <p>A seat is available now, and there is nothing to buy. Send the invitation again.</p>
       )}
       {(control === "checkout" || control === "preview") && !blocked && order && seats > 0 && (
         <>

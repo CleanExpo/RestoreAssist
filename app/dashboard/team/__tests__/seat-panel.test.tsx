@@ -678,7 +678,8 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
       "POST /api/team/invites": () => SEAT_402,
     });
     await openAndSend();
-    expect(await screen.findByText(/you have a free seat now/i)).toBeInTheDocument();
+    expect(await screen.findByText(/a seat is available now/i)).toBeInTheDocument();
+    expect(screen.queryByText(/all your technician seats are in use/i)).toBeNull();
     expect(screen.queryByRole("button", { name: /^buy/i })).toBeNull();
   });
 

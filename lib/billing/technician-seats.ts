@@ -312,21 +312,3 @@ export async function isTrialSeatLocked(
 ): Promise<boolean> {
   return ((await readSeatsAtOnce(db, organizationId))?.locked ?? null) !== null;
 }
-
-/**
- * How many seats a first purchase must be for. It covers whoever the free seat was
- * covering, or an owner who pays for one more technician would be refused, because
- * the paid seat only replaced the free one. Once the free seat is gone, paying only to
- * unlock covers the technicians already here, while `addingTechnician` also buys for
- * the new one being invited. The answer can pass the 100 a buyer may ask for at once:
- * that limit is on what is typed in, and a large team still needs a seat each.
- */
-export async function seatsNeededToBuy(
-  db: SeatDb,
-  organizationId: string,
-  requested: number,
-  opts: { addingTechnician?: boolean } = {},
-): Promise<number> {
-  const seats = await readSeatsAtOnce(db, organizationId);
-  return seats ? seats.order(requested, opts.addingTechnician === true) : requested;
-}

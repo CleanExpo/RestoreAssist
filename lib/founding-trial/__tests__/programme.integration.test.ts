@@ -11,13 +11,12 @@ import TrialFeedbackPage from "@/app/trial-feedback/page";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 import { applyRecurringAddonSubscription } from "@/lib/billing/fulfill-recurring-addon";
-import { oneSeatOrderAtATime } from "@/lib/billing/seat-order-lock";
+import { oneSeatOrderAtATime } from "@/lib/billing/seat-order-hold";
 import {
   TechnicianSeatLimitReached,
   assertTechnicianSeatAvailable,
   isTrialSeatLocked,
   seatWorkspaceFor,
-  seatsNeededToBuy,
   technicianSeatUsage,
 } from "@/lib/billing/technician-seats";
 import { EmailDeliveryNotAttempted, EmailDeliveryRejected, EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
@@ -1755,7 +1754,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await takesPlan(b.owner.id);
     for (const { id } of [b.org, second]) {
       expect(await isTrialSeatLocked(prisma, id)).toBe(true);
-      expect(await seatsNeededToBuy(prisma, id, 1)).toBe(4);
+      expect((await technicianSeatUsage(prisma, id)).buy).toBe(4);
     }
   });
 
@@ -1773,7 +1772,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await takesPlan(b.owner.id);
     await takesPlan(taker.owner.id);
     expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(true);
-    expect(await seatsNeededToBuy(prisma, b.org.id, 1)).toBe(3);
+    expect((await technicianSeatUsage(prisma, b.org.id)).buy).toBe(3);
     expect(await seatsOn(b.workspace.id)).toMatchObject({ active: false, stripePriceId: null });
     expect(await isTrialSeatLocked(prisma, taker.org.id)).toBe(false);
   });
@@ -1799,7 +1798,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
   /** Locked, and asked for this many seats. */
   async function owes(organizationId: string, seats: number) {
     expect(await isTrialSeatLocked(prisma, organizationId)).toBe(true);
-    expect(await seatsNeededToBuy(prisma, organizationId, 1)).toBe(seats);
+    expect((await technicianSeatUsage(prisma, organizationId)).buy).toBe(seats);
   }
 
   it("still asks the trial's team to pay when their old workspace is on a later grant", async () => {
@@ -2035,6 +2034,58 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await oneSeatOrderAtATime(prisma, a, async () => "next")).toBe("next");
   });
 
+  it("holds the next seat order while Stripe's answer to the last one is unclear", async () => {
+    const owner = `${S}-hold`;
+    const fails = (type: string) =>
+      oneSeatOrderAtATime(prisma, owner, (hold) => hold.charge(async () => { throw Object.assign(new Error(type), { type }); }));
+    // Refused: nothing happened at Stripe, so the next order may start.
+    await expect(fails("StripeCardError")).rejects.toThrow("StripeCardError");
+    await expect(fails("StripeConnectionError")).rejects.toThrow("StripeConnectionError");
+    expect(await oneSeatOrderAtATime(prisma, owner, async () => "too soon")).toBeNull();
+    const cacheKey = `seat-order:${owner}`;
+    await prisma.idempotencyRecord.update({ where: { cacheKey }, data: { expiresAt: new Date(Date.now() - 1) } });
+    expect(await oneSeatOrderAtATime(prisma, owner, async () => "next")).toBe("next");
+    expect(await prisma.idempotencyRecord.count({ where: { cacheKey } })).toBe(0);
+  });
+
+  it("stops an order whose hold another order has taken, and leaves that hold alone", async () => {
+    const owner = `${S}-late`;
+    const cacheKey = `seat-order:${owner}`;
+    const sold: string[] = [];
+    let finishLate!: () => void;
+    const told = new Promise<void>((resolve) => (finishLate = resolve));
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    const late = oneSeatOrderAtATime(prisma, owner, async (hold) => {
+      started();
+      await told;
+      await hold.charge(async () => sold.push("late"));
+    });
+    await running;
+    await prisma.idempotencyRecord.update({ where: { cacheKey }, data: { expiresAt: new Date(Date.now() - 1) } });
+    await oneSeatOrderAtATime(prisma, owner, async (next) => {
+      finishLate();
+      await expect(late).rejects.toThrow("took too long");
+      expect(await prisma.idempotencyRecord.count({ where: { cacheKey } })).toBe(1);
+      await next.charge(async () => sold.push("next"));
+    });
+    expect(sold).toEqual(["next"]);
+  });
+
+  it("lets more owners order at once than there are database connections", async () => {
+    const owners = Array.from({ length: 12 }, (_, i) => `${S}-pool-${i}`);
+    let waiting = 0;
+    let open!: () => void;
+    const all = new Promise<void>((resolve) => (open = resolve));
+    const answers = await Promise.all(owners.map((owner) =>
+      oneSeatOrderAtATime(prisma, owner, async () => {
+        if ((waiting += 1) === owners.length) open();
+        await all; // Stripe is slow for every one of them
+        return prisma.idempotencyRecord.count({ where: { cacheKey: `seat-order:${owner}` } });
+      })));
+    expect(answers).toEqual(owners.map(() => 1));
+  }, 30_000);
+
   it("does not sell one seat twice to an owner of two businesses, even at the same moment", async () => {
     const b = await business({ endsIn: -1 });
     const second = await prisma.organization.create({ data: { name: `${S}-pool`, ownerId: b.owner.id } });
@@ -2093,7 +2144,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await closeNow(b)).toMatchObject({ ok: true });
     await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: "ACTIVE", subscriptionId: "sub_base" } });
     expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(true);
-    expect(await seatsNeededToBuy(prisma, b.org.id, 1)).toBe(3);
+    expect((await technicianSeatUsage(prisma, b.org.id)).buy).toBe(3);
   });
 
   it("gives technicians their free seats back when the trial is reopened", async () => {

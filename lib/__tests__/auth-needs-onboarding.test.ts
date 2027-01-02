@@ -121,6 +121,15 @@ describe("RA-1259 — JWT needsOnboarding refresh while the gate is closed", () 
       expect((paid as { seatLocked?: boolean }).seatLocked).toBe(false);
     });
 
+    it("one failed read does not leave a paid technician locked, or a closed trial open", async () => {
+      mockPrisma.user.findUnique.mockResolvedValue(technician);
+      for (const now of [false, true]) {
+        seatLock.mockRejectedValueOnce(new Error("timed out")).mockResolvedValueOnce(now);
+        const token = await invokeJwt(settledToken({ role: "USER", seatLocked: !now }));
+        expect((token as { seatLocked?: boolean }).seatLocked).toBe(now);
+      }
+    });
+
     it("a database blip keeps the last answer", async () => {
       mockPrisma.user.findUnique.mockResolvedValue(technician);
       seatLock.mockRejectedValue(new Error("db down"));

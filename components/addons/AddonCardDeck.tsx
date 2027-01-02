@@ -528,10 +528,12 @@ function AddonCardDeckContent({
         case "updated": {
           // Extra seats on an active seat pack are added in place. What the next
           // order is for is the server's to say, so it is read again.
-          setSeats((prev) => ({
-            purchased: reply.seats,
-            used: prev?.used ?? 0,
-          }));
+          // A replay carries the count of an earlier day, so only the button waits.
+          setSeats((prev) =>
+            replayed
+              ? prev && { ...prev, buy: undefined }
+              : { purchased: reply.seats, used: prev?.used ?? 0 },
+          );
           // A replay tells how the earlier order ended, not what is held today.
           const count = `${reply.seats} field technician seat${reply.seats === 1 ? "" : "s"}`;
           const text = replayed
@@ -641,7 +643,7 @@ function AddonCardDeckContent({
     // names that order until it is settled.
     const unsettled = addon.perSeat && accountId ? readPendingKey(`${accountId}:${addon.sku}`) : null;
     // After a purchase the next order waits for the server's new numbers.
-    const unquoted = addon.perSeat && !!seats && !seats.buy && !unsettled;
+    const unquoted = addon.perSeat && !seats?.buy && !unsettled;
     const count = unsettled ? seatsAdded(unsettled) : addon.perSeat ? (seats?.buy ?? 1) : 1;
     const addLabel =
       count > 1 ? `Add ${count} seats` : cardState.action === "add_seat" ? "Add a seat" : "Add pack";

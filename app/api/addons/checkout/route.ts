@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { refuseNonOwner } from "@/lib/billing/require-billing-owner";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -23,10 +24,13 @@ import {
   parseAddonCheckoutReturn,
   seatReturnUrls,
 } from "@/lib/billing/checkout-return";
-import { oneSeatOrderAtATime } from "@/lib/billing/seat-order-lock";
+import {
+  oneSeatOrderAtATime,
+  SEAT_ORDER_STRIPE_LIMITS,
+  type SeatOrderHold,
+} from "@/lib/billing/seat-order-hold";
 import {
   seatWorkspaceFor,
-  seatsNeededToBuy,
   technicianSeatUsage,
 } from "@/lib/billing/technician-seats";
 import {
@@ -63,6 +67,18 @@ function foundingTrialBlocked(
   if (block === "grant_in_progress") {
     response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
   }
+  return response;
+}
+
+/** Not saved against the key: this same order may be the one going through. */
+function seatOrderGoingThrough(request: NextRequest) {
+  const response = apiError(request, {
+    code: "CONFLICT",
+    message:
+      "A seat order for your business is still going through. Wait a few minutes, then check the number of seats before you try again.",
+    status: 409,
+  });
+  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
   return response;
 }
 
@@ -281,8 +297,13 @@ export async function POST(request: NextRequest) {
 
       // The buyer's Stripe customer, created only once nothing is left to refuse.
       const ensureCustomer = async (): Promise<string | NextResponse> => {
-        if (user.stripeCustomerId) return user.stripeCustomerId;
         try {
+          // Read again: another order may have created it since the check above.
+          const latest = await prisma.user.findUnique({
+            where: { id: userId },
+            select: { stripeCustomerId: true },
+          });
+          if (latest?.stripeCustomerId) return latest.stripeCustomerId;
           const stripeCustomer = await stripe.customers.create({
             email: session.user.email!,
             name: session.user.name || undefined,
@@ -358,64 +379,76 @@ export async function POST(request: NextRequest) {
               status: 400,
             });
           }
-          quantity = requested;
+          // A page from before the button named a total can't say what it is
+          // buying, so nothing is sold to it.
+          if (seatTotal === undefined) {
+            return apiError(request, {
+              code: "CONFLICT",
+              message:
+                "This page is out of date. Nothing was charged. Refresh the page, check the number of seats, then try again.",
+              status: 409,
+            });
+          }
         }
+        const workspaceId = workspace.id;
 
-        const customerId = await ensureCustomer();
-        if (typeof customerId !== "string") return customerId;
+        // Everything from here on counts, charges or opens a link, so seats do it
+        // inside the owner's one hold.
+        const sell = async (hold?: SeatOrderHold): Promise<NextResponse> => {
+          const customerId = await ensureCustomer();
+          if (typeof customerId !== "string") return customerId;
 
-        const addingTechnician = parsedBody.addingTechnician === true;
-        /**
-         * The team, a payment or another tab can change the number after the button
-         * was drawn, so the button's number is never trusted: the seats held, the seats
-         * in use and the total must all still be what the page showed. Returns the
-         * seats to add, or null if they are not.
-         */
-        const agreedOrder = async (held: number): Promise<number | null> => {
-          const usage = user.organizationId
-            ? await technicianSeatUsage(prisma, user.organizationId)
-            : null;
-          const add = usage ? (addingTechnician ? usage.buyForInvite : usage.buy) : 1;
-          const agrees =
-            (usage?.purchased ?? 0) === held &&
-            (expectedSeats === undefined || expectedSeats === held) &&
-            (parsedBody.expectedUsed === undefined || parsedBody.expectedUsed === usage?.used) &&
-            add > 0 &&
-            held + add === seatTotal;
-          return agrees ? add : null;
-        };
-        const orderChanged = () =>
-          apiError(request, {
-            code: "CONFLICT",
-            message:
-              "Your team or your seats changed since this page was loaded. Nothing was charged. Check the number of seats, then try again.",
-            status: 409,
-          });
+          const addingTechnician = parsedBody.addingTechnician === true;
+          /**
+           * The team, a payment or another tab can change the number after the button
+           * was drawn, so the button's number is never trusted: the seats held, the seats
+           * in use and the total must all still be what the page showed. Returns the
+           * seats to add, or null if they are not.
+           */
+          const agreedOrder = async (held: number): Promise<number | null> => {
+            const usage = user.organizationId
+              ? await technicianSeatUsage(prisma, user.organizationId)
+              : null;
+            if (!usage) return null;
+            const add = addingTechnician ? usage.buyForInvite : usage.buy;
+            const agrees =
+              usage.purchased === held &&
+              (expectedSeats === undefined || expectedSeats === held) &&
+              (parsedBody.expectedUsed === undefined || parsedBody.expectedUsed === usage.used) &&
+              add > 0 &&
+              held + add === seatTotal;
+            return agrees ? add : null;
+          };
+          const orderChanged = () =>
+            apiError(request, {
+              code: "CONFLICT",
+              message:
+                "Your team or your seats changed since this page was loaded. Nothing was charged. Check the number of seats, then try again.",
+              status: 409,
+            });
 
-        // J-09: one seat subscription per business. The entitlement row holds
-        // a single subscription id and seat count, so a second checkout would
-        // bill both subscriptions while the row kept only the newer quantity.
-        // When seats are already active, raise that subscription's quantity
-        // instead; Stripe prorates the difference on the existing card.
-        if (recurringAddon.perSeat) {
-          // A paid subscription the row missed (late webhook, closed tab) must
-          // take the in-place path below, not bill a second subscription. If
-          // Stripe can't answer, the outer catch stops the purchase.
-          await syncRecurringAddonsFromStripe(customerId);
-          const existingSeats = await prisma.featureEntitlement.findUnique({
-            where: {
-              workspaceId_sku: {
-                workspaceId: workspace.id,
-                sku: recurringAddon.sku,
+          // J-09: one seat subscription per business. The entitlement row holds
+          // a single subscription id and seat count, so a second checkout would
+          // bill both subscriptions while the row kept only the newer quantity.
+          // When seats are already active, raise that subscription's quantity
+          // instead; Stripe prorates the difference on the existing card.
+          if (hold) {
+            // A paid subscription the row missed (late webhook, closed tab) must
+            // take the in-place path below, not bill a second subscription. If
+            // Stripe can't answer, the outer catch stops the purchase.
+            await syncRecurringAddonsFromStripe(customerId);
+            const existingSeats = await prisma.featureEntitlement.findUnique({
+              where: {
+                workspaceId_sku: {
+                  workspaceId,
+                  sku: recurringAddon.sku,
+                },
               },
-            },
-            select: { active: true, stripeSubscriptionId: true },
-          });
-          if (existingSeats?.stripeSubscriptionId) {
-            const seatSubscriptionId = existingSeats.stripeSubscriptionId;
-            try {
-              // "first" means that subscription is over, so a new one may be sold.
-              const answer = await oneSeatOrderAtATime(prisma, userId, async () => {
+              select: { active: true, stripeSubscriptionId: true },
+            });
+            if (existingSeats?.stripeSubscriptionId) {
+              const seatSubscriptionId = existingSeats.stripeSubscriptionId;
+              try {
                 const seatSubscription = await stripe.subscriptions.retrieve(
                   seatSubscriptionId,
                 );
@@ -442,41 +475,51 @@ export async function POST(request: NextRequest) {
                 if (live && !item)
                   throw new Error("Seat subscription has no line item");
                 if (live && item) {
+                  const current = item.quantity ?? 0;
+                  // Stripe keeps the last order's name beside its seats. A retry of
+                  // that order, its own reply or record lost, is told it went through.
+                  const requestKey = getIdempotencyKey(request);
+                  const orderName =
+                    requestKey.ok && requestKey.key
+                      ? createHash("sha256").update(requestKey.key).digest("hex")
+                      : null;
+                  if (orderName && seatSubscription.metadata?.lastSeatOrder === orderName) {
+                    return NextResponse.json({ updated: true, seats: current });
+                  }
                   // RA-8271: a repeated press (its first reply lost, sent again
                   // with a new Idempotency-Key) still carries the count the buyer
                   // saw before the first seat was added. Stripe already holds
                   // more, so nothing is charged and the buyer is told the count.
-                  const current = item.quantity ?? 0;
                   if (expectedSeats !== undefined && current !== expectedSeats) {
                     return apiError(request, {
                       code: "CONFLICT",
-                      message: `Your business already has ${current} field technician seat${current === 1 ? "" : "s"}. Nothing was charged. Check the count, then add another seat if you still need one.`,
+                      message: `Your business already has ${current} field technician seat${current === 1 ? "" : "s"}, so this press added none. An earlier press may already be in that number. Check the count, then add another seat if you still need one.`,
                       status: 409,
                     });
                   }
                   // This charges the card straight away, so there is no link to
                   // withhold afterwards. Ask again just before it.
-                  if (await foundingTrialGrantInProgress(prisma, userId, [workspace.id])) {
+                  if (await foundingTrialGrantInProgress(prisma, userId, [workspaceId])) {
                     return foundingTrialBlocked(request, "grant_in_progress");
                   }
-                  if (seatTotal !== undefined) {
-                    const add = await agreedOrder(current);
-                    if (add === null) return orderChanged();
-                    quantity = add;
-                  }
-                  const seats = current + quantity;
-                  const requestKey = getIdempotencyKey(request);
-                  await stripe.subscriptions.update(
-                    seatSubscription.id,
-                    {
-                      items: [{ id: item.id, quantity: seats }],
-                      proration_behavior: "create_prorations",
-                    },
-                    requestKey.ok && requestKey.key
-                      ? {
-                          idempotencyKey: `addon-seats:${userId}:${requestKey.key}`,
-                        }
-                      : undefined,
+                  const add = await agreedOrder(current);
+                  if (add === null) return orderChanged();
+                  const seats = current + add;
+                  await hold.charge(() =>
+                    stripe.subscriptions.update(
+                      seatSubscription.id,
+                      {
+                        items: [{ id: item.id, quantity: seats }],
+                        proration_behavior: "create_prorations",
+                        ...(orderName ? { metadata: { lastSeatOrder: orderName } } : {}),
+                      },
+                      {
+                        ...SEAT_ORDER_STRIPE_LIMITS,
+                        ...(requestKey.ok && requestKey.key
+                          ? { idempotencyKey: `addon-seats:${userId}:${requestKey.key}` }
+                          : {}),
+                      },
+                    ),
                   );
                   // The customer.subscription.updated webhook writes the same count;
                   // write it now so the new seat is usable without waiting for it.
@@ -488,7 +531,7 @@ export async function POST(request: NextRequest) {
                     // that was raised; another one's seat count is not ours.
                     await prisma.featureEntitlement.updateMany({
                       where: {
-                        workspaceId: workspace.id,
+                        workspaceId,
                         sku: recurringAddon.sku,
                         stripeSubscriptionId: seatSubscription.id,
                       },
@@ -499,194 +542,183 @@ export async function POST(request: NextRequest) {
                       route: "/api/addons/checkout",
                       stage: "seat-row-write-after-stripe-raise",
                       userId,
-                      workspaceId: workspace.id,
+                      workspaceId,
                       stripeSubscriptionId: seatSubscription.id,
                     });
                   }
                   await track(userId, "seat_granted", {
-                    workspaceId: workspace.id,
+                    workspaceId,
                     seats,
                   });
                   return NextResponse.json({ updated: true, seats });
                 }
-                return "first" as const;
+                // That subscription is over, so a new one may be sold below.
+              } catch (stripeError) {
+                return fromException(request, stripeError, {
+                  stage: "stripe-seat-quantity-update",
+                  context: {
+                    userId,
+                    workspaceId,
+                    stripeSubscriptionId: existingSeats.stripeSubscriptionId,
+                  },
+                });
+              }
+            }
+          }
+
+          try {
+            if (hold) {
+              const add = await agreedOrder(0);
+              if (add === null) return orderChanged();
+              quantity = add;
+            }
+
+            // Two open seat sessions could both complete and bill two
+            // subscriptions, and this flow sends owners back and forth to Stripe.
+            if (recurringAddon.perSeat) {
+              const open = await stripe.checkout.sessions.list({
+                customer: customerId,
+                status: "open",
+                limit: 100,
               });
-              if (answer === null) {
+              for (const stale of open.data) {
+                if (stale.metadata?.sku === recurringAddon.sku) {
+                  await stripe.checkout.sessions.expire(stale.id);
+                }
+              }
+              // One paid since the count was read is in neither list. No other link
+              // can be paid now, so this count is the one the order is made against.
+              await syncRecurringAddonsFromStripe(customerId);
+              if ((await agreedOrder(0)) !== quantity) return orderChanged();
+              await hold?.renew();
+            }
+
+            const returnUrls = seatReturnUrls(
+              baseUrl,
+              addonKey,
+              checkoutReturn.target,
+            );
+            const checkoutSession = await stripe.checkout.sessions.create({
+              mode: "subscription",
+              payment_method_types: ["card"],
+              customer: customerId,
+              line_items: [
+                {
+                  price_data: {
+                    currency: recurringAddon.currency.toLowerCase(),
+                    unit_amount: Math.round(recurringAddon.amount * 100),
+                    // GST-inclusive (AU convention) — Stripe Tax breaks out the
+                    // 10% GST component rather than adding it on top of the price.
+                    tax_behavior: "inclusive" as const,
+                    recurring: { interval: recurringAddon.interval },
+                    product_data: {
+                      name: recurringAddon.name,
+                      metadata: {
+                        sku: recurringAddon.sku,
+                        addonKey,
+                      },
+                    },
+                  },
+                  quantity,
+                },
+              ],
+              success_url: returnUrls.successUrl,
+              cancel_url: returnUrls.cancelUrl,
+              // Propagates onto the created Subscription so the webhook's
+              // customer.subscription.* handlers can identify this add-on and
+              // toggle the entitlement without touching the base-plan fields.
+              subscription_data: {
+                metadata: {
+                  type: recurringAddon.subscriptionType,
+                  sku: recurringAddon.sku,
+                  workspaceId,
+                  userId: userId,
+                },
+              },
+              metadata: {
+                userId: userId,
+                addonKey: addonKey,
+                sku: recurringAddon.sku,
+                workspaceId,
+                type: "addon_subscription",
+              },
+              // AU GST compliance — same as the one-time path.
+              automatic_tax: { enabled: true },
+              tax_id_collection: { enabled: true },
+              customer_update: { name: "auto", address: "auto" },
+            }, hold ? SEAT_ORDER_STRIPE_LIMITS : undefined);
+            made(checkoutSession.id);
+
+            // RA-7721 — a Founding Trial grant may have started or landed while
+            // this request was between the check above and here. Check again now
+            // the session exists: if so, the link is never handed out, so nobody
+            // can pay it. A session created before the grant took its hold is
+            // found by the grant's own second Stripe check instead.
+            const blockNow = await foundingTrialAddonBlock(
+              prisma,
+              workspaceId,
+              recurringAddon.sku,
+            );
+            if (blockNow) {
+              return foundingTrialBlocked(request, blockNow);
+            }
+
+            if (recurringAddon.perSeat) {
+              // Two clicks can both pass the list above, and different clicks carry
+              // different idempotency keys. Each request lists again now its session
+              // exists, so at least one sees the other, and both keep the newest.
+              // Exactly one link stays payable. The loser never takes the winner's
+              // link: it may be for a different seat count, so it asks for a retry.
+              const open = await stripe.checkout.sessions.list({
+                customer: customerId,
+                status: "open",
+                limit: 100,
+              });
+              const rivals = open.data.filter(
+                (other) =>
+                  other.metadata?.sku === recurringAddon.sku &&
+                  other.id !== checkoutSession.id,
+              );
+              const payable = [checkoutSession, ...rivals].reduce((newest, other) =>
+                other.created > newest.created ||
+                (other.created === newest.created && other.id > newest.id)
+                  ? other
+                  : newest,
+              );
+              // This request's own session, if it lost, is closed by the guard.
+              for (const other of rivals) {
+                if (other.id !== payable.id) {
+                  await stripe.checkout.sessions.expire(other.id);
+                }
+              }
+              if (payable.id !== checkoutSession.id) {
                 return apiError(request, {
                   code: "CONFLICT",
                   message:
-                    "Another seat order for your business is going through. This one was not made. Wait a moment, then check the number of seats.",
+                    "Another seat checkout has just started for this business. Please try again.",
                   status: 409,
                 });
               }
-              if (answer !== "first") return answer;
-            } catch (stripeError) {
-              return fromException(request, stripeError, {
-                stage: "stripe-seat-quantity-update",
-                context: {
-                  userId,
-                  workspaceId: workspace.id,
-                  stripeSubscriptionId: existingSeats.stripeSubscriptionId,
-                },
+              await track(userId, "seat_checkout_started", {
+                workspaceId,
+                stripeSessionId: checkoutSession.id,
               });
             }
-          }
-        }
 
-        try {
-          if (recurringAddon.perSeat && seatTotal !== undefined) {
-            const add = await agreedOrder(0);
-            if (add === null) return orderChanged();
-            quantity = add;
-          } else if (recurringAddon.perSeat && user.organizationId) {
-            // A page from before the button named a total. It said one number, so
-            // an order that has to be for another is not made.
-            const needed = await seatsNeededToBuy(
-              prisma,
-              user.organizationId,
-              quantity,
-              { addingTechnician },
-            );
-            if (needed !== quantity || (expectedSeats ?? 0) !== 0) return orderChanged();
-          }
-
-          // Two open seat sessions could both complete and bill two
-          // subscriptions, and this flow sends owners back and forth to Stripe.
-          if (recurringAddon.perSeat) {
-            const open = await stripe.checkout.sessions.list({
-              customer: customerId,
-              status: "open",
-              limit: 100,
+            return NextResponse.json({
+              sessionId: checkoutSession.id,
+              url: checkoutSession.url,
             });
-            for (const stale of open.data) {
-              if (stale.metadata?.sku === recurringAddon.sku) {
-                await stripe.checkout.sessions.expire(stale.id);
-              }
-            }
-          }
-
-          const returnUrls = seatReturnUrls(
-            baseUrl,
-            addonKey,
-            checkoutReturn.target,
-          );
-          const checkoutSession = await stripe.checkout.sessions.create({
-            mode: "subscription",
-            payment_method_types: ["card"],
-            customer: customerId,
-            line_items: [
-              {
-                price_data: {
-                  currency: recurringAddon.currency.toLowerCase(),
-                  unit_amount: Math.round(recurringAddon.amount * 100),
-                  // GST-inclusive (AU convention) — Stripe Tax breaks out the
-                  // 10% GST component rather than adding it on top of the price.
-                  tax_behavior: "inclusive" as const,
-                  recurring: { interval: recurringAddon.interval },
-                  product_data: {
-                    name: recurringAddon.name,
-                    metadata: {
-                      sku: recurringAddon.sku,
-                      addonKey,
-                    },
-                  },
-                },
-                quantity,
-              },
-            ],
-            success_url: returnUrls.successUrl,
-            cancel_url: returnUrls.cancelUrl,
-            // Propagates onto the created Subscription so the webhook's
-            // customer.subscription.* handlers can identify this add-on and
-            // toggle the entitlement without touching the base-plan fields.
-            subscription_data: {
-              metadata: {
-                type: recurringAddon.subscriptionType,
-                sku: recurringAddon.sku,
-                workspaceId: workspace.id,
-                userId: userId,
-              },
-            },
-            metadata: {
-              userId: userId,
-              addonKey: addonKey,
-              sku: recurringAddon.sku,
-              workspaceId: workspace.id,
-              type: "addon_subscription",
-            },
-            // AU GST compliance — same as the one-time path.
-            automatic_tax: { enabled: true },
-            tax_id_collection: { enabled: true },
-            customer_update: { name: "auto", address: "auto" },
-          });
-          made(checkoutSession.id);
-
-          // RA-7721 — a Founding Trial grant may have started or landed while
-          // this request was between the check above and here. Check again now
-          // the session exists: if so, the link is never handed out, so nobody
-          // can pay it. A session created before the grant took its hold is
-          // found by the grant's own second Stripe check instead.
-          const blockNow = await foundingTrialAddonBlock(
-            prisma,
-            workspace.id,
-            recurringAddon.sku,
-          );
-          if (blockNow) {
-            return foundingTrialBlocked(request, blockNow);
-          }
-
-          if (recurringAddon.perSeat) {
-            // Two clicks can both pass the list above, and different clicks carry
-            // different idempotency keys. Each request lists again now its session
-            // exists, so at least one sees the other, and both keep the newest.
-            // Exactly one link stays payable. The loser never takes the winner's
-            // link: it may be for a different seat count, so it asks for a retry.
-            const open = await stripe.checkout.sessions.list({
-              customer: customerId,
-              status: "open",
-              limit: 100,
-            });
-            const rivals = open.data.filter(
-              (other) =>
-                other.metadata?.sku === recurringAddon.sku &&
-                other.id !== checkoutSession.id,
-            );
-            const payable = [checkoutSession, ...rivals].reduce((newest, other) =>
-              other.created > newest.created ||
-              (other.created === newest.created && other.id > newest.id)
-                ? other
-                : newest,
-            );
-            // This request's own session, if it lost, is closed by the guard.
-            for (const other of rivals) {
-              if (other.id !== payable.id) {
-                await stripe.checkout.sessions.expire(other.id);
-              }
-            }
-            if (payable.id !== checkoutSession.id) {
-              return apiError(request, {
-                code: "CONFLICT",
-                message:
-                  "Another seat checkout has just started for this business. Please try again.",
-                status: 409,
-              });
-            }
-            await track(userId, "seat_checkout_started", {
-              workspaceId: workspace.id,
-              stripeSessionId: checkoutSession.id,
+          } catch (stripeError) {
+            return fromException(request, stripeError, {
+              stage: "stripe-checkout-create",
+              context: { userId, workspaceId },
             });
           }
-
-          return NextResponse.json({
-            sessionId: checkoutSession.id,
-            url: checkoutSession.url,
-          });
-        } catch (stripeError) {
-          return fromException(request, stripeError, {
-            stage: "stripe-checkout-create",
-            context: { userId, workspaceId: workspace.id },
-          });
-        }
+        };
+        if (!recurringAddon.perSeat) return sell();
+        const answer = await oneSeatOrderAtATime(prisma, userId, sell);
+        return answer ?? seatOrderGoingThrough(request);
       }
 
       // One-time report-pack path — `addon` is guaranteed defined here (the

@@ -215,7 +215,7 @@ export default function TeamPage() {
   // RA-8667: one place on this page sells a technician seat at a time, so the
   // owner never sees two seat purchase controls. The invite form's seat panel
   // wins while it is on screen: its seat (addingTechnician) also covers a
-  // technician whose free trial seat ended (seatsNeededToBuy), and it keeps
+  // technician whose free trial seat ended (technicianSeatUsage), and it keeps
   // the invite draft. Then the trial seat panel, then the pack offer.
   const inviteSells = seatLimitHit && showInviteForm && canInvite;
   const seatSeller: "invite" | "trial" | "offer" = inviteSells

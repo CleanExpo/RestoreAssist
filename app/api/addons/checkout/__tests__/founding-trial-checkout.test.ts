@@ -39,11 +39,11 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    // One seat order at a time: the lock is free.
-    $transaction: vi.fn(async (run: (tx: unknown) => unknown) => run({ $queryRaw: async () => [{ taken: true }] })),
     user: { findUnique: vi.fn(), update: vi.fn() },
     featureEntitlement: { findUnique: vi.fn(), update: vi.fn() },
-    idempotencyRecord: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null) },
+    idempotencyRecord: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null),
+      // No other seat order is going through.
+      createMany: async () => ({ count: 1 }), updateMany: async () => ({ count: 1 }), deleteMany: async () => ({ count: 1 }) },
     workspace: { findMany: vi.fn(async () => [{ id: "ws_9" }]), findFirst: vi.fn(async () => ({ id: "ws_9" })) },
   },
 }));
@@ -56,6 +56,10 @@ vi.mock("@/lib/billing/fulfill-recurring-addon", async (importOriginal) => ({
   syncRecurringAddonsFromStripe: vi.fn(async () => undefined),
 }));
 
+vi.mock("@/lib/billing/technician-seats", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  technicianSeatUsage: vi.fn(async () => ({ purchased: 0, used: 1, buy: 1, buyForInvite: 1 })),
+}));
 vi.mock("@/lib/workspace/provider-connections", () => ({
   getWorkspaceForUser: vi.fn(),
 }));
@@ -88,6 +92,7 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
       subscriptionStatus: "ACTIVE",
       stripeCustomerId: "cus_1",
       subscriptionId: "sub_base_1",
+      organizationId: "org_1",
     } as never);
     vi.mocked(getWorkspaceForUser).mockResolvedValue({
       id: "ws_9",
@@ -107,7 +112,7 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
         stripeSubscriptionId: null,
         stripePriceId: "complimentary:founding-trial",
       } as never);
-      const res = await POST(makeRequest({ addonKey, quantity: 1 }));
+      const res = await POST(makeRequest({ addonKey, quantity: 1, seatTotal: 1 }));
       expect(res.status).toBe(409);
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
       expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
@@ -186,7 +191,7 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
   it("replays a saved link as it is, and touches nothing in Stripe", async () => {
     const saved = { sessionId: "cs_saved", url: "https://checkout.stripe.com/saved" };
     vi.mocked(withIdempotency).mockResolvedValueOnce(NextResponse.json(saved));
-    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1 }));
+    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1, seatTotal: 1 }));
     expect(await res.json()).toEqual(saved);
     expect(stripeMock.checkout.sessions.expire).not.toHaveBeenCalled();
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
@@ -195,8 +200,8 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
   it("a first seat purchase that sets up the business is saved where its retry looks", async () => {
     vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
     vi.mocked(getWorkspaceForUser).mockResolvedValueOnce(null);
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1 }));
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1 }));
+    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1, seatTotal: 1 }));
+    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1, seatTotal: 1 }));
     expect(vi.mocked(withIdempotency).mock.calls.map((c) => c[1])).toEqual(["u1", "u1"]);
   });
 
@@ -234,7 +239,7 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
       status: "active",
       items: { data: [{ id: "si_1", quantity: 1 }] },
     });
-    expect((await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1 }))).status).toBe(409);
+    expect((await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1, seatTotal: 1 }))).status).toBe(409);
     expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
   });
 
@@ -306,7 +311,7 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
       "%s: withholds the payment link, answers 409 and expires the session",
       async (addonKey) => {
         stripeMock.checkout.sessions.expire.mockResolvedValue({});
-        const res = await POST(makeRequest({ addonKey, quantity: 1 }));
+        const res = await POST(makeRequest({ addonKey, quantity: 1, seatTotal: 1 }));
         expect(stripeMock.checkout.sessions.create).toHaveBeenCalledTimes(1);
         expect(res.status).toBe(409);
         expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
@@ -432,7 +437,7 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
             subscriptions: { list: () => iter(() => subs) },
           };
 
-          const pendingCheckout = POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1 }));
+          const pendingCheckout = POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1, seatTotal: 1 }));
           await stalled;
           const pendingGrant = runFoundingTrialGrant({ db: db as never, stripe: stripe as never, organizationId: "org_1", apply: true });
           await vi.advanceTimersByTimeAsync(stall + 1_000);

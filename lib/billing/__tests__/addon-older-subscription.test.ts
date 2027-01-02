@@ -521,3 +521,43 @@ describe("a refused subscription is not reported as switched on", () => {
     });
   });
 });
+
+describe("a seat count that arrives late", () => {
+  const seats = (quantity: number, status: Stripe.Subscription.Status = "active") => {
+    const held = sub("sub_seats", status, 100, "TECHNICIAN_SEATS");
+    held.items.data[0].quantity = quantity;
+    return held;
+  };
+  beforeEach(() => {
+    db.row = rowOn("sub_seats", { sku: "TECHNICIAN_SEATS", seats: 3 });
+  });
+
+  it("does not lower a count just paid for", async () => {
+    stripeHolds(seats(3));
+    await applyRecurringAddonSubscription(seats(1));
+    expect(db.row?.seats).toBe(3);
+  });
+
+  it("takes a count that really changed", async () => {
+    stripeHolds(seats(5));
+    await applyRecurringAddonSubscription(seats(5));
+    expect(db.row?.seats).toBe(5);
+  });
+
+  it("asks Stripe again when seats are bought while it is being read", async () => {
+    stripeApi.subscriptions.retrieve
+      .mockImplementationOnce(async () => {
+        put({ seats: 6 }); // checkout saves its own count in between
+        return seats(2);
+      })
+      .mockResolvedValue(seats(6));
+    await applyRecurringAddonSubscription(seats(1));
+    expect(db.row?.seats).toBe(6);
+  });
+
+  it("leaves the ending to its own event", async () => {
+    stripeHolds(seats(1, "canceled"));
+    await applyRecurringAddonSubscription(seats(1));
+    expect(db.row).toMatchObject({ active: true, seats: 3 });
+  });
+});

@@ -626,14 +626,13 @@ export const authOptions: NextAuthOptions = {
             : notTheirWizard
               ? new Date(0).toISOString()
               : null;
-          // Read on every refresh, so paying unlocks without a new sign-in. A
-          // database blip keeps the last answer rather than locking or freeing.
+          // Read on every refresh, so paying unlocks without a new sign-in. One
+          // failed read is tried again; a longer outage keeps the last answer rather than locking or freeing.
           if (token.role === "USER" && userWithOrg?.organizationId) {
+            const organizationId = userWithOrg.organizationId;
+            const readLock = () => isTrialSeatLocked(prisma, organizationId);
             try {
-              (token as any).seatLocked = await isTrialSeatLocked(
-                prisma,
-                userWithOrg.organizationId,
-              );
+              (token as any).seatLocked = await readLock().catch(readLock);
             } catch {
               (token as any).seatLocked = (token as any).seatLocked ?? false;
             }

@@ -1115,6 +1115,48 @@ describe("AddonCardDeck (RA-8271)", () => {
     ]);
   });
 
+  it("leaves the seats in use as they are when an old order is answered again and the next read fails", async () => {
+    let reads = 0;
+    let lost = true;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/addons/catalog") {
+        reads += 1;
+        // Seats were bought in another tab after the lost order: five are held.
+        return reads <= 2
+          ? { ok: true, status: 200, json: async () => seatCatalog(reads === 1 ? 2 : 5) }
+          : { ok: false, status: 500, json: async () => ({}) };
+      }
+      if (lost) throw new TypeError("Failed to fetch");
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "Idempotent-Replayed": "true" }),
+        json: async () => ({ updated: true, seats: 3 }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock as never);
+    render(<AddonCardDeck />);
+    const card = await screen.findByTestId("addon-card-TECHNICIAN_SEATS");
+    fireEvent.click(within(card).getByRole("button", { name: "Add a seat" }));
+    await within(card).findByText(/1 of 5 seats in use/);
+    lost = false;
+    fireEvent.click(within(card).getByRole("button", { name: "Add a seat" }));
+    await within(card).findByText(/It brought you to 3 field technician seats.*Refresh the page/);
+    expect(within(card).getByText(/1 of 5 seats in use/)).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Add a seat" })).toBeDisabled();
+  });
+
+  it("sells no seat when the page has no seat numbers to order from", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ...seatCatalog(1), technicianSeats: null }),
+    })) as never);
+    render(<AddonCardDeck />);
+    const card = await screen.findByTestId("addon-card-TECHNICIAN_SEATS");
+    expect(within(card).getByRole("button", { name: "Add a seat" })).toBeDisabled();
+  });
+
   it("RA-8271: a seat press sends the shown count; a retry with the same key sends the same count", async () => {
     let purchased = 2;
     const replies: Array<Record<string, unknown> | Error> = [

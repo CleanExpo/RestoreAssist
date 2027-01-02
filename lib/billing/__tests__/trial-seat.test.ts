@@ -4,7 +4,6 @@ import {
   TechnicianSeatLimitReached,
   assertTechnicianSeatAvailable,
   isTrialSeatLocked,
-  seatsNeededToBuy,
   technicianSeatUsage,
 } from "../technician-seats";
 
@@ -176,14 +175,12 @@ describe("the 15-day free trial seat", () => {
 
   it("a first purchase covers everyone the free seat was covering, plus the new one", async () => {
     const during = fakeDb({ owner: onTrial(5), row: marker, members: 1 });
-    expect(await seatsNeededToBuy(during, "org", 1)).toBe(2);
+    expect((await technicianSeatUsage(during, "org")).buy).toBe(2);
     const afterLock = fakeDb({ owner: onTrial(16), row: marker, members: 1 });
-    expect(await seatsNeededToBuy(afterLock, "org", 1)).toBe(1);
+    expect((await technicianSeatUsage(afterLock, "org")).buy).toBe(1);
     const noMarker = fakeDb({ owner: onTrial(5), members: 0 });
-    expect(await seatsNeededToBuy(noMarker, "org", 1)).toBe(1);
+    expect((await technicianSeatUsage(noMarker, "org")).buy).toBe(1);
     // After day 15, paying to invite one more must also cover the locked technician.
-    expect(
-      await seatsNeededToBuy(afterLock, "org", 1, { addingTechnician: true }),
-    ).toBe(2);
+    expect((await technicianSeatUsage(afterLock, "org")).buyForInvite).toBe(2);
   });
 });

@@ -59,7 +59,7 @@ describe("Founding Trial emails", () => {
   });
 
   it.each(["silent", "early", "ended"] as const)("tells a business closed as %s that technicians need paid seats", (why) => {
-    expect(trialClosedEmail(ctx, why).text).toContain("each of them needs a paid technician seat to keep working");
+    expect(trialClosedEmail(ctx, why).text).toContain("each of them needs a paid technician seat to keep working. Choose a plan first, then add the seats");
   });
 
   it("gives every email a way to turn them off", () => {

@@ -13,7 +13,8 @@ import type Stripe from "stripe";
 
 vi.mock("@/lib/stripe", () => ({ stripe: {} }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { featureEntitlement: { upsert: vi.fn() } },
+  // No row yet: a first purchase.
+  prisma: { featureEntitlement: { upsert: vi.fn(), findUnique: async () => null } },
 }));
 
 import { prisma } from "@/lib/prisma";

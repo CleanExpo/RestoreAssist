@@ -17,7 +17,7 @@
  */
 
 import type Stripe from "stripe";
-import { Prisma } from "@prisma/client";
+import { Prisma, type AddonSku } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
 import {
@@ -134,6 +134,41 @@ async function handOverToRunningAddon(
   });
 }
 
+/**
+ * A seat count that arrives for the running subscription the row already holds. The
+ * event or list can be older than the row, so a different count is asked of Stripe
+ * again, and the write needs the row unchanged since before that. Without this a late
+ * event lowers a count just paid for, and locks technicians who have a seat.
+ *
+ * @returns false when the row is not this subscription's, so the general write decides.
+ */
+async function refreshHeldSeats(
+  workspaceId: string,
+  sku: AddonSku,
+  subscription: Stripe.Subscription,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const row = await prisma.featureEntitlement.findUnique({
+      where: { workspaceId_sku: { workspaceId, sku } },
+      select: { active: true, seats: true, stripeSubscriptionId: true, updatedAt: true },
+    });
+    if (!row?.active || row.stripeSubscriptionId !== subscription.id) return false;
+    let values = entitlementValues(subscription, true);
+    if (row.seats !== values.seats) {
+      const now = await stripe.subscriptions.retrieve(subscription.id);
+      // It has ended since; that event writes the ending.
+      if (!isRunningAddon(now)) return true;
+      values = entitlementValues(now, true);
+    }
+    const { count } = await prisma.featureEntitlement.updateMany({
+      where: { workspaceId, sku, active: true, stripeSubscriptionId: subscription.id, updatedAt: row.updatedAt },
+      data: values,
+    });
+    if (count === 1) return true;
+  }
+  throw new Error("seat count kept changing while Stripe was being read; retry the delivery");
+}
+
 /** The guarded write. The sync calls it directly: it applies running ones last. */
 async function writeAddonEntitlement(
   subscription: Stripe.Subscription,
@@ -235,6 +270,9 @@ async function writeAddonEntitlement(
     }
     return "written";
   }
+
+  if (descriptor.perSeat && (await refreshHeldSeats(workspaceId, descriptor.sku, subscription)))
+    return "written";
 
   // RA-7721 — a Founding Trial grant is free and stays free: never overwrite a
   // complimentary row (a checkout opened before the grant, or any later

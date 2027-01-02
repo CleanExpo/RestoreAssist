@@ -39,6 +39,7 @@ const catalog = withServerVerdicts({
     },
   ],
   owned: ["VOICE"],
+  technicianSeats: { purchased: 0, used: 1, buy: 1 },
 });
 
 beforeEach(() => {
@@ -110,7 +111,13 @@ describe("AddonsClient", () => {
         expect.objectContaining({
           method: "POST",
           // RA-8466: a checkout started here returns here.
-          body: JSON.stringify({ addonKey: "TECHNICIAN_SEATS", returnTo: "addons" }),
+          body: JSON.stringify({
+            addonKey: "TECHNICIAN_SEATS",
+            expectedSeats: 0,
+            seatTotal: 1,
+            expectedUsed: 1,
+            returnTo: "addons",
+          }),
         }),
       ),
     );
