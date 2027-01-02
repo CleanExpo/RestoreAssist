@@ -19,7 +19,10 @@ const db = vi.hoisted(() => ({
       trialEndsAt: new Date("2026-11-15T00:00:00Z"),
       createdAt: new Date("2026-11-01T00:00:00Z"),
     })),
+    count: vi.fn(async () => 1),
   },
+  userInvite: { count: vi.fn(async () => 0) },
+  foundingTrialEnrolment: { findFirst: vi.fn(async () => null) },
   featureEntitlement: {
     findUnique: vi.fn(async () => db.row),
     updateMany: vi.fn(

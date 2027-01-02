@@ -4,7 +4,7 @@ vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    featureEntitlement: { findMany: vi.fn() },
+    featureEntitlement: { findMany: vi.fn(), findFirst: vi.fn() },
     user: { findUnique: vi.fn().mockResolvedValue({ organizationId: "org1" }) },
     // Trial full plan (founder ruling 30/11/2026): the catalogue reads the
     // workspace owner's plan. Default: a paid (non-trial) owner, set below.
@@ -13,6 +13,7 @@ vi.mock("@/lib/prisma", () => ({
 }));
 vi.mock("@/lib/billing/technician-seats", () => ({
   technicianSeatUsage: vi.fn().mockResolvedValue({ purchased: 2, used: 1 }),
+  seatWorkspaceFor: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("@/lib/workspace/provider-connections", () => ({
   getWorkspaceForUser: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock("@/lib/organization-credits", () => ({
 
 import { GET } from "../route";
 import { getServerSession } from "next-auth";
+import { seatWorkspaceFor } from "@/lib/billing/technician-seats";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { getEntitlementWorkspaceForUser } from "@/lib/entitlements";
@@ -145,6 +147,17 @@ describe("GET /api/addons/catalog", () => {
         where: expect.objectContaining({ workspaceId: "ws-owner" }),
       }),
     );
+  });
+
+  it("shows the seats paid for on another of the owner's workspaces, as checkout does", async () => {
+    mockSession.mockResolvedValue({ user: { id: "u1" } });
+    mockGetWorkspace.mockResolvedValue({ id: "ws-old", name: "Old" });
+    mockFindMany.mockResolvedValue([{ sku: "VOICE" }]);
+    vi.mocked(seatWorkspaceFor).mockResolvedValueOnce({ id: "ws-paid" });
+    vi.mocked(prisma.featureEntitlement.findFirst).mockResolvedValueOnce({ sku: "TECHNICIAN_SEATS", stripePriceId: "price_x", stripeSubscriptionId: "sub_x" } as never);
+    const json = await (await GET(req())).json();
+    expect(json.owned).toEqual(["VOICE", "TECHNICIAN_SEATS"]);
+    expect(json.access.TECHNICIAN_SEATS.holding).toBe("paid");
   });
 
   describe("RA-8466: per-card label and action", () => {

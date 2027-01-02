@@ -1,4 +1,4 @@
-import { isTrialSeatLocked } from "@/lib/billing/technician-seats";
+import { technicianSeatUsage } from "@/lib/billing/technician-seats";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
@@ -78,12 +78,18 @@ export async function GET(request: NextRequest) {
       take: 500, // CLAUDE.md rule 4
     });
 
-    // The owner's way to pay once the free trial seat has ended.
-    const seatPaymentDue =
-      currentUser.role === "ADMIN" &&
-      (await isTrialSeatLocked(prisma, currentUser.organizationId));
+    // The owner's way to pay when technicians can't work, and why they can't.
+    const seats =
+      currentUser.role === "ADMIN"
+        ? await technicianSeatUsage(prisma, currentUser.organizationId)
+        : null;
 
-    return NextResponse.json({ members, seatPaymentDue });
+    return NextResponse.json({
+      members,
+      seatPaymentDue: seats !== null && seats.locked !== null,
+      seatLock: seats?.locked ?? null,
+      seatsShort: seats?.short ?? 0,
+    });
   } catch (err) {
     return fromException(request, err, { stage: "team-members-get" });
   }

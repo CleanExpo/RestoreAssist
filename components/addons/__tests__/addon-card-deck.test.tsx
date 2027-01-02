@@ -1024,6 +1024,24 @@ describe("AddonCardDeck (RA-8271)", () => {
       .filter(([u]) => u === "/api/addons/checkout")
       .map(([, init]) => JSON.parse((init as { body: string }).body));
 
+  it("names and sends every seat a closed trial is short of, since it is charged at once", async () => {
+    const body = seatCatalog(1);
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url === "/api/addons/catalog"
+          ? { ...body, technicianSeats: { purchased: 1, free: 0, used: 3, short: 2, locked: "too_few" } }
+          : { updated: true, seats: 3 },
+    }));
+    vi.stubGlobal("fetch", fetchMock as never);
+    render(<AddonCardDeck />);
+    const card = await screen.findByTestId("addon-card-TECHNICIAN_SEATS");
+    fireEvent.click(within(card).getByRole("button", { name: "Add 2 seats" }));
+    expect(await within(card).findByText(/Seats added. You now have 3/)).toBeInTheDocument();
+    expect(sentBodies(fetchMock)).toEqual([{ addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, quantity: 2 }]);
+  });
+
   it("RA-8271: a seat press sends the shown count; a retry with the same key sends the same count", async () => {
     let purchased = 2;
     const replies: Array<Record<string, unknown> | Error> = [

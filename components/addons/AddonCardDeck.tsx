@@ -20,6 +20,7 @@ import {
   isFinalCheckoutAnswer,
   parseCheckoutReply,
 } from "@/lib/billing/checkout-return";
+import type { SeatLock } from "@/lib/billing/technician-seats";
 import BillingGate from "@/components/capacitor/BillingGate";
 import {
   ADDON_LABEL_TEXT,
@@ -52,6 +53,12 @@ export interface SeatUse {
   used: number;
   /** On a current trial every technician fits (lib/billing/trial-full-plan.ts). */
   unlimited?: boolean;
+  /** How many seats the first purchase is for. */
+  buy?: number;
+  /** Technicians beyond the seats already paid for, which the button adds. */
+  short?: number;
+  /** Why technicians can't work, when they can't. */
+  locked?: SeatLock | null;
 }
 
 /**
@@ -60,14 +67,15 @@ export interface SeatUse {
  * seats held (a trial seat that ended, or technicians from before seats were
  * enforced); then the line says how many seats are needed, never "1 of 0".
  */
-export function seatUseLine({ purchased, free = 0, used, unlimited }: SeatUse): string {
+export function seatUseLine({ purchased, free = 0, used, unlimited, buy, locked }: SeatUse): string {
   if (unlimited) {
     return `${used} technician${used === 1 ? "" : "s"}, unlimited seats free during your trial`;
   }
   const held = purchased + free;
   const needed = used - held;
   if (held === 0 && needed > 0) {
-    return `No seats held, ${needed} seat${needed === 1 ? "" : "s"} needed`;
+    const unpaid = locked === "not_paid" ? " If your card was declined, pay the invoice in Subscription settings." : "";
+    return `No seats held, ${needed} seat${needed === 1 ? "" : "s"} needed${unpaid && "."}${unpaid}`;
   }
   const trial =
     free === 0
@@ -75,7 +83,9 @@ export function seatUseLine({ purchased, free = 0, used, unlimited }: SeatUse): 
       : purchased === 0
         ? " (free trial seat)"
         : " (1 is the free trial seat)";
-  const more = needed > 0 ? `, ${needed} more needed` : "";
+  // Buying replaces the free seat, so the first purchase is for more than are missing.
+  const total = free > 0 && buy !== undefined && buy !== needed ? ` (your first purchase is for ${buy})` : "";
+  const more = needed > 0 ? `, ${needed} more needed${total}` : "";
   return `${Math.min(used, held)} of ${held} seat${held === 1 ? "" : "s"} in use${trial}${more}`;
 }
 
@@ -252,6 +262,8 @@ type PendingKey = {
    * the count of the first press, not a re-read one.
    */
   expectedSeats?: number;
+  /** How many seats the button said it adds, when more than one. Kept as above. */
+  quantity?: number;
   /**
    * RA-8466: where the checkout returns. Kept with the key for the same
    * reason as the seat count: a retry must resend the first press's body.
@@ -286,6 +298,7 @@ function readPendingKey(slot: string): PendingKey | null {
     ...(typeof e.expectedSeats === "number"
       ? { expectedSeats: e.expectedSeats }
       : {}),
+    ...(typeof e.quantity === "number" ? { quantity: e.quantity } : {}),
     ...(e.returnTo === "setup" || e.returnTo === "addons"
       ? { returnTo: e.returnTo }
       : {}),
@@ -451,6 +464,7 @@ function AddonCardDeckContent({
       unresolved: false,
       attempt,
       ...(seatPack && seats ? { expectedSeats: seats.purchased } : {}),
+      ...(seatPack && seats?.short && seats.short > 1 ? { quantity: seats.short } : {}),
       ...(returnTo ? { returnTo } : {}),
     };
     writePendingKey(slot, { ...pending, unresolved: true, attempt });
@@ -466,6 +480,7 @@ function AddonCardDeckContent({
           ...(pending.expectedSeats !== undefined
             ? { expectedSeats: pending.expectedSeats }
             : {}),
+          ...(pending.quantity !== undefined ? { quantity: pending.quantity } : {}),
           ...(pending.returnTo ? { returnTo: pending.returnTo } : {}),
         }),
       });
@@ -498,7 +513,7 @@ function AddonCardDeckContent({
             used: prev?.used ?? 0,
           }));
           setNotice(sku, {
-            text: `Seat added. You now have ${reply.seats} field technician seat${reply.seats === 1 ? "" : "s"}.`,
+            text: `${(pending.quantity ?? 1) > 1 ? "Seats" : "Seat"} added. You now have ${reply.seats} field technician seat${reply.seats === 1 ? "" : "s"}.`,
           });
           break;
         case "needsPlan":
@@ -595,7 +610,9 @@ function AddonCardDeckContent({
     const notice = notices[addon.sku];
     const busy = buying === addon.sku;
     const control = addonControl(cardState);
-    const addLabel = cardState.action === "add_seat" ? "Add a seat" : "Add pack";
+    const short = addon.perSeat ? (seats?.short ?? 0) : 0;
+    const addLabel =
+      cardState.action !== "add_seat" ? "Add pack" : short > 1 ? `Add ${short} seats` : "Add a seat";
     return (
       <>
         {control === "manage" ? (

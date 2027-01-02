@@ -29,7 +29,8 @@ import {
   ADDON_PREVIEW_COOKIE,
   ADDON_PREVIEW_MAX_AGE_SECONDS,
 } from "@/lib/billing/addon-preview-guard";
-import { technicianSeatUsage } from "@/lib/billing/technician-seats";
+import { seatWorkspaceFor, technicianSeatUsage } from "@/lib/billing/technician-seats";
+import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
 import { getOrganizationOwner } from "@/lib/organization-credits";
 import { addonCheckoutHasWorkspace } from "@/lib/billing/addon-checkout-workspace";
 import { canOpenDashboardPage } from "@/lib/auth/dashboard-page-access";
@@ -100,11 +101,25 @@ export async function GET(req: NextRequest) {
         take: 100,
       });
       for (const e of entitlements) rows.set(e.sku, e);
+      // Seats can be paid for on another of the owner's workspaces. The card must
+      // show the ones the seat count and checkout use.
+      const seatWorkspace = await seatWorkspaceFor(
+        prisma,
+        (await getOrganizationOwner(session.user.id)) ?? session.user.id,
+      );
+      if (seatWorkspace && seatWorkspace.id !== workspace.id) {
+        const seats = await prisma.featureEntitlement.findFirst({
+          where: { workspaceId: seatWorkspace.id, active: true, sku: TECHNICIAN_SEATS_SKU },
+          select: { sku: true, stripePriceId: true, stripeSubscriptionId: true },
+        });
+        rows.delete(TECHNICIAN_SEATS_SKU);
+        if (seats) rows.set(TECHNICIAN_SEATS_SKU, seats);
+      }
       // The trial adds every pack that works today; a switched-off one is not
       // drawn as owned unless the business holds a row for it.
       owned = trialFullPlan
         ? skus.filter((sku) => rows.has(sku) || addonFeatureLive(sku))
-        : entitlements.map((e) => e.sku);
+        : [...rows.keys()];
     }
     const holding = (sku: string): AddonHolding => {
       const row = rows.get(sku);

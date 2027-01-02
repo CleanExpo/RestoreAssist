@@ -38,6 +38,7 @@ vi.mock("@/lib/stripe", () => ({
 }));
 vi.mock("@/lib/billing/technician-seats", () => ({
   technicianSeatUsage: vi.fn().mockResolvedValue({ purchased: 999, free: 0, used: 3 }),
+  seatWorkspaceFor: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("@/lib/billing/addon-checkout-workspace", () => ({
   addonCheckoutHasWorkspace: vi.fn().mockResolvedValue(true),

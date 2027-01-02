@@ -581,6 +581,37 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
     expect(within(invitePanel).getByRole("button", { name: /buy a seat/i })).toBeInTheDocument();
   });
 
+  it("says how many paid seats are missing, and buys that many, or one more for an invite", async () => {
+    stubFetch({
+      "/api/team/members": () =>
+        json(200, { members: [], seatPaymentDue: true, seatLock: "too_few", seatsShort: 2 }),
+      "POST /api/team/invites": () => SEAT_402,
+      "POST /api/addons/checkout": () => json(200, { updated: true, seats: 3 }),
+    });
+    render(<TeamPage />);
+    expect(await screen.findByText(/more technicians than paid seats/i)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Buy 2 seats" }));
+    const sent = () =>
+      vi.mocked(fetch).mock.calls.filter(([u]) => u === "/api/addons/checkout").map(([, init]) => JSON.parse(String(init?.body)));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0]).toMatchObject({ quantity: 2, addingTechnician: false });
+
+    fireEvent.click(await screen.findByRole("button", { name: /invite member/i }));
+    fireEvent.change(await screen.findByPlaceholderText("colleague@example.com"), { target: { value: "tech@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /send invitation/i }));
+    expect(await screen.findByRole("button", { name: "Buy 3 seats" })).toBeInTheDocument();
+  });
+
+  it("points to the unpaid invoice, not an ended free seat, when bought seats are off", async () => {
+    stubFetch({
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true, seatLock: "not_paid", seatsShort: 0 }),
+    });
+    render(<TeamPage />);
+    expect(await screen.findByText(/seats aren't being paid for/i)).toBeInTheDocument();
+    expect(screen.queryByText(/free trial seat has ended/i)).toBeNull();
+    expect(await screen.findByRole("link", { name: "Subscription settings" })).toHaveAttribute("href", "/dashboard/subscription");
+  });
+
   it("closing the invite form hands the sale back to the trial seat panel", async () => {
     stubFetch({
       "/api/team/members": () => json(200, { members: [], seatPaymentDue: true }),

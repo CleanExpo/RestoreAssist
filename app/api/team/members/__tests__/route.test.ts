@@ -31,8 +31,9 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+const technicianSeatUsage = vi.fn();
 vi.mock("@/lib/billing/technician-seats", () => ({
-  isTrialSeatLocked: vi.fn(async () => false),
+  technicianSeatUsage: (...args: unknown[]) => technicianSeatUsage(...args),
 }));
 
 import { GET } from "../route";
@@ -40,6 +41,7 @@ import { GET } from "../route";
 beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "admin1" } });
+  technicianSeatUsage.mockResolvedValue({ locked: null, short: 0 });
 });
 
 const req = () => new NextRequest("http://localhost/api/team/members");
@@ -73,7 +75,18 @@ describe("team/members GET — error envelope", () => {
     expect(await res.json()).toEqual({
       members: [{ id: "u1", name: "A", email: "a@x.com", role: "USER" }],
       seatPaymentDue: false,
+      seatLock: null,
+      seatsShort: 0,
     });
     expect(fromException).not.toHaveBeenCalled();
+  });
+
+  it("tells the owner why technicians can't work, and nobody else", async () => {
+    technicianSeatUsage.mockResolvedValue({ locked: "too_few", short: 2 });
+    userFindMany.mockResolvedValue([]);
+    userFindUnique.mockResolvedValue({ role: "ADMIN", organizationId: "org1" });
+    expect(await (await GET(req())).json()).toMatchObject({ seatPaymentDue: true, seatLock: "too_few", seatsShort: 2 });
+    userFindUnique.mockResolvedValue({ role: "USER", organizationId: "org1" });
+    expect(await (await GET(req())).json()).toMatchObject({ seatPaymentDue: false, seatLock: null, seatsShort: 0 });
   });
 });

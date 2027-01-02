@@ -101,6 +101,8 @@ import { formatInviteExpiry } from "./invite-expiry";
 import { SeatLimitPanel } from "./components/SeatLimitPanel";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
+import type { SeatLock } from "@/lib/billing/technician-seats";
+import { SEAT_LOCK_HEADLINE } from "@/lib/billing/trial-seat-copy";
 import {
   clearInviteDraft,
   readInviteDraft,
@@ -196,6 +198,8 @@ export default function TeamPage() {
   const checkoutCancelled = searchParams?.get("checkout") === "cancelled";
   const [seatLimitHit, setSeatLimitHit] = useState(false);
   const [seatPaymentDue, setSeatPaymentDue] = useState(false);
+  const [seatLock, setSeatLock] = useState<SeatLock | null>(null);
+  const [seatsShort, setSeatsShort] = useState(0);
   const [focusRequest, setFocusRequest] = useState(0);
   const hasLoaded = useRef(false);
   const [members, setMembers] = useState<Member[]>([]);
@@ -261,6 +265,8 @@ export default function TeamPage() {
       if (mRes.ok) {
         setMembers(mJson.members || []);
         setSeatPaymentDue(mJson.seatPaymentDue === true);
+        setSeatLock(mJson.seatLock ?? null);
+        setSeatsShort(mJson.seatsShort ?? 0);
       }
       else toast.error(apiErrorMessage(mJson, "Failed to load team"));
       if (iRes) {
@@ -649,7 +655,9 @@ export default function TeamPage() {
 
       {seatPaymentDue && (
         <SeatLimitPanel
-          headline="Your free trial seat has ended, and your technician can't work until it is paid for. Nothing has been deleted."
+          headline={SEAT_LOCK_HEADLINE[seatLock ?? "free_ended"]}
+          seatsShort={seatsShort}
+          notPaid={seatLock === "not_paid"}
           sells={seatSeller === "trial"}
           soldElsewhere="Add the seat from the invite form below. That seat covers this technician too."
           onBeforeBuy={() => undefined}
@@ -933,6 +941,7 @@ export default function TeamPage() {
                   {seatSeller === "invite" && (
                     <SeatLimitPanel
                       addingTechnician
+                      seatsShort={seatsShort}
                       onBeforeBuy={() => {
                         if (userId) saveInviteDraft(userId, inviteForm.getValues());
                       }}

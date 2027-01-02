@@ -50,6 +50,13 @@ type Props = {
   soldElsewhere?: string;
   /** Buying to invite one more, not only to unlock the technician already here. */
   addingTechnician?: boolean;
+  /**
+   * Technicians beyond the seats already paid for. Seats added to a paid
+   * subscription are charged at once, so the button names how many.
+   */
+  seatsShort?: number;
+  /** Seats bought here are off: the card was declined, or they were cancelled. */
+  notPaid?: boolean;
   /** Runs before the page can leave for Stripe, so the entry survives the trip. */
   onBeforeBuy: () => void;
   /** A seat was added without leaving the page. */
@@ -101,6 +108,8 @@ export function SeatLimitPanel({
 
 function SeatOffer({
   addingTechnician = false,
+  seatsShort = 0,
+  notPaid = false,
   onBeforeBuy,
   onSeatAdded,
 }: Omit<Props, "headline" | "sells" | "soldElsewhere">) {
@@ -125,9 +134,11 @@ function SeatOffer({
     return () => window.removeEventListener("pageshow", onPageShow);
   }, []);
 
+  const seats = Math.max(1, seatsShort > 0 && addingTechnician ? seatsShort + 1 : seatsShort);
+  const buyLabel = seats === 1 ? "Buy a seat" : `Buy ${seats} seats`;
   const seatRequest = {
     url: SEAT_REQUEST.url,
-    body: { ...SEAT_REQUEST.body, addingTechnician },
+    body: { ...SEAT_REQUEST.body, quantity: seats, addingTechnician },
   };
 
   async function send(request: typeof seatRequest | typeof PLAN_REQUEST) {
@@ -219,6 +230,15 @@ function SeatOffer({
       {verdict?.action === "ask_owner" && (
         <p>Ask your business owner to add a technician seat, then send this again.</p>
       )}
+      {notPaid && verdict?.action !== "ask_owner" && (
+        <p>
+          If your card was declined, pay the invoice in{" "}
+          <Link href={PLAN_PAGE_HREF} className="underline">
+            Subscription settings
+          </Link>
+          . If you cancelled the seats, add them again here.
+        </p>
+      )}
       {(control === "checkout" || control === "preview") && !blocked && (
         <>
           <p>
@@ -226,11 +246,13 @@ function SeatOffer({
             {addonTermsLine(TECHNICIAN_SEATS_ADDON.currency)}). If a technician
             is on your free trial seat, this replaces it, so Stripe shows one
             seat for each technician.
+            {seats > 1 &&
+              ` ${seats} seats are needed, which adds $${seats * TECHNICIAN_SEATS_ADDON.amount} per month.`}
           </p>
           <p className="text-neutral-600 dark:text-neutral-300">{ADDON_PRICE_TERMS}</p>
           {control === "checkout" ? (
             <Button type="button" onClick={buySeat} disabled={buying}>
-              Buy a seat
+              {buyLabel}
             </Button>
           ) : (
             <>
@@ -238,7 +260,7 @@ function SeatOffer({
                 type="button"
                 onClick={() => setMessage(PREVIEW_CONTROL_NOTICE)}
               >
-                Buy a seat
+                {buyLabel}
               </Button>
               <p className="font-medium">{PREVIEW_CONTROL_LABEL}</p>
             </>

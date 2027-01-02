@@ -28,6 +28,7 @@ vi.mock("@/lib/app-url", () => ({
   getAppUrl: () => "https://restoreassist.app",
 }));
 
+import { assertTechnicianSeatAvailable } from "@/lib/billing/technician-seats";
 import { POST } from "../route";
 
 describe.skipIf(!process.env.DATABASE_URL)(
@@ -127,6 +128,50 @@ describe.skipIf(!process.env.DATABASE_URL)(
         }),
       ).toBe(1);
       expect(sendInviteEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it("counts again when it waited behind a role change in the owner's other business", async () => {
+      const second = await prisma.organization.create({
+        data: { name: `Invite seat race ${runId}`, ownerId: userId },
+      });
+      const member = await prisma.user.create({
+        data: { email: `invite-seat-race-${runId}@test.local`, role: "MANAGER", organizationId: second.id },
+      });
+      const email = `invite-last-seat-${runId}@test.local`;
+      const taken = await prisma.userInvite.count({ where: { organizationId, usedAt: null } });
+      await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { seats: taken + 1 } });
+      try {
+        let answer: Promise<Response> | undefined;
+        await prisma.$transaction(async (tx) => {
+          await assertTechnicianSeatAvailable(tx, second.id);
+          answer = POST(
+            new NextRequest("https://restoreassist.app/api/team/invites", {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                origin: "https://restoreassist.app",
+                "idempotency-key": `seat-race-${runId}`,
+              },
+              body: JSON.stringify({ email, role: "USER" }),
+            }),
+          );
+          // Until the invite is waiting for the lock this transaction holds.
+          for (const began = Date.now(); ; await new Promise((r) => setTimeout(r, 20))) {
+            const [{ waiting }] = await tx.$queryRaw<Array<{ waiting: number }>>`
+              SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`;
+            if (waiting > 0) break;
+            if (Date.now() - began > 4000) throw new Error("the invite never waited");
+          }
+          await tx.user.update({ where: { id: member.id }, data: { role: "USER" } });
+        });
+        // Refused for want of a seat, not with an error, and no invite is left.
+        expect((await answer!).status).toBe(402);
+        expect(await prisma.userInvite.count({ where: { email } })).toBe(0);
+      } finally {
+        await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { seats: 10 } });
+        await prisma.user.delete({ where: { id: member.id } });
+        await prisma.organization.delete({ where: { id: second.id } });
+      }
     });
 
     it("permits only one active invite identity across different organizations", async () => {
