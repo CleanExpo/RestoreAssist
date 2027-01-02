@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -40,7 +41,7 @@ export async function POST(
     const invitation = await prisma.portalInvitation.findFirst({
       where: {
         id: invitationId,
-        userId: session.user.id, // Verify ownership
+        ...(await ownRecords(session.user.id)), // Verify ownership
       },
       include: {
         client: {

@@ -391,7 +391,7 @@ describe("who may ask whether a login is staff", () => {
           "prisma.inspection.findFirst({ where: { id: inspectionId, ...(await ownRecords(userId)) }, select: { inspectionNumber: true, propertyAddress: true, technicianName: true, submittedAt: true, scopeItems: { select: { id: true } }, }, })",
         ],
         "app/api/pilot/observations/route.ts": [
-          "prisma.inspection.findFirst({ where: { id: obs.inspectionId, userId: session.user.id, }, select: { id: true }, })",
+          "prisma.inspection.findFirst({ where: { id: obs.inspectionId, ...(await ownRecords(session.user.id)), }, select: { id: true }, })",
           "prisma.pilotObservation.create({ data: { claimId: obs.claimId, observationType: obs.observationType, value: obs.value, group: obs.group ?? "nir", inspectionId: obs.inspectionId ?? null, recordedByUserId: obs.recordedByUserId, context: (obs.context ?? null) as any, notes: obs.notes ?? null, }, })",
           "prisma.pilotObservation.findMany({ where, select: { id: true, claimId: true, observationType: true, value: true, group: true, createdAt: true, }, orderBy: { createdAt: "desc" }, take: MAX_PILOT_OBSERVATIONS, })",
         ],

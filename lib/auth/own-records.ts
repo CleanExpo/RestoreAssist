@@ -1,6 +1,11 @@
-import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownLeftWindow } from "@/lib/auth/assert-tenancy";
+import { Prisma } from "@prisma/client";
+
+export interface OwnRecords {
+  userId: string;
+  NOT?: { createdAt: { gte: Date; lt: Date } };
+}
 
 /**
  * The caller's own records, for a query that must stay on the creator: spread
@@ -19,10 +24,7 @@ import { ownLeftWindow } from "@/lib/auth/assert-tenancy";
 export async function ownRecords(
   userId: string,
   db: Prisma.TransactionClient = prisma,
-): Promise<{
-  userId: string;
-  NOT?: { createdAt: { gte: Date; lt: Date } };
-}> {
+): Promise<OwnRecords> {
   const user = await db.user.findUnique({
     where: { id: userId },
     select: { email: true, organizationLeftAt: true, organizationLeftId: true },
@@ -75,12 +77,38 @@ export async function madeElsewhere(
 export async function ownsRecord(
   userId: string,
   record: { userId: string; createdAt: Date },
+  db: Prisma.TransactionClient = prisma,
 ): Promise<boolean> {
   if (record.userId !== userId) return false;
-  const { NOT } = await ownRecords(userId);
+  return isOwnRecord(await ownRecords(userId, db), record);
+}
+
+/** The same answer from an `ownRecords` result already in hand, for a loop. */
+export function isOwnRecord(
+  own: OwnRecords,
+  record: { userId: string; createdAt: Date },
+): boolean {
   return (
-    !NOT ||
-    record.createdAt < NOT.createdAt.gte ||
-    record.createdAt >= NOT.createdAt.lt
+    record.userId === own.userId &&
+    (!own.NOT ||
+      record.createdAt < own.NOT.createdAt.gte ||
+      record.createdAt >= own.NOT.createdAt.lt)
   );
+}
+
+/**
+ * `ownRecords` as a condition for a raw query on a table with these columns.
+ * Where the query joins tables, pass the alias of the table that is owned.
+ */
+export async function ownRecordsSql(
+  userId: string,
+  alias?: "w",
+): Promise<Prisma.Sql> {
+  const { NOT } = await ownRecords(userId);
+  const table = alias ? Prisma.raw(`"${alias}".`) : Prisma.empty;
+  if (!NOT) return Prisma.sql`${table}"userId" = ${userId}`;
+  const from = NOT.createdAt.gte.toISOString();
+  const until = NOT.createdAt.lt.toISOString();
+  return Prisma.sql`${table}"userId" = ${userId}
+    AND NOT (${table}"createdAt" >= ${from}::timestamp AND ${table}"createdAt" < ${until}::timestamp)`;
 }

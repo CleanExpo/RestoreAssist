@@ -5,6 +5,9 @@ import { NextRequest } from "next/server";
 // Locks the core CRUD contract: auth gate, tenant scoping, validation, 201 create.
 
 const getServerSession = vi.fn();
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));

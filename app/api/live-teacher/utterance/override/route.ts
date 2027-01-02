@@ -1,3 +1,4 @@
+import { ownsRecord } from "@/lib/auth/own-records";
 import { NextRequest } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -66,9 +67,15 @@ export async function POST(request: NextRequest) {
     // Tenancy: the utterance's session must be owned by the caller.
     const utterance = await prisma.teacherUtterance.findUnique({
       where: { id: body.utteranceId },
-      select: { id: true, role: true, session: { select: { userId: true } } },
+      select: { id: true, role: true, session: { select: { userId: true, startedAt: true } } },
     });
-    if (!utterance || utterance.session.userId !== userId) {
+    if (
+      !utterance ||
+      !(await ownsRecord(userId, {
+        userId: utterance.session.userId,
+        createdAt: utterance.session.startedAt,
+      }))
+    ) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Utterance not found",

@@ -1,3 +1,4 @@
+import { ownRecords, ownRecordsSql } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -163,9 +164,10 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(parseInt(url.searchParams.get("limit") ?? "20"), 50);
     const status = url.searchParams.get("status") ?? undefined;
 
+    const own = await ownRecords(session.user.id);
     const workflows = await prisma.agentWorkflow.findMany({
       where: {
-        userId: session.user.id,
+        ...own,
         ...(status ? { status: status as any } : {}),
       },
       select: {
@@ -190,7 +192,7 @@ export async function GET(request: NextRequest) {
       SELECT count(*)::int AS expired
       FROM "AgentTask" t
       JOIN "AgentWorkflow" w ON w.id = t."workflowId"
-      WHERE w."userId" = ${session.user.id}
+      WHERE ${await ownRecordsSql(session.user.id, "w")}
         AND t.status = 'RUNNING'
         AND NOT COALESCE(${liveLeaseSql("t")}, false)`;
 
@@ -198,13 +200,13 @@ export async function GET(request: NextRequest) {
     const pausedAgg = await prisma.agentTask.aggregate({
       where: {
         status: "AWAITING_APPROVAL",
-        workflow: { userId: session.user.id, status: "PAUSED" },
+        workflow: { ...own, status: "PAUSED" },
       },
       _count: { _all: true },
       _min: { approvalRequestedAt: true },
     });
     const pausedWorkflowCount = await prisma.agentWorkflow.count({
-      where: { userId: session.user.id, status: "PAUSED" },
+      where: { ...own, status: "PAUSED" },
     });
 
     return NextResponse.json({

@@ -142,6 +142,35 @@ describe("voice session persistence", () => {
     );
   });
 
+  it("saves an observation on the caller's transaction, without starting another", async () => {
+    const tx = {
+      voiceCopilotSession: { updateMany: vi.fn(async () => ({ count: 1 })) },
+      voiceCopilotObservation: {
+        create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+          confirmedAt: null,
+          storedAt: null,
+          ...data,
+        })),
+      },
+    };
+
+    const observation = await addObservation(
+      "voice-session-1",
+      "moisture_reading",
+      "Kitchen wall is 42 percent",
+      { room: "Kitchen", value: 42, unit: "%" },
+      "high",
+      false,
+      tx as never,
+    );
+
+    expect(observation?.rawTranscript).toBe("Kitchen wall is 42 percent");
+    expect(tx.voiceCopilotObservation.create).toHaveBeenCalledTimes(1);
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(voiceCopilotSession.updateMany).not.toHaveBeenCalled();
+    expect(voiceCopilotObservation.create).not.toHaveBeenCalled();
+  });
+
   it("updates state and ends sessions with guarded writes", async () => {
     voiceCopilotSession.updateMany.mockResolvedValueOnce({ count: 1 });
     await updateSessionState("voice-session-1", "processing");

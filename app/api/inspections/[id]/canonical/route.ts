@@ -13,6 +13,9 @@ import {
 import { isValidInsurerId } from "@/lib/insurer-profiles";
 import { sanitizeString } from "@/lib/sanitize";
 
+/** Rolls the change back when the job is not the caller's to change any more. */
+class JobNotSavedError extends Error {}
+
 /**
  * PATCH /api/inspections/[id]/canonical — V1 Phase 3 spine updates.
  * Body: { clientId?, reportId?, claimNumber?, insurerTemplateId? }
@@ -121,10 +124,12 @@ export async function PATCH(
         if (!linked.linked) return { refused: true as const };
       }
       if (Object.keys(data).length > 0) {
-        await tx.inspection.updateMany({
-          where: { id, ...(await ownRecords(userId)) },
+        const saved = await tx.inspection.updateMany({
+          where: { id, ...(await ownRecords(userId, tx)) },
           data,
         });
+        // Undo the report link too: all of the change is saved, or none of it.
+        if (saved.count !== 1) throw new JobNotSavedError();
       }
       return { refused: false as const };
     });
@@ -150,6 +155,13 @@ export async function PATCH(
 
     return NextResponse.json({ data: inspection });
   } catch (error) {
+    if (error instanceof JobNotSavedError) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "This job is not available to change. Nothing was saved",
+        status: 404,
+      });
+    }
     return fromException(request, error, { stage: "inspection-canonical-patch" });
   }
 }

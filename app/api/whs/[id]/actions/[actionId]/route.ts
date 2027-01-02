@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { z } from "zod";
@@ -43,7 +44,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       where: {
         id: actionId,
         incidentId,
-        incident: { userId: session.user.id },
+        incident: await ownRecords(session.user.id),
       },
       select: { id: true },
     });

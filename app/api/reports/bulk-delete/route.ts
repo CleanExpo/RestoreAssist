@@ -88,7 +88,7 @@ export async function DELETE(request: NextRequest) {
       const result = await tx.report.deleteMany({
         where: {
           id: { in: ids },
-          ...(await ownRecords(session.user.id)),
+          ...(await ownRecords(session.user.id, tx)),
           ...reportHoldsNoSignedFormWhere(),
         },
       });
@@ -103,10 +103,18 @@ export async function DELETE(request: NextRequest) {
       throw err;
     });
     if (!deleted) {
+      // A report can also have been deleted, or stopped being the caller's.
+      // Name a signature only when there is one.
+      const signedSince = await reportsHoldingSignedForms(prisma, {
+        id: { in: ids },
+        ...(await ownRecords(session.user.id)),
+      });
       return apiError(request, {
         code: "CONFLICT",
         message:
-          "One of the selected reports now holds a signed authority form, so nothing was deleted",
+          signedSince.length > 0
+            ? "One of the selected reports now holds a signed authority form, so nothing was deleted"
+            : "The selected reports changed while they were being deleted, so nothing was deleted. Refresh the list and try again",
         status: 409,
       });
     }

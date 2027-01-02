@@ -1,3 +1,4 @@
+import { firstOfNextMonth } from "@/lib/report-limits";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -147,10 +148,7 @@ export async function POST(request: NextRequest) {
 
         // Calculate monthly reset date (first day of next month)
         const now = new Date();
-        const nextReset = new Date(now);
-        nextReset.setMonth(nextReset.getMonth() + 1);
-        nextReset.setDate(1);
-        nextReset.setHours(0, 0, 0, 0);
+        const nextReset = firstOfNextMonth(now);
 
         // RA-6962 (review): reset the monthly usage window ONLY when this is a
         // genuinely DIFFERENT subscription id — never on a status flip. After

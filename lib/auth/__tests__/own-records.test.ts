@@ -52,11 +52,39 @@ describe("ownRecords", () => {
   });
 });
 
+describe("inside a transaction", () => {
+  it("asks only the transaction's own connection", async () => {
+    // Its own stand-in, so a call to the shared connection is counted apart.
+    const findUnique = vi.fn(async () => ({
+      email: "u1@test.local",
+      organizationLeftAt: LEFT,
+      organizationLeftId: "org",
+    }));
+    const tx = { user: { findUnique } };
+    await ownRecords("u1", tx as never);
+    await ownsRecord("u1", on("2026-09-15T00:00:00Z"), tx as never);
+    expect(findUnique).toHaveBeenCalledTimes(2);
+    expect(db.user).not.toHaveBeenCalled();
+    expect(db.start).toHaveBeenCalledTimes(2);
+    for (const call of db.start.mock.calls) expect(call[3]).toBe(tx);
+  });
+});
+
 describe("ownsRecord", () => {
   it("refuses the business's work and keeps the member's own", async () => {
     expect(await ownsRecord("u1", on("2026-09-15T00:00:00Z"))).toBe(false);
     expect(await ownsRecord("u1", on("2026-09-05T00:00:00Z"))).toBe(true);
     expect(await ownsRecord("u1", on("2026-09-25T00:00:00Z"))).toBe(true);
+  });
+
+  it("keeps a record made at the exact moment they left, not one made just before", async () => {
+    expect(await ownsRecord("u1", { userId: "u1", createdAt: LEFT })).toBe(true);
+    expect(
+      await ownsRecord("u1", {
+        userId: "u1",
+        createdAt: new Date(LEFT.getTime() - 1),
+      }),
+    ).toBe(false);
   });
 
   it("refuses someone else's record", async () => {
