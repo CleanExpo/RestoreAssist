@@ -19,7 +19,7 @@ export function plainUnit(unit: string): string {
   const name = unit.trim().replace(/\s+/g, " ").toLowerCase().replace(/\.$/, "");
   if (/^(m2|m²|sq ?m|sqm|square met(re|er)s?)$/.test(name)) return "m²";
   if (/^(h|hrs?|hours?)$/.test(name)) return "hr";
-  // One machine for one day, as the equipment calculator writes it.
+  // One machine for one day. How many days is up to the pricing (isMachineCount).
   if (/^(units?[ /-])?days?$/.test(name)) return "day";
   return name.replace(/s$/, "");
 }

@@ -59,7 +59,13 @@ export function suggestScopeItems(
     const work = workOf(suggested.itemType);
     const already = existing.filter((item) => workOf(item.itemType) === work);
     // Work that isn't measured by area is done once for the whole job.
-    if (suggested.quantity == null) return already.length > 0 ? [] : [suggested];
+    // Taking it off one room, or setting it to none there, leaves the others.
+    if (suggested.quantity == null) {
+      if (already.some((item) => item.isSelected && item.quantity !== 0)) return [];
+      const off = new Set(already.flatMap((item) => areasOf(item, input.affectedAreas)));
+      const offEverywhere = already.length > 0 && input.affectedAreas.every((area) => off.has(area));
+      return offEverywhere ? [] : [suggested];
+    }
 
     // A checklist's "1 job" says the work is needed, not how much of it there
     // is. What is measured here is added, and priced in its place.
