@@ -345,7 +345,8 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
               {seen.emailsOff
                 ? "They turned our emails off, so tell them yourself."
                 : `We email ${seen.ownerEmail} to say so.`}{" "}
-              Their jobs and reports stay saved
+              Their technicians can&apos;t work until there is a paid seat for each of them. Their
+              jobs and reports stay saved
               {seen.state === "ended"
                 ? ". This cannot be reopened, so to give them more time, grant a new trial."
                 : ", and you can reopen the trial later."}

@@ -39,6 +39,8 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // One seat order at a time: the lock is free.
+    $transaction: vi.fn(async (run: (tx: unknown) => unknown) => run({ $queryRaw: async () => [{ taken: true }] })),
     user: { findUnique: vi.fn(), update: vi.fn() },
     featureEntitlement: { findUnique: vi.fn(), update: vi.fn() },
     idempotencyRecord: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null) },

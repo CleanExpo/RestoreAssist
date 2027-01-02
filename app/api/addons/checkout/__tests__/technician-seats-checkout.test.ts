@@ -68,6 +68,8 @@ vi.mock("@/lib/prisma", () => ({
     user: { findUnique: vi.fn(), update: vi.fn() },
     workspace: { findMany: vi.fn(async () => [{ id: "ws_9" }]), findFirst: vi.fn() },
     featureEntitlement: { findUnique: vi.fn(), updateMany: vi.fn() },
+    // One seat order at a time: the lock is free.
+    $transaction: vi.fn(async (run: (tx: unknown) => unknown) => run({ $queryRaw: async () => [{ taken: true }] })),
     // No Founding Trial grant is being checked for this workspace.
     idempotencyRecord: { findFirst: vi.fn(async () => null), findUnique: async () => null },
   },
@@ -282,8 +284,8 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
   describe("seatTotal: only the number on the button is ever bought", () => {
     const needs = (purchased: number, buy: number, buyForInvite = buy + 1) =>
       vi.mocked(technicianSeatUsage).mockResolvedValue({ purchased, buy, buyForInvite } as never);
-    const order = (expectedSeats: number, seatTotal: number, addingTechnician = false) =>
-      POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats, seatTotal, addingTechnician }));
+    const order = (expectedSeats: number, seatTotal: number, addingTechnician = false, expectedUsed?: number) =>
+      POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats, seatTotal, addingTechnician, expectedUsed }));
     const paying = (quantity: number) => {
       vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue({
         active: true,
@@ -330,6 +332,45 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       expect((await res.json()).error.message).toMatch(/Nothing was charged/);
       expect(charged()).toEqual([]);
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("charges nothing for a shortage that has gone, though the number would be the same", async () => {
+      paying(1);
+      vi.mocked(technicianSeatUsage).mockResolvedValue({ purchased: 1, used: 1, buy: 1, buyForInvite: 1 } as never);
+      expect((await order(1, 2, false, 2)).status).toBe(409);
+      expect(charged()).toEqual([]);
+      expect((await order(1, 2, false, 1)).status).toBe(200);
+      expect(charged()).toEqual([2]);
+    });
+
+    it("sells nothing for an invite that already fits", async () => {
+      paying(2);
+      needs(2, 1, 0);
+      expect((await order(2, 2, true)).status).toBe(409);
+      expect(charged()).toEqual([]);
+    });
+
+    it("makes no second order while one is going through", async () => {
+      paying(1);
+      needs(1, 2);
+      vi.mocked(prisma.$transaction).mockImplementationOnce((async (run: (tx: unknown) => unknown) =>
+        run({ $queryRaw: async () => [{ taken: false }] })) as never);
+      const res = await order(1, 3);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error.message).toMatch(/This one was not made/);
+      expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
+      expect(charged()).toEqual([]);
+    });
+
+    it("still says the seats were added when only the lock is lost after the charge", async () => {
+      paying(1);
+      needs(1, 2);
+      vi.mocked(prisma.$transaction).mockImplementationOnce((async (run: (tx: unknown) => Promise<unknown>) => {
+        await run({ $queryRaw: async () => [{ taken: true }] });
+        throw new Error("connection lost");
+      }) as never);
+      const res = await order(1, 3);
+      expect(await res.json()).toEqual({ updated: true, seats: 3 });
     });
 
     it("opens a first checkout for the total shown, the new technician included", async () => {
@@ -570,8 +611,14 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       organizationId: "org_1",
     } as never);
     vi.mocked(seatsNeededToBuy).mockResolvedValue(2);
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", ...extra }));
-    expect(seatsNeededToBuy).toHaveBeenCalledWith(prisma, "org_1", 1, {
+    // A page from before the button named a total: it said one seat, so an order for
+    // two is not made, while one that matches is.
+    expect((await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", ...extra }))).status).toBe(409);
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    expect((await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 2, expectedSeats: 1, ...extra }))).status).toBe(409);
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 2, ...extra }));
+    expect(seatsNeededToBuy).toHaveBeenCalledWith(prisma, "org_1", 2, {
       addingTechnician: expected,
     });
     const arg = stripeMock.checkout.sessions.create.mock.calls[0][0];

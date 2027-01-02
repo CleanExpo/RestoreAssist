@@ -107,6 +107,9 @@ export async function GET(req: NextRequest) {
     const seats = caller?.organizationId
       ? await technicianSeats(prisma, caller.organizationId)
       : null;
+    // The seat card's trial comes from the same read as its numbers.
+    const onTrial = (sku: string) =>
+      sku === TECHNICIAN_SEATS_SKU && seats ? seats.usage.unlimited : trialFullPlan;
     if (workspace) {
       const skus = addons.map((a) => a.sku);
       const entitlements = await prisma.featureEntitlement.findMany({
@@ -123,14 +126,12 @@ export async function GET(req: NextRequest) {
       }
       // The trial adds every pack that works today; a switched-off one is not
       // drawn as owned unless the business holds a row for it.
-      owned = trialFullPlan
-        ? skus.filter((sku) => rows.has(sku) || addonFeatureLive(sku))
-        : [...rows.keys()];
+      owned = skus.filter((sku) => rows.has(sku) || (onTrial(sku) && addonFeatureLive(sku)));
     }
     const holding = (sku: string): AddonHolding => {
       const row = rows.get(sku);
       if (row) return holdingFor(row);
-      return trialFullPlan ? "trial" : "none";
+      return onTrial(sku) ? "trial" : "none";
     };
 
     // RA-8466: the label and the one action each card may offer, decided by

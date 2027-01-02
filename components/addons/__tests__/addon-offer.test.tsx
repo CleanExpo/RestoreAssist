@@ -38,7 +38,7 @@ const catalog = {
     pack("TECHNICIAN_SEATS", "Field Technician Seat", true),
   ],
   owned: [] as string[],
-  technicianSeats: { purchased: 1, used: 1 },
+  technicianSeats: { purchased: 1, used: 1, buy: 1 },
 };
 
 function serve(reply: unknown) {

@@ -217,6 +217,7 @@ export function trialClosedEmail(ctx: EmailContext, why: "silent" | "early" | "e
       paragraphs: [
         `The free trial for ${ctx.businessName} has ended, so we have turned off any free add-ons that came with it.`,
         "Your jobs and reports are still saved, and you have not been charged for the trial.",
+        "If you have technicians, each of them needs a paid technician seat to keep working. Your Team page shows how many.",
         `If you want to keep going, choose a plan, or email ${BRAND.company.supportEmail} if you need more time.`,
       ],
       button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
@@ -229,6 +230,7 @@ export function trialClosedEmail(ctx: EmailContext, why: "silent" | "early" | "e
     paragraphs: [
       `We have closed the free trial for ${ctx.businessName}${why === "silent" ? " because we had not heard from you" : ""}.`,
       "Your jobs and reports are still saved, and you have not been charged for the trial.",
+      "If you have technicians, each of them needs a paid technician seat to keep working. Your Team page shows how many.",
       `If you want to keep going, choose a plan, or email ${BRAND.company.supportEmail} and we will look at reopening the trial.`,
     ],
     button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },

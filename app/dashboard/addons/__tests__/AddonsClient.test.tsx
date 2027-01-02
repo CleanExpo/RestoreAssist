@@ -129,7 +129,7 @@ describe("AddonsClient", () => {
     const seatCatalog = withServerVerdicts({
       addons: catalog.addons,
       owned: ["TECHNICIAN_SEATS"],
-      technicianSeats: { purchased: 2, used: 1 },
+      technicianSeats: { purchased: 2, used: 1, buy: 1 },
     });
     const fetchMock = vi
       .fn()
@@ -160,6 +160,8 @@ describe("AddonsClient", () => {
     expect(JSON.parse(init.body)).toEqual({
       addonKey: "TECHNICIAN_SEATS",
       expectedSeats: 2,
+      expectedUsed: 1,
+      seatTotal: 3,
       returnTo: "addons",
     });
     expect(init.headers["Idempotency-Key"]).toEqual(expect.any(String));

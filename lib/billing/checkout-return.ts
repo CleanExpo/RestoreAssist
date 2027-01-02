@@ -203,11 +203,11 @@ export function isFinalCheckoutAnswer(
   if (status >= 200 && status < 300) {
     return reply.kind === "redirect" || reply.kind === "updated";
   }
-  if (status === 409) {
-    // The route only answers this after looking the key up, so no earlier press with
-    // the key went through: an order that no longer fits is settled by it.
-    if (isRouteConflict(body)) return true;
-    if (reply.kind !== "portalRequired") return false;
+  if (
+    status === 409 &&
+    !(reply.kind === "portalRequired" || isRouteConflict(body))
+  ) {
+    return false;
   }
   if (context.unresolved && !context.replayed) return false;
   return true;

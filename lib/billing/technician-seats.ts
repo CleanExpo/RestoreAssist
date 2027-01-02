@@ -82,7 +82,7 @@ export interface TechnicianSeatUsage {
    * works it out again and refuses an order that no longer matches.
    */
   buy: number;
-  /** The same, when it also buys a seat for a technician about to be invited. */
+  /** How many make room for a technician about to be invited; 0 when one fits already. */
   buyForInvite: number;
   /** Why technicians can't work, or null when they can. */
   locked: SeatLock | null;
@@ -202,15 +202,17 @@ async function readSeats(
 
   /** How many seats an order is for. `requested` is how many more the owner wants. */
   const order = (requested: number, addingTechnician: boolean): number => {
+    // For an invite, enough that the invite is then let in, whoever was here without
+    // a seat before; none when it already fits.
+    if (addingTechnician) return Math.max(0, used + requested - purchased);
     // Seats are being paid for: top up to everyone here, or one more.
     if (row?.active) {
-      const short = closed ? Math.max(0, used - purchased) : 0;
-      return Math.max(requested, short + (addingTechnician ? requested : 0));
+      return Math.max(requested, closed ? used - purchased : 0);
     }
     // A first purchase covers everyone here, because no seat is paid for. The free
     // seat goes when one is bought, so that purchase adds to it.
     if (!marked && !closed) return requested;
-    return Math.max(requested, used + (free > 0 || addingTechnician ? requested : 0));
+    return Math.max(requested, used + (free > 0 ? requested : 0));
   };
 
   const holding: SeatHolding | null = row?.active

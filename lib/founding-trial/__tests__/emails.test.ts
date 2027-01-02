@@ -58,6 +58,10 @@ describe("Founding Trial emails", () => {
     expect(trialClosedEmail(ctx, "silent").text).toContain("was on the RestoreAssist Founding Trial");
   });
 
+  it.each(["silent", "early", "ended"] as const)("tells a business closed as %s that technicians need paid seats", (why) => {
+    expect(trialClosedEmail(ctx, why).text).toContain("each of them needs a paid technician seat to keep working");
+  });
+
   it("gives every email a way to turn them off", () => {
     const mails = [
       notice(15),

@@ -37,7 +37,7 @@ const PLAN_REQUEST = {
   body: { plan: "monthly", returnTo: "team-invite" },
 };
 
-export type SeatOrder = { held: number; buy: number; buyForInvite: number };
+export type SeatOrder = { held: number; used: number; buy: number; buyForInvite: number };
 
 type Props = {
   headline?: string;
@@ -53,17 +53,18 @@ type Props = {
   addingTechnician?: boolean;
   /**
    * What the server says the next order is for. The button names that number and
-   * sends it back, and checkout refuses it if the business has changed since.
+   * sends it back, and checkout refuses it if the business has changed since. With
+   * none, nothing is sold.
    */
-  order?: SeatOrder | null;
+  order: SeatOrder | null;
   /** Seats bought here are off: the card was declined, or they were cancelled. */
   notPaid?: boolean;
   /** Runs before the page can leave for Stripe, so the entry survives the trip. */
   onBeforeBuy: () => void;
   /** A seat was added without leaving the page. */
   onSeatAdded: () => void;
-  /** Checkout refused, perhaps because the numbers changed: read them again. */
-  onRefused?: () => void;
+  /** Read the order again: it is missing, or checkout said it has changed. */
+  onRefresh: () => void;
 };
 
 /**
@@ -111,11 +112,11 @@ export function SeatLimitPanel({
 
 function SeatOffer({
   addingTechnician = false,
-  order = null,
+  order,
   notPaid = false,
   onBeforeBuy,
   onSeatAdded,
-  onRefused,
+  onRefresh,
 }: Omit<Props, "headline" | "sells" | "soldElsewhere">) {
   const verdict = useAddonVerdict(TECHNICIAN_SEATS_ADDON.sku);
   const control = addonControl(verdict);
@@ -148,7 +149,7 @@ function SeatOffer({
     body: {
       ...SEAT_REQUEST.body,
       addingTechnician,
-      ...(order ? { expectedSeats: order.held, seatTotal: order.held + needed } : {}),
+      ...(order ? { expectedSeats: order.held, expectedUsed: order.used, seatTotal: order.held + needed } : {}),
     },
   };
 
@@ -203,7 +204,7 @@ function SeatOffer({
         return false;
       case "refused":
         setMessage(reply.message);
-        onRefused?.();
+        onRefresh();
         return false;
     }
   }
@@ -258,7 +259,18 @@ function SeatOffer({
           . If you cancelled the seats, add them again here.
         </p>
       )}
-      {(control === "checkout" || control === "preview") && !blocked && (
+      {(control === "checkout" || control === "preview") && !blocked && !order && (
+        <>
+          <p>We couldn&apos;t check how many seats you need.</p>
+          <Button type="button" variant="outline" onClick={onRefresh}>
+            Check again
+          </Button>
+        </>
+      )}
+      {(control === "checkout" || control === "preview") && !blocked && order && seats === 0 && (
+        <p>You have a free seat now. Send the invitation again.</p>
+      )}
+      {(control === "checkout" || control === "preview") && !blocked && order && seats > 0 && (
         <>
           <p>
             Add a seat for ${TECHNICIAN_SEATS_ADDON.amount} per month (

@@ -41,7 +41,7 @@ import { GET } from "../route";
 beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "admin1" } });
-  technicianSeatUsage.mockResolvedValue({ purchased: 1, buy: 1, buyForInvite: 1, locked: null });
+  technicianSeatUsage.mockResolvedValue({ purchased: 1, used: 1, buy: 1, buyForInvite: 1, locked: null });
 });
 
 const req = () => new NextRequest("http://localhost/api/team/members");
@@ -76,16 +76,16 @@ describe("team/members GET — error envelope", () => {
       members: [{ id: "u1", name: "A", email: "a@x.com", role: "USER" }],
       seatPaymentDue: false,
       seatLock: null,
-      seatOrder: { held: 1, buy: 1, buyForInvite: 1 },
+      seatOrder: { held: 1, used: 1, buy: 1, buyForInvite: 1 },
     });
     expect(fromException).not.toHaveBeenCalled();
   });
 
   it("tells the owner why technicians can't work, and nobody else", async () => {
-    technicianSeatUsage.mockResolvedValue({ purchased: 1, buy: 2, buyForInvite: 3, locked: "too_few" });
+    technicianSeatUsage.mockResolvedValue({ purchased: 1, used: 3, buy: 2, buyForInvite: 3, locked: "too_few" });
     userFindMany.mockResolvedValue([]);
     userFindUnique.mockResolvedValue({ role: "ADMIN", organizationId: "org1" });
-    expect(await (await GET(req())).json()).toMatchObject({ seatPaymentDue: true, seatLock: "too_few", seatOrder: { held: 1, buy: 2, buyForInvite: 3 } });
+    expect(await (await GET(req())).json()).toMatchObject({ seatPaymentDue: true, seatLock: "too_few", seatOrder: { held: 1, used: 3, buy: 2, buyForInvite: 3 } });
     userFindUnique.mockResolvedValue({ role: "USER", organizationId: "org1" });
     expect(await (await GET(req())).json()).toMatchObject({ seatPaymentDue: false, seatLock: null, seatOrder: null });
   });

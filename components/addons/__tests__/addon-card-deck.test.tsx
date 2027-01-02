@@ -852,7 +852,7 @@ describe("AddonCardDeck (RA-8271)", () => {
     // Press 3 still carries the same key, and the stored reply settles it.
     fireEvent.click(within(books).getByRole("button", { name: /add pack/i }));
     expect(
-      await within(books).findByText(/You now have 2 field technician seats/),
+      await within(books).findByText(/It brought you to 2 field technician seats/),
     ).toBeInTheDocument();
     const keys = checkoutKeys(fetchMock);
     expect(keys).toHaveLength(3);
@@ -1017,7 +1017,7 @@ describe("AddonCardDeck (RA-8271)", () => {
       },
     ],
     owned: ["VOICE", "TECHNICIAN_SEATS"],
-    technicianSeats: { purchased, used: 1 },
+    technicianSeats: { purchased, used: 1, buy: 1 },
   });
   const sentBodies = (fetchMock: ReturnType<typeof vi.fn>) =>
     fetchMock.mock.calls
@@ -1039,7 +1039,44 @@ describe("AddonCardDeck (RA-8271)", () => {
     const card = await screen.findByTestId("addon-card-TECHNICIAN_SEATS");
     fireEvent.click(within(card).getByRole("button", { name: "Add 2 seats" }));
     expect(await within(card).findByText(/Seats added. You now have 3/)).toBeInTheDocument();
-    expect(sentBodies(fetchMock)).toEqual([{ addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, seatTotal: 3 }]);
+    expect(sentBodies(fetchMock)).toEqual([{ addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, expectedUsed: 3, seatTotal: 3 }]);
+  });
+
+  it("sends nothing when another tab changed the order since the button was drawn", async () => {
+    const fetchMock = vi.fn(async (_url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ...seatCatalog(1), technicianSeats: { purchased: 1, used: 3, buy: 2 } }),
+    }));
+    vi.stubGlobal("fetch", fetchMock as never);
+    render(<AddonCardDeck />);
+    const card = await screen.findByTestId("addon-card-TECHNICIAN_SEATS");
+    const shown = within(card).getByRole("button", { name: "Add 2 seats" });
+    // Another tab's order lost its reply and is kept for a retry.
+    const slot = "restoreassist:addon-checkout-key:owner-A:TECHNICIAN_SEATS";
+    localStorage.setItem(slot, JSON.stringify({ key: "other-tab", unresolved: true, attempt: "a", expectedSeats: 1, expectedUsed: 4, seatTotal: 4 }));
+    fireEvent.click(shown);
+    expect(await within(card).findByText(/changed in another tab/)).toBeInTheDocument();
+    expect(sentBodies(fetchMock)).toEqual([]);
+    // Now the button says what it would send.
+    expect(within(card).getByRole("button", { name: "Add 3 seats" })).toBeInTheDocument();
+  });
+
+  it("offers no further seat until the new numbers are in", async () => {
+    let bought = false;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/addons/catalog") {
+        return { ok: !bought, status: bought ? 500 : 200, json: async () => seatCatalog(1) };
+      }
+      bought = true;
+      return { ok: true, status: 200, json: async () => ({ updated: true, seats: 2 }) };
+    });
+    vi.stubGlobal("fetch", fetchMock as never);
+    render(<AddonCardDeck />);
+    const card = await screen.findByTestId("addon-card-TECHNICIAN_SEATS");
+    fireEvent.click(within(card).getByRole("button", { name: "Add a seat" }));
+    expect(await within(card).findByText(/You now have 2 .* Refresh the page before you add more/)).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Add a seat" })).toBeDisabled();
   });
 
   it("names an order whose result is unknown until it is settled, then offers the new number", async () => {
@@ -1057,7 +1094,7 @@ describe("AddonCardDeck (RA-8271)", () => {
       return {
         ok: false,
         status: 409,
-        headers: new Headers(),
+        headers: new Headers({ "Idempotent-Replayed": "true" }),
         json: async () => ({ error: { code: "CONFLICT", message: "Your team changed. Nothing was charged." } }),
       };
     });
@@ -1073,8 +1110,8 @@ describe("AddonCardDeck (RA-8271)", () => {
     expect(await within(card).findByRole("button", { name: "Add a seat" })).toBeInTheDocument();
     expect(within(card).getByText(/Nothing was charged/)).toBeInTheDocument();
     expect(sentBodies(fetchMock)).toEqual([
-      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, seatTotal: 3 },
-      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, seatTotal: 3 },
+      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, expectedUsed: 3, seatTotal: 3 },
+      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, expectedUsed: 3, seatTotal: 3 },
     ]);
   });
 
@@ -1116,13 +1153,13 @@ describe("AddonCardDeck (RA-8271)", () => {
     ).toBeInTheDocument();
     fireEvent.click(within(card).getByRole("button", { name: /add a seat/i }));
     expect(
-      await within(card).findByText(/You now have 3 field technician seats/),
+      await within(card).findByText(/It brought you to 3 field technician seats/),
     ).toBeInTheDocument();
 
     const bodies = sentBodies(fetchMock);
     expect(bodies).toEqual([
-      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 2 },
-      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 2 }, // same body as the first press
+      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 2, expectedUsed: 1, seatTotal: 3 },
+      { addonKey: "TECHNICIAN_SEATS", expectedSeats: 2, expectedUsed: 1, seatTotal: 3 }, // same body as the first press
     ]);
     // The catalogue was re-read after the lost reply.
     await waitFor(() =>

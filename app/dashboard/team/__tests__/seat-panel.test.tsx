@@ -74,7 +74,7 @@ function stubFetch(handlers: Record<string, Handler>) {
       const url = String(input);
       calls.push({ url, init });
       if (url === "/api/team/members" && !handlers[url])
-        return json(200, { members: [] });
+        return json(200, { members: [], seatOrder: { held: 0, used: 0, buy: 1, buyForInvite: 1 } });
       if (url === "/api/team/invites" && init?.method !== "POST")
         return json(200, { invites: [] });
       // The server judges the owner as billing owner and a manager as staff.
@@ -282,6 +282,9 @@ describe("Team page at the seat limit", () => {
       addonKey: "TECHNICIAN_SEATS",
       returnTo: "team-invite",
       addingTechnician: true,
+      expectedSeats: 0,
+      expectedUsed: 0,
+      seatTotal: 1,
     });
     expect(readInviteDraft("owner_1")?.email).toBe("tech@example.com");
     vi.unstubAllGlobals();
@@ -552,7 +555,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
 
   it("a payment-due trial seat and an invite at the limit show one Buy a seat, not two", async () => {
     stubFetch({
-      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true }),
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true, seatOrder: { held: 0, used: 1, buy: 1, buyForInvite: 1 } }),
       "POST /api/team/invites": () => SEAT_402,
     });
     render(<TeamPage />);
@@ -589,7 +592,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
       members: [{ id: "t1", name: "Sam Field", email: "sam@example.com", role: "USER", managedById: null, createdAt: "2026-12-01T00:00:00Z" }],
       seatPaymentDue: true,
       seatLock: "too_few",
-      seatOrder: { held, buy, buyForInvite: buy + 1 },
+      seatOrder: { held, used: held + buy, buy, buyForInvite: buy + 1 },
     });
 
   it("says how many paid seats are missing, and orders exactly the number on the button", async () => {
@@ -603,7 +606,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Buy 2 seats" }));
     await waitFor(() => expect(sentOrders()).toHaveLength(1));
     expect(sentOrders()[0]).toEqual({
-      addonKey: "TECHNICIAN_SEATS", returnTo: "team-invite", addingTechnician: false, expectedSeats: 1, seatTotal: 3,
+      addonKey: "TECHNICIAN_SEATS", returnTo: "team-invite", addingTechnician: false, expectedSeats: 1, expectedUsed: 3, seatTotal: 3,
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /invite member/i }));
@@ -644,6 +647,41 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
     expect(await screen.findByRole("button", { name: "Buy a seat" })).toBeInTheDocument();
   });
 
+  // The server's stored answer for a key, which is what settles it.
+  const replayed = (status: number, body: unknown) => ({
+    ...json(status, body),
+    headers: new Headers({ "Idempotent-Replayed": "true" }),
+  });
+
+  it("sells nothing until it knows how many seats are needed, and keeps the invite", async () => {
+    let up = false;
+    stubFetch({
+      "/api/team/members": () =>
+        up
+          ? json(200, { members: [], seatOrder: { held: 1, used: 3, buy: 1, buyForInvite: 3 } })
+          : json(500, { error: "down" }),
+      "POST /api/team/invites": () => SEAT_402,
+    });
+    await openAndSend();
+    const again = await screen.findByRole("button", { name: "Check again" });
+    expect(screen.queryByRole("button", { name: /^buy/i })).toBeNull();
+    up = true;
+    fireEvent.click(again);
+    // Three: two technicians already here without a paid seat, and the one invited.
+    expect(await screen.findByRole("button", { name: "Buy 3 seats" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("colleague@example.com")).toHaveValue("tech@example.com");
+  });
+
+  it("says to send the invite again when a seat has come free", async () => {
+    stubFetch({
+      "/api/team/members": () => json(200, { members: [], seatOrder: { held: 2, used: 1, buy: 1, buyForInvite: 0 } }),
+      "POST /api/team/invites": () => SEAT_402,
+    });
+    await openAndSend();
+    expect(await screen.findByText(/you have a free seat now/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^buy/i })).toBeNull();
+  });
+
   it("sends an order whose reply was lost again as it was, and names it until it is settled", async () => {
     let buy = 2;
     let online = false;
@@ -655,7 +693,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
       },
       "POST /api/addons/checkout": () => {
         if (!online) throw new TypeError("Failed to fetch");
-        return json(409, { error: { code: "CONFLICT", message: "Your team changed. Nothing was charged." } });
+        return replayed(409, { error: { code: "CONFLICT", message: "Your team changed. Nothing was charged." } });
       },
     });
     render(<TeamPage />);
@@ -672,7 +710,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
 
   it("points to the unpaid invoice, not an ended free seat, when bought seats are off", async () => {
     stubFetch({
-      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true, seatLock: "not_paid", seatOrder: { held: 0, buy: 3, buyForInvite: 4 } }),
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true, seatLock: "not_paid", seatOrder: { held: 0, used: 3, buy: 3, buyForInvite: 4 } }),
     });
     render(<TeamPage />);
     expect(await screen.findByText(/seats aren't being paid for/i)).toBeInTheDocument();
@@ -682,7 +720,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
 
   it("closing the invite form hands the sale back to the trial seat panel", async () => {
     stubFetch({
-      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true }),
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true, seatOrder: { held: 0, used: 1, buy: 1, buyForInvite: 1 } }),
       "POST /api/team/invites": () => SEAT_402,
     });
     render(<TeamPage />);
@@ -727,6 +765,8 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
         headline="Headline here."
         sells={false}
         soldElsewhere="Sold over there."
+        order={null}
+        onRefresh={() => undefined}
         onBeforeBuy={() => undefined}
         onSeatAdded={() => undefined}
       />,
@@ -742,7 +782,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
   it("in the iOS shell the non-selling panel shows its headline and no billing words", async () => {
     state.iosShell = true;
     const calls = stubFetch({
-      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true }),
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true, seatOrder: { held: 0, used: 1, buy: 1, buyForInvite: 1 } }),
       "POST /api/team/invites": () => SEAT_402,
     });
     render(<TeamPage />);
@@ -775,7 +815,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
       return pending;
     }
     const panel = () => (
-      <SeatLimitPanel onBeforeBuy={() => undefined} onSeatAdded={() => undefined} />
+      <SeatLimitPanel order={{ held: 0, used: 1, buy: 1, buyForInvite: 2 }} onRefresh={() => undefined} onBeforeBuy={() => undefined} onSeatAdded={() => undefined} />
     );
 
     it("a new signed-in account never sees the old account's Buy a seat", async () => {
@@ -824,7 +864,7 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
     const PORTAL_A = "https://stripe.test/portal-owner-1";
     const onSeatAdded = vi.fn();
     const panel = () => (
-      <SeatLimitPanel onBeforeBuy={() => undefined} onSeatAdded={onSeatAdded} />
+      <SeatLimitPanel order={{ held: 0, used: 1, buy: 1, buyForInvite: 2 }} onRefresh={() => undefined} onBeforeBuy={() => undefined} onSeatAdded={onSeatAdded} />
     );
     /** The catalogue answers at once for whoever is signed in; checkout waits. */
     function heldCheckout() {

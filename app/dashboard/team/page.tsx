@@ -666,7 +666,7 @@ export default function TeamPage() {
           soldElsewhere="Add the seat from the invite form below. That seat covers this technician too."
           onBeforeBuy={() => undefined}
           onSeatAdded={() => void load()}
-          onRefused={() => void load()}
+          onRefresh={() => void load()}
         />
       )}
 
@@ -955,7 +955,7 @@ export default function TeamPage() {
                         setFocusRequest((n) => n + 1);
                         void load();
                       }}
-                      onRefused={() => void load()}
+                      onRefresh={() => void load()}
                     />
                   )}
                   {inviteForm.formState.errors.root && (

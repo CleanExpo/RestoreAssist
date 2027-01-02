@@ -11,6 +11,7 @@ import TrialFeedbackPage from "@/app/trial-feedback/page";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 import { applyRecurringAddonSubscription } from "@/lib/billing/fulfill-recurring-addon";
+import { oneSeatOrderAtATime } from "@/lib/billing/seat-order-lock";
 import {
   TechnicianSeatLimitReached,
   assertTechnicianSeatAvailable,
@@ -1996,6 +1997,42 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     // Their card fails.
     await prisma.featureEntitlement.updateMany({ where: { workspaceId: b.workspace.id }, data: { active: false } });
     expect(await technicianSeatUsage(prisma, b.org.id)).toMatchObject({ buy: 3, buyForInvite: 4, locked: "not_paid" });
+  });
+
+  it("sells enough seats for an invite to be let in, on an ordinary plan too", async () => {
+    const b = await business({ enrol: false });
+    await prisma.featureEntitlement.updateMany({
+      where: { workspaceId: b.workspace.id, sku: AddonSku.TECHNICIAN_SEATS },
+      data: { active: true, seats: 1, stripePriceId: "price_x", stripeSubscriptionId: `sub_two_${b.owner.id}` },
+    });
+    await takesPlan(b.owner.id);
+    await technicians(b.org.id, 3);
+    const admit = () => prisma.$transaction((tx) => assertTechnicianSeatAvailable(tx, b.org.id));
+    await expect(admit()).rejects.toBeInstanceOf(TechnicianSeatLimitReached);
+    const { purchased, buy, buyForInvite, locked } = await technicianSeatUsage(prisma, b.org.id);
+    // The three already working stay as they were, and one more seat is still one.
+    expect({ purchased, buy, buyForInvite, locked }).toEqual({ purchased: 1, buy: 1, buyForInvite: 3, locked: null });
+    await prisma.featureEntitlement.updateMany({
+      where: { workspaceId: b.workspace.id, sku: AddonSku.TECHNICIAN_SEATS },
+      data: { seats: purchased + buyForInvite },
+    });
+    await expect(admit()).resolves.toBeUndefined();
+    expect((await technicianSeatUsage(prisma, b.org.id)).buyForInvite).toBe(0);
+  });
+
+  it("runs one seat order per owner at a time", async () => {
+    const [a, b] = [`${S}-lock-a`, `${S}-lock-b`];
+    const ran: string[] = [];
+    const first = await oneSeatOrderAtATime(prisma, a, async () => {
+      expect(await oneSeatOrderAtATime(prisma, a, async () => ran.push("same owner"))).toBeNull();
+      await oneSeatOrderAtATime(prisma, b, async () => ran.push("another owner"));
+      return "first";
+    });
+    expect(first).toBe("first");
+    expect(ran).toEqual(["another owner"]);
+    // Free again, also after one that failed.
+    await expect(oneSeatOrderAtATime(prisma, a, async () => { throw new Error("card refused"); })).rejects.toThrow("card refused");
+    expect(await oneSeatOrderAtATime(prisma, a, async () => "next")).toBe("next");
   });
 
   it("does not sell one seat twice to an owner of two businesses, even at the same moment", async () => {
