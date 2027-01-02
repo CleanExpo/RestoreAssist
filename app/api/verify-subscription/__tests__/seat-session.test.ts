@@ -69,7 +69,7 @@ describe("POST /api/verify-subscription with a seat session", () => {
       items: {
         data: [
           {
-            price: { recurring: { interval: "month" } },
+            price: { id: "price_plan", recurring: { interval: "month" } },
             current_period_end: 2_000_000_000,
             current_period_start: 1_990_000_000,
           },

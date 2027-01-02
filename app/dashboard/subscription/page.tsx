@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import { PRICING_CONFIG, type PricingPlan } from "@/lib/pricing";
 import { Skeleton } from "@/components/ui/skeleton";
+import { amountFromStripe } from "@/lib/billing/stripe-amount";
+import { subscriptionChanged } from "@/lib/billing/subscription-changed";
 import toast from "react-hot-toast";
 import { notifyError } from "@/lib/notify";
 import { CancelSubscriptionDialog } from "@/components/billing/CancelSubscriptionDialog";
@@ -78,6 +80,18 @@ function SubscriptionPageContent() {
   const [loadSucceeded, setLoadSucceeded] = useState(false);
   const [activeAddons, setActiveAddons] = useState<ActiveAddon[]>([]);
 
+  // Only the answer to the newest request is shown. An older one can come back
+  // later, and says what was so before.
+  const newestRequest = useRef(0);
+  /** The same for the packs, which are asked for on their own. */
+  const catalogsAsked = useRef(0);
+  const catalogShown = useRef(0);
+  const showCatalog = (request: number) => {
+    if (request < catalogShown.current) return false;
+    catalogShown.current = request;
+    return true;
+  };
+
   useEffect(() => {
     fetchSubscription();
     // RA-1252: load user status for status-specific copy when Stripe sub is null
@@ -107,10 +121,11 @@ function SubscriptionPageContent() {
       .catch(() => {});
 
     // Same FeatureEntitlement source as requireAddon / Addons "Active" badge
+    const catalogRequest = ++catalogsAsked.current;
     fetch("/api/addons/catalog")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!data?.addons || !Array.isArray(data.owned)) return;
+        if (!data?.addons || !Array.isArray(data.owned) || !showCatalog(catalogRequest)) return;
         const owned = new Set<string>(data.owned);
         setActiveAddons(
           data.addons
@@ -135,10 +150,6 @@ function SubscriptionPageContent() {
       .catch(() => {});
   }, []);
 
-  // Only the answer to the newest request is shown. An older one can come back
-  // later, and says what was so before.
-  const newestRequest = useRef(0);
-
   const fetchSubscription = async (forceRefresh = false) => {
     const request = ++newestRequest.current;
     const overtaken = () => request !== newestRequest.current;
@@ -161,10 +172,11 @@ function SubscriptionPageContent() {
           // Refresh also syncs recurring add-on entitlements from Stripe —
           // reload Active packs from the same FeatureEntitlement SSOT.
           try {
+            const catalogRequest = ++catalogsAsked.current;
             const catalogRes = await fetch("/api/addons/catalog");
             if (catalogRes.ok) {
               const catalog = await catalogRes.json();
-              if (!overtaken() && catalog?.addons && Array.isArray(catalog.owned)) {
+              if (catalog?.addons && Array.isArray(catalog.owned) && showCatalog(catalogRequest)) {
                 const owned = new Set<string>(catalog.owned);
                 setActiveAddons(
                   catalog.addons
@@ -291,6 +303,7 @@ function SubscriptionPageContent() {
 
       if (response.ok) {
         toast.success("Subscription reactivated successfully");
+        subscriptionChanged();
         fetchSubscription();
       } else {
         const data = await response.json().catch(() => null);
@@ -314,12 +327,14 @@ function SubscriptionPageContent() {
     });
   };
 
-  const formatPrice = (amount: number, currency: string) => {
-    return new Intl.NumberFormat("en-AU", {
-      style: "currency",
-      currency: currency,
-    }).format(amount / 100);
-  };
+  const formatPrice = (amount: number, currency: string) =>
+    new Intl.NumberFormat("en-AU", { style: "currency", currency }).format(amount);
+  const isLifetime = subscription?.plan.name === "Lifetime";
+  /** What the plan costs, in whole units of its currency. Null when it isn't known. */
+  const planPrice =
+    subscription && subscription.plan.amount !== null
+      ? amountFromStripe(subscription.plan.amount, subscription.plan.currency)
+      : null;
 
   const handleSubscribe = async (plan: PricingPlan) => {
     setPricingLoading(plan);
@@ -483,10 +498,12 @@ function SubscriptionPageContent() {
                     {subscription.plan.name}
                   </h3>
                   <p className="text-brand-slate dark:text-slate-400">
-                    {subscription.plan.amount === null
+                    {isLifetime
+                      ? "Paid once"
+                      : planPrice === null
                       ? "The price is on your invoices"
                       : `${formatPrice(
-                          subscription.plan.amount,
+                          planPrice,
                           subscription.plan.currency,
                         )}/${subscription.plan.interval}`}
                   </p>
@@ -500,7 +517,9 @@ function SubscriptionPageContent() {
                         ? `Current period: ${formatDate(subscription.currentPeriodStart)} - ${formatDate(subscription.currentPeriodEnd)}`
                         : subscription.currentPeriodEnd
                           ? `Current period ends ${formatDate(subscription.currentPeriodEnd)}`
-                          : "Your billing dates are on your invoices"}
+                          : isLifetime
+                            ? "Nothing more to pay"
+                            : "Your billing dates are on your invoices"}
                     </span>
                   </div>
 
@@ -677,7 +696,7 @@ function SubscriptionPageContent() {
                         </div>
                       </div>
                       <span className="shrink-0 text-sm text-brand-slate dark:text-slate-300 tabular-nums">
-                        {formatPrice(addon.amount * 100, addon.currency)}/
+                        {formatPrice(addon.amount, addon.currency)}/
                         {addon.interval === "year" ? "yr" : "mo"}
                       </span>
                     </li>
@@ -900,7 +919,10 @@ function SubscriptionPageContent() {
         <CancelSubscriptionDialog
           open={showCancelDialog}
           onOpenChange={setShowCancelDialog}
-          onCancelled={() => fetchSubscription()}
+          onCancelled={() => {
+            subscriptionChanged();
+            fetchSubscription();
+          }}
         />
       </SimpleDashboardPageFrame>
     </BillingGate>

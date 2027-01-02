@@ -77,7 +77,7 @@ describe("checkout.session.completed — signup bonus (RA-6962)", () => {
         data: [
           {
             current_period_end: 2_000_000_000,
-            price: { recurring: { interval: "month" } },
+            price: { id: "price_plan", recurring: { interval: "month" } },
           },
         ],
       },

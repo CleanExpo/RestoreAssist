@@ -1,75 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { stripe } from "@/lib/stripe";
-import { prisma } from "@/lib/prisma";
-import { LIFETIME_PRICING_EMAIL } from "@/lib/lifetime-pricing";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
-import {
-  AccountChanged,
-  PLAN_BEFORE,
-  billingPeriod,
-  planAsItWas,
-  untilAccountHolds,
-} from "@/lib/billing/billing-period";
-import { planSubscriptionOf } from "@/lib/billing/customer-subscriptions";
-import { isLiveBaseSubscription, ownerAllows, planNameOf } from "@/lib/billing/live-base-subscription";
-import { firstOfNextMonth } from "@/lib/billing/monthly-reset";
-import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
+import { AccountChanged } from "@/lib/billing/billing-period";
+import { LIFETIME_CREDITS, findPlan } from "@/lib/billing/find-plan";
 
-const readAccount = (id: string) =>
-  prisma.user.findUnique({
-    where: { id },
-    select: {
-      id: true,
-      email: true,
-      stripeCustomerId: true,
-      lifetimeAccess: true,
-      subscriptionPlan: true,
-      creditsRemaining: true,
-      ...PLAN_BEFORE,
-    },
-  });
-type Account = NonNullable<Awaited<ReturnType<typeof readAccount>>>;
-
-const active = (plan: string | null, creditsRemaining: number | null) =>
+const active = (plan: string, creditsRemaining: number | null) =>
   NextResponse.json({
     success: true,
     subscription: { status: "ACTIVE", plan, creditsRemaining },
   });
-
-const LIFETIME_CREDITS = 999999;
-
-/** Lifetime one-time payers have no Stripe subscription. */
-const hasLifetime = (user: Account) =>
-  user.lifetimeAccess || (user.subscriptionStatus === "ACTIVE" && user.subscriptionPlan === "Lifetime");
-
-/** The Stripe customer with the account's email, unless it is another user's. */
-async function customerByEmail(user: Account): Promise<string | null> {
-  if (!user.email) return null;
-  const { data } = await stripe.customers.list({ email: user.email, limit: 1 });
-  const found = data[0];
-  if (!found || !ownerAllows(found, user.id)) return null;
-  const holder = await prisma.user.findUnique({
-    where: { stripeCustomerId: found.id },
-    select: { id: true },
-  });
-  return holder && holder.id !== user.id ? null : found.id;
-}
-
-/** Paid for lifetime access, where neither the webhook nor verify has run yet. */
-async function paidForLifetime(user: Account, customer: string): Promise<boolean> {
-  if (user.email !== LIFETIME_PRICING_EMAIL) return false;
-  const sessions = await stripe.checkout.sessions.list({ customer, limit: 10 });
-  return sessions.data.some(
-    (s) =>
-      s.mode === "payment" &&
-      s.metadata?.type === "lifetime" &&
-      s.payment_status === "paid" &&
-      ownerAllows(s, user.id),
-  );
-}
 
 export async function POST(request: NextRequest) {
   try {
@@ -98,67 +39,22 @@ export async function POST(request: NextRequest) {
       apiError(request, { code: "NOT_FOUND", message, status: 404 });
 
     try {
-      return await untilAccountHolds(async () => {
-        const user = await readAccount(userId);
-        if (!user) return notFound("User not found");
-        if (hasLifetime(user)) return active("Lifetime", LIFETIME_CREDITS);
-
-        // Every write below is for the account as it was just read. When it has
-        // changed since, what Stripe said may be old, and all of this runs again.
-        const save = async (data: Parameters<typeof prisma.user.updateMany>[0]["data"]) => {
-          const { count } = await prisma.user.updateMany({
-            where: { id: userId, ...planAsItWas(user) },
-            data,
-          });
-          if (count === 0) throw new AccountChanged(userId);
-        };
-
-        const customerId = user.stripeCustomerId ?? (await customerByEmail(user));
-        if (!customerId) return notFound("No Stripe customer found");
-
-        // Live = active, or a trialing BASE plan (Founding Trial early upgrade).
-        const { plan, found } = await planSubscriptionOf(user, customerId, isLiveBaseSubscription);
-        if (plan) {
-          const planName = planNameOf(plan);
-          await save({
-            // RA-8431: the owner's reading; a live plan reads as ACTIVE.
-            subscriptionStatus: subscriptionStatusFromStripe(plan) ?? undefined,
-            subscriptionPlan: planName,
-            stripeCustomerId: customerId,
-            subscriptionId: plan.id,
-            ...billingPeriod(plan, user.subscriptionId),
-            // RA-6962 (review): the month's usage starts again ONLY on a
-            // genuinely DIFFERENT subscription id, never on a status flip, so a
-            // poll can't hand out the allowance twice. A renewal is
-            // lib/report-limits.ts's. The signup bonus is the webhook's.
-            ...(user.subscriptionId === plan.id
-              ? {}
-              : { monthlyReportsUsed: 0, monthlyResetDate: firstOfNextMonth(new Date()) }),
-          });
-          return active(planName, user.creditsRemaining);
-        }
-
-        if (await paidForLifetime(user, customerId)) {
-          await save({
-            lifetimeAccess: true,
-            subscriptionStatus: "ACTIVE",
-            subscriptionPlan: "Lifetime",
-            creditsRemaining: LIFETIME_CREDITS,
-          });
+      const answer = await findPlan(userId);
+      switch (answer.found) {
+        case "plan":
+          return active(answer.name, answer.creditsRemaining);
+        case "lifetime":
           return active("Lifetime", LIFETIME_CREDITS);
-        }
-
-        // Nothing found goes by the same rule: a plan begun while Stripe was
-        // answering must not be reported as none.
-        if (!user.stripeCustomerId) await save({ stripeCustomerId: customerId });
-        else if ((await readAccount(userId))?.updatedAt?.getTime() !== user.updatedAt?.getTime()) {
-          throw new AccountChanged(userId);
-        }
-        return NextResponse.json(
-          { error: "No active subscription found", foundSubscriptions: found },
-          { status: 404 },
-        );
-      });
+        case "no-account":
+          return notFound("User not found");
+        case "no-customer":
+          return notFound("No Stripe customer found");
+        case "no-plan":
+          return NextResponse.json(
+            { error: "No active subscription found", foundSubscriptions: answer.subscriptions },
+            { status: 404 },
+          );
+      }
     } catch (err) {
       if (err instanceof AccountChanged) {
         return apiError(request, {

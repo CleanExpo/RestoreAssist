@@ -9,11 +9,9 @@ import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { customerByEmail } from "@/lib/billing/customer-by-email";
 import { planToChange } from "@/lib/billing/customer-subscriptions";
-import { isForAccount, ownerAllows } from "@/lib/billing/live-base-subscription";
-
-// A plan Stripe still bills, or is still trying to.
-const BILLED = ["active", "trialing", "past_due"];
+import { isForAccount } from "@/lib/billing/live-base-subscription";
 
 // RA-1243: accept optional reason + comment so we can capture churn signal.
 // Both are optional to preserve backwards compatibility with the old
@@ -82,17 +80,10 @@ export async function POST(request: NextRequest) {
         select: { stripeCustomerId: true, subscriptionId: true },
       });
 
-      let customerId = dbUser?.stripeCustomerId ?? null;
-
       // Back-compat: fall back to email lookup only when no stored id exists.
-      if (!customerId) {
-        const customers = await stripe.customers.list({
-          email: session.user.email!,
-          limit: 1,
-        });
-        const found = customers.data[0];
-        customerId = found && ownerAllows(found, userId) ? found.id : null;
-      }
+      const customerId =
+        dbUser?.stripeCustomerId ??
+        (await customerByEmail({ id: userId, email: session.user.email ?? null })).id;
 
       if (!customerId) {
         return apiError(request, {
@@ -107,7 +98,6 @@ export async function POST(request: NextRequest) {
       const { plan } = await planToChange(
         { id: userId, subscriptionId: dbUser?.subscriptionId ?? null },
         customerId,
-        (sub) => BILLED.includes(sub.status),
       );
 
       if (!plan || !isForAccount(plan, { id: userId, stripeCustomerId: customerId })) {

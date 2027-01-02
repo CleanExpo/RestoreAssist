@@ -87,9 +87,9 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
 
   it("Check subscription leaves the paid one on", async () => {
     await hold(true, NEW);
-    stripeApi.subscriptions.list.mockResolvedValue({
-      data: [sub(NEW, "active", 200), sub(OLD, "canceled", 100)],
-    });
+    const both = [sub(NEW, "active", 200), sub(OLD, "canceled", 100)];
+    stripeApi.subscriptions.list.mockResolvedValue({ data: both });
+    stripeApi.subscriptions.retrieve.mockImplementation(async (id: string) => both.find((s) => s.id === id));
     await syncRecurringAddonsFromStripe("cus");
     expect(await row()).toEqual({ active: true, stripeSubscriptionId: NEW });
   });

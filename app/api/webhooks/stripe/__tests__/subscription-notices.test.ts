@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   // RA-8431: what Stripe holds while a delivery is being handled. The retry
   // job's own reads go to retrieveSubscription.
   stripeNow: null as null | Record<string, unknown>,
+  /** What Stripe says of the invoice now, over what the event said. */
+  invoiceNow: null as Record<string, unknown> | Error | null,
   ledger: new Map<string, any>(),
   notifications: new Map<string, any>(),
   webhookEvents: new Map<string, any>(),
@@ -97,6 +99,7 @@ vi.mock("@/lib/prisma", () => {
         findUnique: async ({ where }: any) => {
           if (mocks.failNextRead && !open) {
             mocks.failNextRead = false;
+  mocks.invoiceNow = null;
             throw new Error("database connection lost");
           }
           return pick(where)[0] ?? null;
@@ -169,6 +172,14 @@ vi.mock("@/lib/stripe", async () => {
           mocks.stripeNow
             ? Promise.resolve(mocks.stripeNow)
             : mocks.retrieveSubscription(...args),
+      },
+      // The invoice as it is now: as the event had it, unless a test says otherwise.
+      invoices: {
+        retrieve: vi.fn(async () => {
+          if (mocks.invoiceNow instanceof Error) throw mocks.invoiceNow;
+          const delivered = constructEvent.mock.results.at(-1)?.value.data.object;
+          return { ...delivered, ...mocks.invoiceNow };
+        }),
       },
       events: eventsAsDelivered(constructEvent),
     },
@@ -341,6 +352,36 @@ const OK = { status: 200, body: { received: true } };
 const mail = (i = 0) => mocks.send.mock.calls[i][0] as any;
 
 describe("a failed renewal", () => {
+  it.each(["paid", "void"])("is not told of once the invoice is %s", async (status) => {
+    mocks.invoiceNow = { status };
+    expect(await deliver(failed())).toEqual(OK);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.notifications.size).toBe(0);
+  });
+
+  it("is told with what is owed now", async () => {
+    mocks.invoiceNow = { amount_due: 4500 };
+    expect(await deliver(failed())).toEqual(OK);
+    expect(mail().text).toContain("45.00");
+    expect(mail().text).not.toContain("99.00");
+  });
+
+  it("is told by the next delivery when Stripe could not be asked about the invoice", async () => {
+    const event = failed();
+    mocks.invoiceNow = new Error("stripe is down");
+    expect((await deliver(event)).status).toBe(500);
+    expect(mocks.send).not.toHaveBeenCalled();
+    mocks.invoiceNow = null;
+    expect(await deliver(event)).toEqual(OK);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("of an add-on that says only its SKU changes no plan and tells nobody", async () => {
+    expect(await deliver(failed({}, { userId: "u1", sku: "TECHNICIAN_SEATS" }), "unpaid")).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it("emails the holder the invoice's amount and the billing page, and writes one notice", async () => {
     expect(await deliver(failed())).toEqual(OK);
 

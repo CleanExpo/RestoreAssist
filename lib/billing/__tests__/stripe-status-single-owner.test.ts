@@ -31,11 +31,7 @@ const ALLOWED: Record<string, [number, string]> = {
     1,
     "downgradeUserToCanceled: subscription deleted / resource_missing",
   ],
-  "app/api/reactivate-subscription/route.ts::ACTIVE": [
-    1,
-    "user action after cancel_at_period_end=false. Follow-up: write the owner's reading of the updated subscription",
-  ],
-  "app/api/check-active-subscription/route.ts::ACTIVE": [
+  "lib/billing/find-plan.ts::ACTIVE": [
     1,
     "lifetime one-time checkout fallback, not a subscription",
   ],
@@ -141,7 +137,7 @@ describe("Stripe subscription status has one owner (RA-8431)", () => {
       "app/api/subscription/route.ts",
       "app/api/webhooks/stripe/route.ts",
       "app/api/verify-subscription/route.ts",
-      "app/api/check-active-subscription/route.ts",
+      "lib/billing/find-plan.ts",
       "lib/cron/reconcile-stripe.ts",
     ]) {
       expect(stripeFiles).toContain(f);

@@ -207,6 +207,8 @@ export async function deliverEmailOnce<T>({
           idempotencyKey,
           status: "FAILED",
           payloadHash: existing.payloadHash,
+          // Settled by a person or by the retry job, perhaps since it was read.
+          resolvedAt: null,
         },
         data: {
           status: "PENDING",

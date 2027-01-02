@@ -1,9 +1,33 @@
 import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
-import { isAddonSubscription, isForAccount, planItem } from "./live-base-subscription";
+import { isOver } from "./billing-period";
+import {
+  isAddonSubscription,
+  isForAccount,
+  planItem,
+  unreadProducts,
+} from "./live-base-subscription";
 
 const PAGE = 100;
 const MAX_PAGES = 20;
+
+/** With the products in it read, where only they can say whether it is a plan. */
+export async function withProducts(subscription: Stripe.Subscription): Promise<Stripe.Subscription> {
+  const unread = unreadProducts(subscription);
+  if (unread.length === 0) return subscription;
+  const products = new Map(
+    await Promise.all(unread.map(async (id) => [id, await stripe.products.retrieve(id)] as const)),
+  );
+  const data = subscription.items.data.map((item) => {
+    const product = typeof item.price.product === "string" && products.get(item.price.product);
+    return product ? { ...item, price: { ...item.price, product } } : item;
+  });
+  return { ...subscription, items: { ...subscription.items, data } };
+}
+
+/** A subscription as Stripe has it now. */
+export const readSubscription = async (id: string) =>
+  withProducts(await stripe.subscriptions.retrieve(id));
 
 /** Every subscription a Stripe customer has had, not only the first page. */
 export async function everySubscriptionOf(
@@ -47,30 +71,38 @@ export function pickPlan(
   };
 }
 
-export const planSubscriptionOf = async (
+export async function planSubscriptionOf(
   account: { id: string; subscriptionId: string | null },
   customerId: string,
   usable: (sub: Stripe.Subscription) => boolean,
-) => pickPlan(await everySubscriptionOf(customerId), account, customerId, usable);
+) {
+  const all = await everySubscriptionOf(customerId);
+  const read = await Promise.all(all.map((sub) => (usable(sub) ? withProducts(sub) : sub)));
+  return pickPlan(read, account, customerId, usable);
+}
+
+// A plan Stripe still bills, or is still trying to.
+const BILLED = ["active", "trialing", "past_due"];
 
 /**
  * The plan to cancel or to take up again. The one on the account, unless what
- * is recorded there is an add-on or is gone from Stripe: then the plan is
- * looked for. Who it belongs to is the caller's to check.
+ * is recorded there is an add-on, is over, or is gone from Stripe: then the
+ * plan is looked for, one that is being billed first. Who it belongs to is the
+ * caller's to check.
  */
 export async function planToChange(
   account: { id: string; subscriptionId: string | null },
   customerId: string,
-  usable: (sub: Stripe.Subscription) => boolean,
 ): Promise<{ plan: Stripe.Subscription | null; somebodyElses: boolean }> {
   if (account.subscriptionId) {
-    const stored = await stripe.subscriptions
-      .retrieve(account.subscriptionId)
-      .catch((err: unknown) => {
-        if ((err as { code?: string } | null)?.code === "resource_missing") return null;
-        throw err;
-      });
-    if (stored && !isAddonSubscription(stored)) return { plan: stored, somebodyElses: false };
+    const stored = await readSubscription(account.subscriptionId).catch((err: unknown) => {
+      if ((err as { code?: string } | null)?.code === "resource_missing") return null;
+      throw err;
+    });
+    if (stored && !isAddonSubscription(stored) && !isOver(stored)) {
+      return { plan: stored, somebodyElses: false };
+    }
   }
-  return planSubscriptionOf(account, customerId, usable);
+  const billed = await planSubscriptionOf(account, customerId, (sub) => BILLED.includes(sub.status));
+  return billed.plan ? billed : planSubscriptionOf(account, customerId, (sub) => !isOver(sub));
 }

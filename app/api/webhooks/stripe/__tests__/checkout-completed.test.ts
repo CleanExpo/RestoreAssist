@@ -17,7 +17,7 @@ vi.mock("@/lib/stripe", () => ({
       retrieve: vi.fn(async (id: string) => ({
         id,
         status: "active",
-        items: { data: [{ current_period_end: 2_000_000_000 }] },
+        items: { data: [{ current_period_end: 2_000_000_000, price: { id: "price_plan" } }] },
       })),
     },
   },

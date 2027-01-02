@@ -32,6 +32,7 @@ import { PRICING_CONFIG } from "@/lib/pricing";
 import {
   isAddonSubscription,
   isProvenHolder,
+  planItem,
   planNameFromStripe,
   type HeldSubscription,
   ownerAllows,
@@ -44,6 +45,8 @@ import {
   untilAccountHolds,
   type PlanBefore,
 } from "@/lib/billing/billing-period";
+import { readSubscription } from "@/lib/billing/customer-subscriptions";
+import { allowanceFor } from "@/lib/billing/monthly-reset";
 import { queueReceipt, sendReceipt } from "@/lib/billing/subscription-receipt";
 import { linkAcceptedInvites } from "@/lib/account/accepted-invites";
 import { reportError } from "@/lib/observability";
@@ -242,6 +245,7 @@ export async function POST(request: NextRequest) {
           const reading = await readAccountThenStripe(subscription.id, () =>
             prisma.user.findFirst({ where: customer, select: ACCOUNT_FIELDS }),
           );
+          if (reading && followsNoPlan(reading)) return;
           if (reading?.status !== "ACTIVE") {
             if (!reading) {
               // RA-1306: loud log when the event names an unknown customer.
@@ -279,6 +283,7 @@ export async function POST(request: NextRequest) {
             subscriptionPlan:
               planNameFromStripe(reading.subscription) ?? undefined,
             ...billingPeriod(reading.subscription, reading.account.subscriptionId),
+            ...allowanceFor(subscription.id, reading.account.subscriptionId),
             creditsRemaining: 999999,
           });
         });
@@ -326,7 +331,7 @@ export async function POST(request: NextRequest) {
             );
             // A subscription naming its owner renews only that user.
             if (!reading || !ownerAllows(reading.subscription, reading.account.id)) return;
-            if (isAddonSubscription(reading.subscription)) return;
+            if (followsNoPlan(reading)) return;
             const { count } = await prisma.user.updateMany({
               where: { id: reading.account.id, ...planAsItWas(reading.account) },
               data: {
@@ -358,7 +363,7 @@ export async function POST(request: NextRequest) {
               }),
             );
             // A failed payment never reopens a cancelled account.
-            if (reading?.status && reading.account.subscriptionStatus !== "CANCELED") {
+            if (reading?.status && !followsNoPlan(reading) && reading.account.subscriptionStatus !== "CANCELED") {
               await writeCurrentStatus(
                 reading,
                 { subscriptionId: failedSubscriptionId },
@@ -577,10 +582,11 @@ export async function POST(request: NextRequest) {
 }
 
 /** What a status write needs to know about the account before Stripe is asked. */
-const ACCOUNT_FIELDS = { id: true, ...PLAN_BEFORE } as const;
+const ACCOUNT_FIELDS = { id: true, lifetimeAccess: true, ...PLAN_BEFORE } as const;
 
 type AccountBefore = PlanBefore & {
   id: string;
+  lifetimeAccess: boolean | null;
   subscriptionStatus: SubscriptionStatus | null;
 };
 
@@ -604,7 +610,7 @@ async function readAccountThenStripe<A extends AccountBefore>(
 } | null> {
   const account = await findAccount();
   if (!account) return null;
-  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  const subscription = await readSubscription(subscriptionId);
   const mapped = subscriptionStatusFromStripe(subscription);
   // A subscription naming another owner never activates this account;
   // a downgrade still applies.
@@ -614,6 +620,17 @@ async function readAccountThenStripe<A extends AccountBefore>(
       : mapped;
   return { account, subscription, status };
 }
+
+/**
+ * What was read changes nothing about the account's plan: the subscription is an
+ * add-on, whatever it is recorded as, or the account was bought for life.
+ */
+const followsNoPlan = ({ account, subscription }: { account: AccountBefore; subscription: Stripe.Subscription }) =>
+  Boolean(account.lifetimeAccess) || isAddonSubscription(subscription);
+
+/** Stripe gives a reference as an id, or as the whole object where it is expanded. */
+const idOf = (reference: string | { id: string } | null | undefined) =>
+  typeof reference === "string" ? reference : (reference?.id ?? null);
 
 /** Reads the subscription an account holds now, for the one take-the-account rule. */
 const readHeldSubscription = (subscriptionId: string) =>
@@ -698,10 +715,8 @@ export async function handleCheckoutCompleted(
 
   const metadataUserId = session.metadata?.userId ?? null;
   const tier = session.metadata?.tier ?? null;
-  const customerId =
-    typeof session.customer === "string" ? session.customer : null;
-  const subscriptionId =
-    typeof session.subscription === "string" ? session.subscription : null;
+  const customerId = idOf(session.customer);
+  const subscriptionId = idOf(session.subscription);
 
   if (!metadataUserId) {
     console.error(
@@ -781,7 +796,24 @@ async function applyPlanCheckout(
     }
     return null;
   }
+  // Lifetime access is never traded for a plan that is paid by the month. They
+  // have paid for both, which a person has to put right.
+  if (account.lifetimeAccess) {
+    reportError(
+      new Error("A plan was bought for an account that has lifetime access: check whether to cancel and refund it"),
+      { stage: "stripe-webhook:checkout", userId: metadataUserId, subscriptionId },
+    );
+    return null;
+  }
   const live = status === "ACTIVE";
+  if (live && !planItem(subscription)) {
+    reportError(new Error("A paid checkout has no plan on it: nothing was activated"), {
+      stage: "stripe-webhook:checkout",
+      userId: metadataUserId,
+      subscriptionId,
+    });
+    return null;
+  }
   const subscriptionPlan = subscription
     ? planNameFromStripe(subscription)
     : null;
@@ -857,6 +889,7 @@ async function applyPlanCheckout(
             subscriptionId: subscriptionId ?? undefined,
             subscriptionPlan: subscriptionPlan ?? tier ?? undefined,
             ...(subscription ? billingPeriod(subscription, account.subscriptionId) : {}),
+            ...(live && subscriptionId ? allowanceFor(subscriptionId, account.subscriptionId) : {}),
             creditsRemaining: live ? 999999 : undefined,
           },
           tx,
@@ -925,25 +958,24 @@ export async function handleSubscriptionUpdated(
         select: ACCOUNT_FIELDS,
       }),
     );
-    if (!reading?.status) return;
+    if (!reading?.status || followsNoPlan(reading)) return;
     const { account: user, subscription: sub, status: mapped } = reading;
     // Preserve RA-907/RA-893: refresh the billing dates if present.
     const period = billingPeriod(sub, subscriptionId);
-    const ends = period.subscriptionEndsAt;
 
     if (mapped === user.subscriptionStatus) {
       // trialing -> active is ACTIVE -> ACTIVE here, but the period end moves from the
       // trial end to the first paid period. Without it the integration gate
       // (subscriptionEndsAt < now) shuts the day a Founding Trial starts paying.
-      if (mapped === "ACTIVE" && ends && user.subscriptionEndsAt?.getTime() !== ends.getTime()) {
-        await writeIfStillHeld(prisma, {
-          userId: user.id,
-          heldSubscriptionId: subscriptionId,
-          eventSubscriptionId: subscriptionId,
-          before: user,
-          data: period,
-        });
-      }
+      // It is written when nothing moved too: `updatedAt` then tells a slower
+      // delivery that what it read from Stripe is the older word.
+      await writeIfStillHeld(prisma, {
+        userId: user.id,
+        heldSubscriptionId: subscriptionId,
+        eventSubscriptionId: subscriptionId,
+        before: user,
+        data: { ...period, updatedAt: new Date() },
+      });
       return;
     }
 

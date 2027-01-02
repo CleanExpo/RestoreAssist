@@ -2,7 +2,7 @@ import type Stripe from "stripe";
 import { describe, expect, it, vi } from "vitest";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { AccountChanged, billingPeriod, periodOf, untilAccountHolds } from "../billing-period";
-import { isAddonSubscription, isLiveBaseSubscription } from "../live-base-subscription";
+import { isAddonSubscription, isLiveBaseSubscription, unreadProducts } from "../live-base-subscription";
 import { firstOfNextMonth } from "../monthly-reset";
 import { amountFromStripe, amountInWords } from "../stripe-amount";
 
@@ -43,6 +43,21 @@ describe("the dates a plan is billed for", () => {
     expect(periodOf(sub([plan({ current_period_start: START, current_period_end: end })]))).toEqual({});
   });
 
+  it("are none when only the start is given", () => {
+    expect(periodOf(sub([plan({ current_period_start: START })]))).toEqual({});
+  });
+
+  it.each([
+    ["canceled", date(END - 9)],
+    ["incomplete_expired", date(END - 9)],
+  ])("end the day a plan that is %s did", (status, ended) => {
+    expect(billingPeriod(sub([plan()], { status, ended_at: END - 9 }), "sub_1")).toEqual({
+      subscriptionEndsAt: ended,
+      nextBillingDate: null,
+      lastBillingDate: date(START),
+    });
+  });
+
   it("stay as stored when the same subscription leaves them out, and are cleared for another", () => {
     const without = sub([plan({})]);
     expect(billingPeriod(without, "sub_1")).toEqual({
@@ -66,6 +81,20 @@ describe("what counts as the plan", () => {
   ])("an add-on known by %s does not", (_what, addon) => {
     expect(isAddonSubscription(addon)).toBe(true);
     expect(isLiveBaseSubscription(addon)).toBe(false);
+  });
+
+  it.each([
+    ["an empty line", sub([{}])],
+    ["a price without an id", sub([{ price: {} }])],
+  ])("%s does not", (_what, unreadable) => {
+    expect(isLiveBaseSubscription(unreadable)).toBe(false);
+  });
+
+  it("the products to read are those Stripe gives only by id, when nothing else says what it is", () => {
+    const byId = (id: string) => ({ price: { id: "price_any", product: id } });
+    expect(unreadProducts(sub([byId("prod_1")]))).toEqual(["prod_1"]);
+    expect(unreadProducts(sub([byId("prod_1"), plan()]))).toEqual([]);
+    expect(unreadProducts(sub([byId("prod_1")], { metadata: { sku: "TECHNICIAN_SEATS" } }))).toEqual([]);
   });
 
   it("a plan with an add-on beside it does", () => {
@@ -108,4 +137,15 @@ it.each([
 ])("9900 of Stripe's units of %s", (currency, amount, words) => {
   expect(amountFromStripe(9900, currency)).toBe(amount);
   expect(amountInWords(9900, currency)).toBe(words);
+});
+
+it.each([
+  [Number.NaN, "aud"],
+  [-1, "aud"],
+  [99.5, "aud"],
+  [9900, ""],
+  [9900, "dollars"],
+])("%s of %j is no amount", (units, currency) => {
+  expect(amountFromStripe(units, currency)).toBeNull();
+  expect(amountInWords(units, currency)).toBeNull();
 });

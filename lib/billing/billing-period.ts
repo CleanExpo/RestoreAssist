@@ -12,22 +12,36 @@ const at = (seconds: unknown) =>
     ? new Date(seconds * 1000)
     : undefined;
 
+/** A subscription that is over. Stripe can't take it up again. */
+export const isOver = (subscription: Pick<Stripe.Subscription, "status">) =>
+  subscription.status === "canceled" || subscription.status === "incomplete_expired";
+
 /** The dates Stripe bills the plan for now; a period that ends before it starts is none. */
 export function periodOf(subscription: Stripe.Subscription | null | undefined): { start?: Date; end?: Date } {
   const item = planItem(subscription);
   const start = at(item?.current_period_start);
   const end = at(item?.current_period_end);
-  return start && end && start >= end ? {} : { start, end };
+  // A start alone would stand beside the end of another period.
+  if (!end) return {};
+  return start && start >= end ? {} : { start, end };
 }
 
 /**
  * The billing dates to write for a subscription. What Stripe leaves out keeps
  * the stored date while the account goes on with the same subscription. On
- * another one the old date is cleared: it was the end of something else.
+ * another one the old date is cleared: it was the end of something else. One
+ * that is over ended the day it did, not when its period would have.
  */
 export function billingPeriod(subscription: Stripe.Subscription, heldSubscriptionId: string | null) {
   const { start, end } = periodOf(subscription);
   const missing = heldSubscriptionId === subscription.id ? undefined : null;
+  if (isOver(subscription)) {
+    return {
+      subscriptionEndsAt: at(subscription.ended_at) ?? missing,
+      nextBillingDate: null,
+      lastBillingDate: start ?? missing,
+    };
+  }
   return {
     subscriptionEndsAt: end ?? missing,
     nextBillingDate: end ?? missing,

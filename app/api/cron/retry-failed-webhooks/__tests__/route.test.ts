@@ -104,4 +104,16 @@ describe("GET /api/cron/retry-failed-webhooks", () => {
     expect(body.itemsProcessed).toBe(7);
     expect(body.status).toBe("completed");
   });
+
+  it.each([
+    ["webhook retries", retryFailedEvents],
+    ["plan-ended emails", resendUnsentEndedNotices],
+    ["receipts", resendUnsentReceipts],
+  ])("runs the others when the %s fail, and reports the failure", async (_what, part) => {
+    part.mockRejectedValue(new Error("database connection lost"));
+    await expect(GET(requestWithAuth(`Bearer ${SECRET}`))).rejects.toThrow("failed");
+    for (const each of [retryFailedEvents, resendUnsentEndedNotices, resendUnsentReceipts]) {
+      expect(each).toHaveBeenCalledTimes(1);
+    }
+  });
 });

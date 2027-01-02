@@ -1,6 +1,7 @@
 "use client";
 
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { onSubscriptionChanged } from "@/lib/billing/subscription-changed";
 import { useEffect, useState } from "react";
 import { Clock, Loader2 } from "lucide-react";
 import toast from "react-hot-toast";
@@ -22,17 +23,32 @@ export function CancellationCountdownBanner() {
   const [reactivating, setReactivating] = useState(false);
 
   useEffect(() => {
-    fetch("/api/subscription")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.subscription?.cancelAtPeriodEnd) {
-          setState({
-            cancelAtPeriodEnd: true,
-            currentPeriodEnd: data.subscription.currentPeriodEnd ?? null,
-          });
-        }
-      })
-      .catch(() => {});
+    // Only the answer to the newest request counts. The page below can cancel
+    // the plan or take it up again while an older one is on its way.
+    let newest = 0;
+    const ask = () => {
+      const request = ++newest;
+      fetch("/api/subscription")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!data || request !== newest) return;
+          setState(
+            data.subscription?.cancelAtPeriodEnd
+              ? {
+                  cancelAtPeriodEnd: true,
+                  currentPeriodEnd: data.subscription.currentPeriodEnd ?? null,
+                }
+              : null,
+          );
+        })
+        .catch(() => {});
+    };
+    ask();
+    const stopListening = onSubscriptionChanged(ask);
+    return () => {
+      newest += 1;
+      stopListening();
+    };
   }, []);
 
   if (!state?.cancelAtPeriodEnd) return null;

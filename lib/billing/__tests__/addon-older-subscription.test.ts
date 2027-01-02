@@ -181,6 +181,7 @@ describe("Check subscription (sync) with a cancelled and a paid subscription", (
     async (_, data) => {
       db.row = rowOn("sub_new");
       stripeApi.subscriptions.list.mockResolvedValue({ data });
+      stripeHolds(...data);
       await syncRecurringAddonsFromStripe("cus_1");
       expect(db.row).toMatchObject({
         active: true,
@@ -190,9 +191,34 @@ describe("Check subscription (sync) with a cancelled and a paid subscription", (
     },
   );
 
+  it("leaves off an add-on that was cancelled while Stripe was being read", async () => {
+    const was = sub("sub_new", "active", 200);
+    db.row = rowOn("sub_new");
+    stripeApi.subscriptions.list.mockResolvedValue({ data: [was] });
+    stripeApi.subscriptions.retrieve.mockImplementationOnce(async () => {
+      put({ active: false });
+      return was;
+    });
+    stripeApi.subscriptions.retrieve.mockResolvedValue(sub("sub_new", "canceled", 200));
+    expect(await syncRecurringAddonsFromStripe("cus_1")).toEqual({ examined: 1, granted: 0 });
+    expect(db.row).toMatchObject({ active: false });
+    expect(db.history).toEqual([false, false]);
+  });
+
+  it("finds a paid add-on past Stripe's first page, and one that says only its SKU", async () => {
+    const bySku = { ...paid, metadata: { sku: "BOOKKEEPING", workspaceId: "ws" } } as typeof paid;
+    stripeHolds(bySku);
+    stripeApi.subscriptions.list.mockImplementation(async ({ starting_after }: { starting_after?: string }) =>
+      starting_after ? { data: [bySku], has_more: false } : { data: [{ id: "sub_plan", metadata: {} }], has_more: true },
+    );
+    expect(await syncRecurringAddonsFromStripe("cus_1")).toEqual({ examined: 1, granted: 1 });
+    expect(db.row).toMatchObject({ active: true, stripeSubscriptionId: "sub_new" });
+  });
+
   it("switches on a paid add-on whose webhook was missed", async () => {
     db.row = rowOn("sub_old", { active: false });
     stripeApi.subscriptions.list.mockResolvedValue({ data: [paid, old] });
+    stripeHolds(paid, old);
     await syncRecurringAddonsFromStripe("cus_1");
     expect(db.row).toMatchObject({
       active: true,

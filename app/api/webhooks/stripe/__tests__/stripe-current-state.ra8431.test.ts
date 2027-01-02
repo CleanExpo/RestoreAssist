@@ -119,6 +119,9 @@ vi.mock("@/lib/stripe", async () => {
   return {
     stripe: {
       webhooks: { constructEvent },
+      invoices: {
+        retrieve: vi.fn(async (id: string) => ({ id, status: "open", amount_due: 9900, currency: "aud" })),
+      },
       subscriptions: {
         retrieve: vi.fn(async (id: string) => {
           if (mocks.readError) throw mocks.readError;

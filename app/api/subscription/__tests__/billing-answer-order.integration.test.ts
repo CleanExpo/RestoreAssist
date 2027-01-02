@@ -8,7 +8,9 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import type Stripe from "stripe";
 
-const { signedIn, retrieve, list, session, receipt, customers } = vi.hoisted(() => ({
+const { signedIn, retrieve, list, session, receipt, customers, update, product } = vi.hoisted(() => ({
+  update: vi.fn(),
+  product: vi.fn(),
   customers: vi.fn(),
   signedIn: vi.fn(),
   retrieve: vi.fn(),
@@ -26,19 +28,29 @@ vi.mock("@/lib/email", async (original) => ({
 vi.mock("@/lib/stripe", async (original) => ({
   ...(await original<typeof import("@/lib/stripe")>()),
   stripe: {
-    subscriptions: { retrieve, list },
+    subscriptions: { retrieve, list, update },
+    products: { retrieve: product },
     checkout: { sessions: { retrieve: session } },
     customers: { list: customers },
-    prices: { retrieve: async () => ({ nickname: null, unit_amount: 9900, currency: "aud", recurring: { interval: "month" } }) },
+    prices: {
+      retrieve: async (id: string) => ({
+        nickname: null,
+        unit_amount: id === PRICING_CONFIG.prices.monthly ? 9900 : 1100,
+        currency: "aud",
+        recurring: { interval: "month" },
+      }),
+    },
   },
 }));
 
+import { POST as cancel } from "@/app/api/cancel-subscription/route";
 import { POST as checkActive } from "@/app/api/check-active-subscription/route";
+import { POST as reactivate } from "@/app/api/reactivate-subscription/route";
 import { GET as subscriptionPage } from "@/app/api/subscription/route";
 import { POST as verify } from "@/app/api/verify-subscription/route";
 import { handleCheckoutCompleted, handleSubscriptionUpdated } from "@/app/api/webhooks/stripe/route";
 import { resendUnsentReceipts } from "@/lib/billing/subscription-receipt";
-import { EmailDeliveryNotAttempted } from "@/lib/email-delivery-errors";
+import { EmailDeliveryNotAttempted, EmailDeliveryRejected } from "@/lib/email-delivery-errors";
 import { prisma } from "@/lib/prisma";
 import { PRICING_CONFIG } from "@/lib/pricing";
 
@@ -181,6 +193,7 @@ describe.skipIf(!HAS_DB)("an older answer from Stripe and a renewal", () => {
     });
     retrieve.mockImplementationOnce(async () => says(who, RENEWED_END));
     const body = await (await subscriptionPage(request("/api/subscription"))).json();
+    expect(retrieve).toHaveBeenCalledTimes(2);
     expect(body.subscription.currentPeriodEnd).toBe(RENEWED_END);
     expect((await now(who)).subscriptionEndsAt).toEqual(date(RENEWED_END));
   });
@@ -461,7 +474,7 @@ describe.skipIf(!HAS_DB)("an older answer from Stripe and a renewal", () => {
       current_period_start: OLD_END - 9 * DAY,
     } as never);
     retrieve.mockResolvedValue(both);
-    expect((await page()).subscription.currentPeriodEnd).toBe(RENEWED_END);
+    expect((await page()).subscription).toMatchObject({ currentPeriodEnd: RENEWED_END, plan: { amount: 9900 } });
     expect((await now(who)).subscriptionEndsAt).toEqual(date(RENEWED_END));
   });
 
@@ -494,6 +507,45 @@ describe.skipIf(!HAS_DB)("an older answer from Stripe and a renewal", () => {
       expect(receipt).toHaveBeenCalledTimes(2);
     });
 
+    it("that was refused counts as tried, and two runs at once send it once", async () => {
+      const who = await account(NEW);
+      session.mockResolvedValue(paid(who));
+      retrieve.mockResolvedValue(says(who, RENEWED_END));
+      receipt.mockRejectedValue(new EmailDeliveryRejected("refused"));
+      await handleCheckoutCompleted(checkoutEvent(who));
+      await waited(who);
+      expect(await resendUnsentReceipts()).toBe(1);
+
+      receipt.mockReset();
+      receipt.mockResolvedValue({ data: { id: "email_2" }, error: null });
+      await prisma.outboundEmailDelivery.update({
+        where: { idempotencyKey: `subscription-receipt:cs_${who.sub}` },
+        data: { updatedAt: new Date(Date.now() - 6 * 3600_000) },
+      });
+      const sent = await Promise.all([resendUnsentReceipts(), resendUnsentReceipts()]);
+      expect(sent.sort()).toEqual([0, 1]);
+      expect(receipt).toHaveBeenCalledTimes(1);
+    });
+
+    it("a person has settled is not sent after all", async () => {
+      const who = await account(NEW);
+      session.mockResolvedValue(paid(who));
+      retrieve.mockResolvedValue(says(who, RENEWED_END));
+      receipt.mockRejectedValueOnce(new EmailDeliveryNotAttempted("not configured"));
+      await handleCheckoutCompleted(checkoutEvent(who));
+      await waited(who);
+      session.mockImplementation(async () => {
+        await prisma.outboundEmailDelivery.update({
+          where: { idempotencyKey: `subscription-receipt:cs_${who.sub}` },
+          data: { resolvedAt: new Date(), resolvedBy: "a person" },
+        });
+        return paid(who);
+      });
+      await resendUnsentReceipts();
+      expect(receipt).toHaveBeenCalledTimes(1);
+      expect(await owed(who)).toMatchObject({ status: "FAILED", resolvedAt: expect.any(Date) });
+    });
+
     it("is not sent late for a plan that has stopped", async () => {
       const who = await account(NEW);
       session.mockResolvedValue(paid(who));
@@ -519,6 +571,246 @@ describe.skipIf(!HAS_DB)("an older answer from Stripe and a renewal", () => {
       await handleCheckoutCompleted(event);
       // Nor is the next bill dated by when Stripe's message came.
       expect(receipt).toHaveBeenCalledWith(expect.objectContaining({ charged, nextBillingDate: null }));
+    });
+  });
+
+  it("a delivery that changed nothing still tells an older one that it is the older one", async () => {
+    const who = await account();
+    retrieve.mockImplementationOnce(async () => {
+      await handleSubscriptionUpdated(updatedEvent(who));
+      return says(who, OLD_END, { status: "past_due" });
+    });
+    retrieve.mockImplementation(async () => says(who, OLD_END));
+    await handleSubscriptionUpdated(updatedEvent(who));
+    expect((await now(who)).subscriptionStatus).toBe("ACTIVE");
+    expect(retrieve).toHaveBeenCalledTimes(3);
+  });
+
+  it("a delivery with the same end puts the other dates right", async () => {
+    const who = await account({ nextBillingDate: null });
+    retrieve.mockResolvedValue(says(who, OLD_END));
+    await handleSubscriptionUpdated(updatedEvent(who));
+    expect(await now(who)).toMatchObject({
+      nextBillingDate: date(OLD_END),
+      lastBillingDate: date(OLD_END - 30 * DAY),
+    });
+  });
+
+  it("a plan that is over ended the day it did, and isn't billed again", async () => {
+    const who = await account();
+    retrieve.mockResolvedValue(says(who, RENEWED_END, { status: "canceled", ended_at: OLD_END - DAY }));
+    await page();
+    expect(await now(who)).toMatchObject({
+      subscriptionStatus: "CANCELED",
+      subscriptionEndsAt: date(OLD_END - DAY),
+      nextBillingDate: null,
+    });
+  });
+
+  it("the check after paying finds a plan saved while Stripe knew no customer", async () => {
+    const who = await account({ ...NEW, stripeCustomerId: null });
+    customers.mockImplementationOnce(async () => {
+      await set(who, { stripeCustomerId: `cus_${who.sub}`, subscriptionId: who.sub, subscriptionStatus: "ACTIVE" });
+      return { data: [] };
+    });
+    list.mockImplementation(async () => listed(says({ ...who, stripeCustomerId: `cus_${who.sub}` }, RENEWED_END)));
+    expect((await check()).status).toBe(200);
+  });
+
+  it("the return from checkout asks again before it says the plan isn't running", async () => {
+    const who = await account();
+    session.mockResolvedValue(paid(who));
+    retrieve.mockImplementationOnce(async () => {
+      await renew(who);
+      return says(who, OLD_END, { status: "past_due" });
+    });
+    retrieve.mockImplementation(async () => says(who, RENEWED_END));
+    expect((await confirm(who)).status).toBe(200);
+  });
+
+  it("a lifetime payment confirmed for an account that is gone is told so", async () => {
+    const who = await account(NEW);
+    session.mockResolvedValue({ ...paid(who), mode: "payment", metadata: { type: "lifetime", userId: "gone" } });
+    signedIn.mockResolvedValue({ user: { id: "gone", email: who.email } });
+    expect((await confirm(who)).status).toBe(404);
+  });
+
+  describe("lifetime access", () => {
+    const LIFETIME = { lifetimeAccess: true, subscriptionPlan: "Lifetime" };
+
+    it("is not traded for a plan paid by the month, and nobody is sent its receipt", async () => {
+      const who = await account({ ...LIFETIME, subscriptionId: null });
+      retrieve.mockResolvedValue(says(who, RENEWED_END));
+      await handleCheckoutCompleted(checkoutEvent(who));
+      expect(await now(who)).toMatchObject({ ...LIFETIME, subscriptionId: null });
+      expect(receipt).not.toHaveBeenCalled();
+    });
+
+    it("is not ended by an old plan that is still on file", async () => {
+      const who = await account(LIFETIME);
+      retrieve.mockResolvedValue(says(who, OLD_END, { status: "canceled", ended_at: OLD_END }));
+      list.mockResolvedValue(listed());
+      expect((await page("?refresh=true")).subscription).toMatchObject({ status: "active", plan: { name: "Lifetime" } });
+      await handleSubscriptionUpdated(updatedEvent(who));
+      expect(await now(who)).toMatchObject({ ...LIFETIME, subscriptionStatus: "ACTIVE" });
+      // Nor does the page say it has, when that plan's end was written on the account.
+      await set(who, { subscriptionStatus: "CANCELED" });
+      expect((await page()).subscription).toMatchObject({
+        status: "active",
+        currentPeriodEnd: null,
+        plan: { name: "Lifetime" },
+      });
+    });
+  });
+
+  it.each([
+    ["has only the customer", {}],
+    ["has neither", { stripeCustomerId: null }],
+  ])("a refresh finds the plan of an account that %s on file", async (_what, without) => {
+    const who = { ...(await account({ ...NEW, ...without })), stripeCustomerId: `cus_found_${S}_${count}` };
+    if (!("stripeCustomerId" in without)) await set(who, { stripeCustomerId: who.stripeCustomerId });
+    customers.mockResolvedValue({ data: [{ id: who.stripeCustomerId, metadata: {} }] });
+    list.mockResolvedValue(listed(says(who, RENEWED_END)));
+    retrieve.mockResolvedValue(says(who, RENEWED_END));
+    expect(await page("?refresh=true")).toMatchObject({ refreshed: true, subscription: { id: who.sub, status: "active" } });
+    expect(await now(who)).toMatchObject({ subscriptionId: who.sub, stripeCustomerId: who.stripeCustomerId });
+  });
+
+  it("a refresh says so when it could not look for the plan", async () => {
+    await account(NEW);
+    list.mockRejectedValue(new Error("stripe is down"));
+    expect(await page("?refresh=true")).toMatchObject({ refreshed: false });
+  });
+
+  it("the subscription page shows a plan put on file while it was reading a seat", async () => {
+    const who = await account();
+    const real = { ...who, sub: `${who.sub}_real` };
+    retrieve.mockImplementationOnce(async () => {
+      await set(who, { subscriptionId: real.sub });
+      return seat(who, { sku: "TECHNICIAN_SEATS" });
+    });
+    retrieve.mockImplementation(async () => says(real, RENEWED_END));
+    expect((await page()).subscription).toMatchObject({ id: real.sub, currentPeriodEnd: RENEWED_END });
+  });
+
+  it("the subscription page guesses no price while Stripe can't be reached", async () => {
+    await account();
+    retrieve.mockRejectedValue(new Error("stripe is down"));
+    expect((await page()).subscription.plan).toMatchObject({ name: PRICING_CONFIG.pricing.monthly.name, amount: null });
+  });
+
+  it("the subscription page shows no start that is later than the end it stands beside", async () => {
+    const who = await account({ lastBillingDate: date(RENEWED_END) });
+    const noStart = says(who, OLD_END);
+    delete (noStart.items.data[0] as { current_period_start?: number }).current_period_start;
+    retrieve.mockResolvedValue(noStart);
+    expect((await page()).subscription).toMatchObject({ currentPeriodStart: null, currentPeriodEnd: OLD_END });
+  });
+
+  it("a product Stripe gives only by id is read before its subscription counts as the plan", async () => {
+    const who = await account(NEW);
+    const byId = says(who, RENEWED_END);
+    byId.items.data[0].price = { id: "price_any", product: "prod_any", recurring: { interval: "month" } } as never;
+    list.mockResolvedValue(listed(byId));
+    product.mockResolvedValue({ id: "prod_any", metadata: { sku: "TECHNICIAN_SEATS" } });
+    expect((await check()).status).toBe(404);
+    product.mockResolvedValue({ id: "prod_any", metadata: {} });
+    expect((await check()).status).toBe(200);
+  });
+
+  describe("a paid checkout", () => {
+    it("starts the month's reports again on a new plan", async () => {
+      const who = await account({ subscriptionId: `sub_was_${S}_${count}`, subscriptionStatus: "CANCELED", monthlyReportsUsed: 7 });
+      retrieve.mockImplementation(async (id: string) =>
+        id === who.sub ? says(who, RENEWED_END) : says({ ...who, sub: id }, OLD_END, { status: "canceled" }),
+      );
+      await handleCheckoutCompleted(checkoutEvent(who));
+      expect(await now(who)).toMatchObject({ subscriptionId: who.sub, monthlyReportsUsed: 0 });
+    });
+
+    it("counts when Stripe gives its customer and subscription whole", async () => {
+      const who = await account({ ...NEW, stripeCustomerId: null });
+      const customer = `cus_whole_${S}`;
+      const event = checkoutEvent(who);
+      Object.assign(event.data.object, { customer: { id: customer }, subscription: { id: who.sub } });
+      retrieve.mockResolvedValue(says({ ...who, stripeCustomerId: customer }, RENEWED_END));
+      await handleCheckoutCompleted(event);
+      expect(await now(who)).toMatchObject({ subscriptionId: who.sub, stripeCustomerId: customer, subscriptionStatus: "ACTIVE" });
+    });
+
+    it("with nothing on its subscription gives no plan", async () => {
+      const who = await account(NEW);
+      retrieve.mockResolvedValue(says(who, null, { items: { data: [] } }));
+      await handleCheckoutCompleted(checkoutEvent(who));
+      expect(await now(who)).toMatchObject({ subscriptionStatus: "TRIAL", subscriptionId: null, addonReports: 0 });
+      expect(receipt).not.toHaveBeenCalled();
+    });
+
+    it("of a plan told to stop names no next bill on its receipt", async () => {
+      const who = await account(NEW);
+      retrieve.mockResolvedValue(says(who, RENEWED_END, { cancel_at_period_end: true }));
+      await handleCheckoutCompleted(checkoutEvent(who));
+      expect(receipt).toHaveBeenCalledWith(expect.objectContaining({ nextBillingDate: null }));
+    });
+  });
+
+  it("an add-on known only by its SKU never brings an ended plan back", async () => {
+    const who = await account({ subscriptionStatus: "EXPIRED" });
+    retrieve.mockResolvedValue(seat(who, { sku: "TECHNICIAN_SEATS" }));
+    await handleSubscriptionUpdated(updatedEvent(who));
+    expect((await now(who)).subscriptionStatus).toBe("EXPIRED");
+  });
+
+  describe("stopping a plan and taking it up again", () => {
+    const stop = () => cancel(request("/api/cancel-subscription", {}));
+    const resume = () => reactivate(request("/api/reactivate-subscription", {}));
+    beforeEach(() => update.mockImplementation(async (id: string) => ({ id })));
+
+    it.each([
+      ["stopping", stop],
+      ["taking up", resume],
+    ])("%s leaves alone the customer another account has on file", async (_what, act) => {
+      const other = await account();
+      const who = await account({ ...NEW, stripeCustomerId: null });
+      customers.mockResolvedValue({ data: [{ id: other.stripeCustomerId, metadata: {} }] });
+      list.mockResolvedValue(listed(says(other, RENEWED_END, { metadata: {} })));
+      expect((await act()).ok).toBe(false);
+      expect(update).not.toHaveBeenCalled();
+      expect((await now(who)).stripeCustomerId).toBeNull();
+    });
+
+    it.each([
+      ["stopping", stop],
+      ["taking up", resume],
+    ])("%s goes by the plan that runs, not the ended one on file", async (_what, act) => {
+      const who = await account();
+      const running = says({ ...who, sub: `${who.sub}_new` }, RENEWED_END, { created: 2 });
+      const ended = says(who, OLD_END, { status: "canceled", ended_at: OLD_END });
+      retrieve.mockResolvedValue(ended);
+      list.mockResolvedValue(listed(running, ended));
+      update.mockResolvedValue(running);
+      expect((await act()).status).toBe(200);
+      expect(update.mock.calls.map(([id]) => id)).toEqual([`${who.sub}_new`]);
+    });
+
+    it("a plan behind on a payment stays behind when it is taken up again", async () => {
+      const who = await account({ subscriptionStatus: "PAST_DUE" });
+      const late = says(who, OLD_END, { status: "past_due" });
+      retrieve.mockResolvedValue(late);
+      update.mockResolvedValue(late);
+      expect((await resume()).status).toBe(200);
+      expect((await now(who)).subscriptionStatus).toBe("PAST_DUE");
+    });
+
+    it("what was written while Stripe took the plan up again stays", async () => {
+      const who = await account();
+      retrieve.mockResolvedValue(says(who, OLD_END));
+      update.mockImplementation(async () => {
+        await set(who, { subscriptionStatus: "PAST_DUE" });
+        return says(who, OLD_END);
+      });
+      expect((await resume()).status).toBe(200);
+      expect((await now(who)).subscriptionStatus).toBe("PAST_DUE");
     });
   });
 

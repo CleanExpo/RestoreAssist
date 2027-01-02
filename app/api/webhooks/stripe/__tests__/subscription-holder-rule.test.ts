@@ -494,7 +494,8 @@ describe("customer.subscription.updated goes through the same conditional write"
       id: subscriptionId,
       status,
       metadata: {},
-      items: { data: [{ current_period_end: PERIOD_END }] },
+      items: { data: [{ current_period_end: PERIOD_END, price: { id: "price_plan" } }] },
+      ...(["canceled", "incomplete_expired"].includes(status) ? { ended_at: PERIOD_END } : {}),
     };
     stripeMock.subscriptions.retrieve.mockResolvedValue(object);
     return {

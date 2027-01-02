@@ -22,7 +22,17 @@ export function planItem<I extends Item>(
   sub: { items?: { data?: I[] } | null } | null | undefined,
 ): I | undefined {
   const items = sub?.items?.data ?? [];
-  return items.find(isBaseItem) ?? items.find((item) => !isAddonItem(item));
+  return items.find(isBaseItem) ?? items.find((item) => item.price?.id && !isAddonItem(item));
+}
+
+/**
+ * Products a subscription gives only by id, when nothing else on it says
+ * whether it is a plan or an add-on.
+ */
+export function unreadProducts(sub: Parameters<typeof isAddonSubscription>[0]): string[] {
+  const items = sub.items?.data ?? [];
+  if (isAddonSubscription(sub) || items.some(isBaseItem)) return [];
+  return items.flatMap(({ price }) => (typeof price?.product === "string" ? [price.product] : []));
 }
 
 /** An add-on is paid for on a subscription of its own. It is never the plan. */

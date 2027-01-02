@@ -378,7 +378,7 @@ describe("POST /api/verify-subscription — session replay guard (RA-6972)", () 
       id: "sub_old",
       status: "canceled",
       created: 1_000_000_000,
-      items: { data: [{ current_period_end: 1, current_period_start: 0 }] },
+      items: { data: [{ current_period_end: 1, current_period_start: 0, price: { id: "price_plan" } }] },
     } as any);
     vi.mocked(prisma.user.findUnique).mockResolvedValue({
       subscriptionId: "sub_new",
@@ -412,7 +412,7 @@ describe("POST /api/verify-subscription — session replay guard (RA-6972)", () 
               {
                 current_period_end: 2_000_000_000,
                 current_period_start: 1_990_000_000,
-                price: { recurring: { interval: "month" } },
+                price: { id: "price_plan", recurring: { interval: "month" } },
               },
             ],
           },
@@ -422,7 +422,7 @@ describe("POST /api/verify-subscription — session replay guard (RA-6972)", () 
         id: "sub_new",
         status: "active",
         created: 1_600_000_000,
-        items: { data: [{ current_period_end: 3, current_period_start: 2 }] },
+        items: { data: [{ current_period_end: 3, current_period_start: 2, price: { id: "price_plan" } }] },
       } as any);
     });
     vi.mocked(prisma.user.findUnique).mockResolvedValue({

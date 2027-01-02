@@ -6,15 +6,25 @@
  */
 const STRIPE_TWO_DECIMALS = ["ISK", "UGX"];
 
-const decimalsOf = (currency: string) =>
-  STRIPE_TWO_DECIMALS.includes(currency.toUpperCase())
-    ? 2
-    : (new Intl.NumberFormat("en-AU", { style: "currency", currency }).resolvedOptions()
-        .maximumFractionDigits ?? 2);
+/** Null for what isn't a currency code. */
+function decimalsOf(currency: string): number | null {
+  if (!/^[a-z]{3}$/i.test(currency)) return null;
+  if (STRIPE_TWO_DECIMALS.includes(currency.toUpperCase())) return 2;
+  return (
+    new Intl.NumberFormat("en-AU", { style: "currency", currency }).resolvedOptions()
+      .maximumFractionDigits ?? 2
+  );
+}
 
-/** A Stripe amount in whole units of its currency: 9900 AUD is 99, 9900 JPY is 9900. */
-export const amountFromStripe = (smallestUnits: number, currency: string) =>
-  smallestUnits / 10 ** decimalsOf(currency);
+/**
+ * A Stripe amount in whole units of its currency: 9900 AUD is 99, 9900 JPY is
+ * 9900. Null when it can't be one: Stripe charges whole, positive amounts.
+ */
+export function amountFromStripe(smallestUnits: number, currency: string): number | null {
+  const decimals = decimalsOf(currency);
+  if (decimals === null || !Number.isSafeInteger(smallestUnits) || smallestUnits < 0) return null;
+  return smallestUnits / 10 ** decimals;
+}
 
-export const amountInWords = (smallestUnits: number, currency: string) =>
-  amountFromStripe(smallestUnits, currency).toFixed(decimalsOf(currency));
+export const amountInWords = (smallestUnits: number, currency: string): string | null =>
+  amountFromStripe(smallestUnits, currency)?.toFixed(decimalsOf(currency) ?? 2) ?? null;

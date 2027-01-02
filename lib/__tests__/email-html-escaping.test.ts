@@ -64,8 +64,7 @@ describe("email HTML injection (rule 10 — escapeHtml on user-controlled fields
       recipientEmail: "customer@example.com",
       recipientName: XSS,
       planName: XSS,
-      amount: 49,
-      currency: "AUD",
+      charged: { amount: 49, currency: "AUD" },
       dashboardUrl: "https://app.restoreassist.app/dashboard",
     });
 
