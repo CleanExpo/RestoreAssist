@@ -59,3 +59,18 @@ it("matches typed % and _ literally in the jobs list search", async () => {
     ]),
   );
 });
+
+it.each(["limit=0", "limit=-5", "limit=abc", "limit=2.5&page=-1"])(
+  "falls back to the usual page size for %s, with or without a cursor",
+  async (query) => {
+    for (const at of ["", "&cursor=job_1"]) {
+      findMany.mockClear();
+      findMany.mockResolvedValueOnce([{ id: "job_2" }]);
+      const response = await GET(
+        new NextRequest(`http://localhost/api/inspections?${query}${at}`),
+      );
+      expect(response.status).toBe(200);
+      expect(findMany.mock.calls[0][0].take).toBe(at ? 21 : 20);
+    }
+  },
+);

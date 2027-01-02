@@ -35,6 +35,12 @@ class ReportClientChangedError extends Error {}
 class IdempotencyReservationLostError extends Error {}
 class ReportReachLostError extends Error {}
 
+/** A page or size from the address bar: a positive whole number, or the default. */
+function positiveInt(value: string | null, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 // GET - Get inspections (optionally filtered by reportId, with pagination and search)
 export async function GET(request: NextRequest) {
   try {
@@ -130,8 +136,8 @@ export async function GET(request: NextRequest) {
 
     if (clientId) {
       // Get pagination parameters
-      const page = parseInt(searchParams.get("page") || "1");
-      const limit = Math.min(parseInt(searchParams.get("limit") || "50"), 100);
+      const page = positiveInt(searchParams.get("page"), 1);
+      const limit = Math.min(positiveInt(searchParams.get("limit"), 50), 100);
       const skip = (page - 1) * limit;
 
       // Find all reportIds for this client
@@ -212,8 +218,8 @@ export async function GET(request: NextRequest) {
 
     // Get pagination parameters
     const cursor = searchParams.get("cursor"); // cursor-based pagination (inspection id)
-    const page = parseInt(searchParams.get("page") || "1");
-    const limit = Math.min(parseInt(searchParams.get("limit") || "20"), 100); // Max 100
+    const page = positiveInt(searchParams.get("page"), 1);
+    const limit = Math.min(positiveInt(searchParams.get("limit"), 20), 100); // Max 100
     const skip = cursor ? 0 : (page - 1) * limit;
 
     // Get search and filter parameters
@@ -764,7 +770,7 @@ export async function POST(request: NextRequest) {
         }
         if (reportId && needsClientLink) {
           const linked = await tx.report.updateMany({
-            where: { id: reportId, ...(await ownRecords(userId)), clientId: null },
+            where: { id: reportId, ...(await ownRecords(userId, tx)), clientId: null },
             data: { clientId: requestedClientId },
           });
           if (linked.count !== 1) throw new ReportClientChangedError();

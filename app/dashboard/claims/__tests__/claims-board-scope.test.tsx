@@ -13,6 +13,9 @@ const progressFindMany = vi.hoisted(() => vi.fn());
 const progressCount = vi.hoisted(() => vi.fn());
 const progressGroupBy = vi.hoisted(() => vi.fn());
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next-auth", () => ({
   getServerSession: async () => ({ user: { id: "u1", role: viewer.role } }),

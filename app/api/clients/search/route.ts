@@ -1,3 +1,4 @@
+import { ownRecordsSql } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -49,7 +50,7 @@ export async function GET(request: NextRequest) {
     const tsquery = toPostgresTsquery(query);
     const userId = session.user.id;
 
-    let whereFragment = Prisma.sql`"userId" = ${userId}
+    let whereFragment = Prisma.sql`${await ownRecordsSql(userId)}
       AND search_vector @@ to_tsquery('english', ${tsquery})`;
 
     if (status && status !== "all") {

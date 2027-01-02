@@ -6,6 +6,7 @@
  */
 
 import { randomUUID } from "crypto";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import type {
   VoiceSession,
@@ -153,11 +154,13 @@ export async function addObservation(
   parsed: ParsedObservation,
   confidence: "high" | "medium" | "low",
   needsConfirmation: boolean,
+  /** The caller's transaction, so this does not start a second one. */
+  client?: Prisma.TransactionClient,
 ): Promise<VoiceObservation | null> {
   const now = new Date();
   const observationId = randomUUID();
 
-  const observation = await prisma.$transaction(async (tx) => {
+  const write = async (tx: Prisma.TransactionClient) => {
     const updateResult = await (tx as any).voiceCopilotSession.updateMany({
       where: {
         id: sessionId,
@@ -183,7 +186,8 @@ export async function addObservation(
         createdAt: now,
       },
     })) as StoredVoiceObservation;
-  });
+  };
+  const observation = client ? await write(client) : await prisma.$transaction(write);
 
   return observation ? mapObservation(observation) : null;
 }

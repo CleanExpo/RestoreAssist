@@ -12,7 +12,6 @@ import {
   resolveClientReach,
   resolveInvoiceReach,
 } from "@/lib/auth/assert-tenancy";
-import { ownRecords } from "@/lib/auth/own-records";
 import { EXCLUDED_FROM_REVENUE } from "@/lib/invoice-status";
 import { scheduleZohoCustomerPush } from "@/lib/integrations/zoho/queue";
 import { moneySafe } from "@/lib/auth/redact-money";
@@ -237,9 +236,9 @@ export async function POST(request: NextRequest) {
       // RA-8535: matched without case, and one at a time for each mailbox, as
       // every import and sync does, so the same person cannot be added twice
       // under a different capitalisation. The email is stored as typed.
-      const own = await ownRecords(userId);
       const client = await prisma.$transaction(async (tx) =>
-        (await findClientByEmail(tx, own, email))
+        // Every client they ever made: the database allows an email once each.
+        (await findClientByEmail(tx, { userId }, email))
           ? null
           : tx.client.create({
               data: {

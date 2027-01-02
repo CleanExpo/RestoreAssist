@@ -1,3 +1,4 @@
+import { ownsRecord } from "@/lib/auth/own-records";
 import { NextRequest } from "next/server";
 import { getServerSession } from "next-auth";
 import { Prisma } from "@prisma/client";
@@ -123,10 +124,16 @@ export async function POST(request: NextRequest) {
         toolName: true,
         args: true,
         result: true,
-        session: { select: { userId: true, inspectionId: true } },
+        session: { select: { userId: true, inspectionId: true, startedAt: true } },
       },
     });
-    if (!proposal || proposal.session.userId !== userId) {
+    if (
+      !proposal ||
+      !(await ownsRecord(userId, {
+        userId: proposal.session.userId,
+        createdAt: proposal.session.startedAt,
+      }))
+    ) {
       return notFound(request);
     }
     // Someone who has lost the job is told the same before and after it is

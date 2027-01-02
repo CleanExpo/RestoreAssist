@@ -7,7 +7,6 @@ import { emailWouldChange } from "@/lib/validation/email";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveClientReach } from "@/lib/auth/assert-tenancy";
-import { ownRecords } from "@/lib/auth/own-records";
 
 /**
  * RA-8535: copy a client into a new record of the caller's own.
@@ -90,9 +89,9 @@ export async function POST(
         });
       }
 
-      const own = await ownRecords(userId);
       const duplicatedClient = await prisma.$transaction(async (tx) =>
-        (await findClientByEmail(tx, own, email))
+        // Every client they ever made: the database allows an email once each.
+        (await findClientByEmail(tx, { userId }, email))
           ? null
           : tx.client.create({
               data: {

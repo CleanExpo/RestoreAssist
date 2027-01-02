@@ -227,4 +227,21 @@ describe("PATCH /api/inspections/[id]/canonical — client ownership (RA-8886)",
     expect(res.status).toBe(200);
     expect(store.inspection.clientId).toBeNull();
   });
+
+  it("saves nothing, the report link included, when the job stops being theirs", async () => {
+    prismaMock.inspection.updateMany.mockImplementationOnce(async ({ data }) => {
+      Object.assign(store.inspection, data);
+      return { count: 1 };
+    });
+    prismaMock.inspection.updateMany.mockImplementationOnce(async () => ({
+      count: 0,
+    }));
+    const res = await PATCH(
+      patch({ reportId: "rep_a", claimNumber: "CLM-1" }),
+      ctx,
+    );
+    expect(res.status).toBe(404);
+    expect(store.inspection.reportId).toBeNull();
+    expect(store.inspection.claimNumber).toBeNull();
+  });
 });

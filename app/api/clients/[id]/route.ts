@@ -289,7 +289,12 @@ export async function PUT(
     // person, and one at a time for each mailbox, as every import and sync
     // does. The stored value is whatever this request sends.
     const checkMailbox = async (tx: Prisma.TransactionClient) => {
-      const holder = await findClientByEmail(tx, { ...own, id: { not: id } }, email);
+      // Every client they ever made: the database allows an email once each.
+      const holder = await findClientByEmail(
+        tx,
+        { userId: session.user.id, id: { not: id } },
+        email,
+      );
       if (holder) throw new MailboxTakenError();
     };
     const writeClient = (db: Pick<typeof prisma, "client">) =>

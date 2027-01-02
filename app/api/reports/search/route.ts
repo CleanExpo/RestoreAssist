@@ -1,3 +1,4 @@
+import { ownRecordsSql } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -24,8 +25,8 @@ export async function GET(request: NextRequest) {
     const hazardType = searchParams.get("hazardType");
     const dateFrom = searchParams.get("dateFrom");
     const dateTo = searchParams.get("dateTo");
-    const limit = Math.min(parseInt(searchParams.get("limit") || "20"), 100);
-    const offset = parseInt(searchParams.get("offset") || "0");
+    const limit = Math.min(Math.max(parseInt(searchParams.get("limit") ?? "") || 20, 1), 100);
+    const offset = Math.max(parseInt(searchParams.get("offset") ?? "") || 0, 0);
 
     // Validate search parameters
     const validation = validateSearchParams({
@@ -53,7 +54,7 @@ export async function GET(request: NextRequest) {
     // RA-892 / RA-1167: Build WHERE via Prisma.sql fragments so all values are
     // parameterized. Previous string-interpolated whereClause was SQL-injectable
     // via ?status=' OR 1=1-- and similar payloads (CLAUDE.md rule 6).
-    let whereFragment = Prisma.sql`"userId" = ${userId}
+    let whereFragment = Prisma.sql`${await ownRecordsSql(userId)}
       AND search_vector @@ to_tsquery('english', ${tsquery})`;
 
     if (status && status !== "all") {

@@ -97,8 +97,22 @@ describe("DELETE /api/reports/bulk-delete signed authority forms", () => {
   });
 
   it("rolls the batch back with 409 when a signature lands after the check", async () => {
+    vi.mocked(prisma.authorityFormInstance.findMany)
+      .mockResolvedValueOnce([] as never)
+      .mockResolvedValueOnce([{ reportId: "r2" }] as never);
     vi.mocked(prisma.report.deleteMany).mockResolvedValue({ count: 1 } as never);
     const res = await DELETE(makeRequest(["r1", "r2"]));
     expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toMatch(/signed authority form/);
+  });
+
+  it("does not blame a signature when a report was deleted or moved meanwhile", async () => {
+    vi.mocked(prisma.authorityFormInstance.findMany).mockResolvedValue([] as never);
+    vi.mocked(prisma.report.deleteMany).mockResolvedValue({ count: 1 } as never);
+    const res = await DELETE(makeRequest(["r1", "r2"]));
+    expect(res.status).toBe(409);
+    const { message } = (await res.json()).error;
+    expect(message).toMatch(/changed/);
+    expect(message).not.toMatch(/signed/);
   });
 });

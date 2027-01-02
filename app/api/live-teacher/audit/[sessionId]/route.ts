@@ -1,3 +1,4 @@
+import { ownsRecord } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -67,7 +68,10 @@ export async function GET(
     }
 
     // Owner-only OR admin check
-    const isOwner = liveSession.userId === session.user.id;
+    const isOwner = await ownsRecord(session.user.id, {
+      userId: liveSession.userId,
+      createdAt: liveSession.startedAt,
+    });
 
     if (!isOwner) {
       // Try admin path — verifyAdminFromDb re-validates role from DB
