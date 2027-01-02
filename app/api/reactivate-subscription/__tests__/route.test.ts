@@ -27,13 +27,36 @@ const stripeMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
-}));
+vi.mock("@/lib/prisma", () => {
+  const tx = {
+    user: { findUnique: vi.fn(), findFirst: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 1 })) },
+    subscriptionEvent: { findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "event_1" })) },
+  };
+  return { prisma: { ...tx, $transaction: (work: (client: typeof tx) => unknown) => work(tx) } };
+});
 
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
+import { PRICING_CONFIG } from "@/lib/pricing";
+
+/** A subscription as Stripe lists it. */
+const sub = (id: string, more: Record<string, unknown> = {}) => ({
+  id,
+  customer: "cus_1",
+  status: "active",
+  created: 1,
+  metadata: {},
+  items: { data: [{ price: { id: PRICING_CONFIG.prices.monthly } }] },
+  ...more,
+});
+const seat = (id: string, more: Record<string, unknown> = {}) =>
+  sub(id, {
+    created: 9,
+    metadata: { type: "technician_seats_addon", sku: "TECHNICIAN_SEATS", userId: "u1" },
+    items: { data: [{ price: { id: "price_seat" } }] },
+    ...more,
+  });
 
 function makeRequest() {
   return new NextRequest("http://localhost/api/reactivate-subscription", {
@@ -51,9 +74,8 @@ describe("POST /api/reactivate-subscription", () => {
       stripeCustomerId: "cus_1",
       subscriptionId: "sub_1",
     } as never);
-    vi.mocked(prisma.user.update).mockResolvedValue({} as never);
-    stripeMock.subscriptions.update.mockResolvedValue({ id: "sub_1" });
-    stripeMock.subscriptions.retrieve.mockImplementation(async (id: string) => ({ id, customer: "cus_1", metadata: {} }));
+    stripeMock.subscriptions.update.mockImplementation(async (id: string) => sub(id));
+    stripeMock.subscriptions.retrieve.mockImplementation(async (id: string) => sub(id));
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
@@ -94,19 +116,19 @@ describe("POST /api/reactivate-subscription", () => {
     expect(stripeMock.subscriptions.update).toHaveBeenCalledWith("sub_1", {
       cancel_at_period_end: false,
     });
-    expect(prisma.user.update).toHaveBeenCalledWith(
+    expect(prisma.user.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "u1" },
+        where: expect.objectContaining({ id: "u1" }),
         data: expect.objectContaining({ subscriptionStatus: "ACTIVE" }),
       }),
     );
   });
 
   it("never reactivates a customer or subscription found by email that names another user", async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue({
-      stripeCustomerId: null,
-      subscriptionId: null,
-    } as never);
+    vi.mocked(prisma.user.findUnique).mockImplementation((async ({ where }: { where: { id?: string } }) =>
+      where.id
+        ? { email: "owner@example.com", stripeCustomerId: null, subscriptionId: null }
+        : null) as never);
     // The retrieved subscription is unowned and belongs to the found customer, so the
     // stored-subscription check passes and ONLY the email-customer guard can refuse.
     stripeMock.customers.list.mockResolvedValue({ data: [{ id: "cus_other", metadata: { userId: "u2" } }] });
@@ -117,12 +139,12 @@ describe("POST /api/reactivate-subscription", () => {
     // An unowned customer whose subscription names another user is refused as well; again
     // the retrieve passes, so only the email-subscription guard can refuse.
     stripeMock.customers.list.mockResolvedValue({ data: [{ id: "cus_x", metadata: {} }] });
-    stripeMock.subscriptions.list.mockResolvedValue({ data: [{ id: "sub_other", metadata: { userId: "u2" } }] });
+    stripeMock.subscriptions.list.mockResolvedValue({ data: [sub("sub_other", { customer: "cus_x", metadata: { userId: "u2" } })] });
     stripeMock.subscriptions.retrieve.mockResolvedValue({ id: "sub_other", customer: "cus_x", metadata: {} });
     expect((await POST(makeRequest())).status).toBe(403);
 
     expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("never reactivates a STORED subscription that names another user or belongs to another customer", async () => {
@@ -131,7 +153,7 @@ describe("POST /api/reactivate-subscription", () => {
     stripeMock.subscriptions.retrieve.mockResolvedValue({ id: "sub_1", customer: "cus_other", metadata: {} });
     expect((await POST(makeRequest())).status).toBe(403);
     expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("uses the stored customer + subscription id and never the shared-email lookup (RA-6939)", async () => {
@@ -142,5 +164,37 @@ describe("POST /api/reactivate-subscription", () => {
     expect(stripeMock.subscriptions.update).toHaveBeenCalledWith("sub_1", {
       cancel_at_period_end: false,
     });
+  });
+
+  const holds = (subscriptionId: string | null) =>
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ stripeCustomerId: "cus_1", subscriptionId } as never);
+
+  it.each([
+    ["no plan is on file", null],
+    ["the seat itself is on file as the plan", "sub_seat"],
+  ])("takes up the plan and never a newer seat, when %s", async (_what, onFile) => {
+    holds(onFile);
+    stripeMock.subscriptions.retrieve.mockImplementation(async (id: string) => (id === "sub_seat" ? seat(id) : sub(id)));
+    stripeMock.subscriptions.list.mockResolvedValue({ data: [seat("sub_seat"), sub("sub_plan")], has_more: false });
+    expect((await POST(makeRequest())).status).toBe(200);
+    expect(stripeMock.subscriptions.update.mock.calls).toEqual([["sub_plan", { cancel_at_period_end: false }]]);
+  });
+
+  it("finds a plan that is not on Stripe's first page", async () => {
+    holds(null);
+    stripeMock.subscriptions.list.mockImplementation(async ({ starting_after }: { starting_after?: string }) =>
+      starting_after === "sub_seat"
+        ? { data: [sub("sub_plan")], has_more: false }
+        : { data: [seat("sub_seat")], has_more: true },
+    );
+    expect((await POST(makeRequest())).status).toBe(200);
+    expect(stripeMock.subscriptions.update).toHaveBeenCalledWith("sub_plan", { cancel_at_period_end: false });
+  });
+
+  it("changes nothing for an account that has only seats", async () => {
+    holds(null);
+    stripeMock.subscriptions.list.mockResolvedValue({ data: [seat("sub_seat")], has_more: false });
+    expect((await POST(makeRequest())).status).toBe(404);
+    expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { onSubscriptionChanged, subscriptionChanged } from "@/lib/billing/subscription-changed";
 import { useEffect, useState } from "react";
 import { Clock, Loader2 } from "lucide-react";
 import toast from "react-hot-toast";
@@ -15,49 +16,79 @@ import toast from "react-hot-toast";
  */
 export function CancellationCountdownBanner() {
   const [state, setState] = useState<{
-    cancelAtPeriodEnd: boolean;
-    currentPeriodEnd: number;
+    /** The plan that ends. */
+    id: string | null;
+    /** When. Null when Stripe has not given the date. */
+    endsAt: number | null;
   } | null>(null);
   const [reactivating, setReactivating] = useState(false);
 
   useEffect(() => {
-    fetch("/api/subscription")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.subscription?.cancelAtPeriodEnd) {
-          setState({
-            cancelAtPeriodEnd: true,
-            currentPeriodEnd: data.subscription.currentPeriodEnd,
-          });
-        }
-      })
-      .catch(() => {});
+    // Only the answer to the newest request counts. The page below can cancel
+    // the plan or take it up again while an older one is on its way.
+    let newest = 0;
+    const ask = () => {
+      const request = ++newest;
+      fetch("/api/subscription")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!data || request !== newest) return;
+          const plan = data.subscription;
+          // Null: Stripe couldn't be asked. What is shown then still stands.
+          if (plan && plan.cancelAtPeriodEnd === null) return;
+          setState(
+            plan?.cancelAtPeriodEnd
+              ? { id: plan.id ?? null, endsAt: plan.endsAt ?? plan.currentPeriodEnd ?? null }
+              : null,
+          );
+        })
+        .catch(() => {});
+    };
+    ask();
+    const stopListening = onSubscriptionChanged((what) => {
+      // Known already, and it must not wait for an answer that may not come.
+      if (what === "resumed") setState(null);
+      ask();
+    });
+    return () => {
+      newest += 1;
+      stopListening();
+    };
   }, []);
 
-  if (!state?.cancelAtPeriodEnd) return null;
+  if (!state) return null;
 
-  const endDate = new Date(state.currentPeriodEnd * 1000);
-  const daysLeft = Math.max(
-    0,
-    Math.ceil((endDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24)),
-  );
-  const endFormatted = endDate.toLocaleDateString("en-AU", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  const endDate = state.endsAt ? new Date(state.endsAt * 1000) : null;
+  const daysLeft =
+    endDate &&
+    Math.max(0, Math.ceil((endDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
+  const when =
+    daysLeft === null
+      ? "at the end of this billing period"
+      : daysLeft === 0
+        ? "today"
+        : `in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`;
+  const until =
+    endDate?.toLocaleDateString("en-AU", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }) ?? "then";
 
   const reactivate = async () => {
     setReactivating(true);
     try {
       const res = await fetch("/api/reactivate-subscription", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subscriptionId: state.id }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         throw new Error(apiErrorMessage(body) ?? `Reactivate failed (${res.status})`);
       }
       toast.success("Subscription reactivated");
+      subscriptionChanged("resumed");
       window.location.reload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to reactivate");
@@ -76,13 +107,10 @@ export function CancellationCountdownBanner() {
           <Clock className="shrink-0" size={20} />
           <div className="min-w-0">
             <p className="font-semibold text-sm">
-              Subscription cancels{" "}
-              {daysLeft === 0
-                ? "today"
-                : `in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`}
+              Subscription cancels {when}
             </p>
             <p className="text-xs text-amber-100 truncate">
-              You keep full access until {endFormatted}. Reactivate anytime to
+              You keep full access until {until}. Reactivate anytime to
               keep your data and reports.
             </p>
           </div>

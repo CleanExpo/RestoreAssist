@@ -25,7 +25,7 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    featureEntitlement: { upsert: vi.fn() },
+    featureEntitlement: { findUnique: vi.fn(async () => null), upsert: vi.fn() },
     user: { findUnique: vi.fn() },
   },
 }));
@@ -126,6 +126,8 @@ describe("POST /api/addons/verify — recurring BOOKKEEPING", () => {
                 { stripeSubscriptionId: "sub_bk" },
               ],
             },
+            // Nor one that was written since it was read: there was none.
+            { id: { in: [] } },
           ],
         },
         create: expect.objectContaining({ active: true, sku: "BOOKKEEPING" }),

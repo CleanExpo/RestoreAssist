@@ -42,7 +42,7 @@ vi.mock("@/lib/prisma", () => ({ prisma: db }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeApi }));
 
 import {
-  applyRecurringAddonSubscription,
+  applyRecurringAddonSubscription as handle,
   fulfillRecurringAddonFromSession,
   syncRecurringAddonsFromStripe,
 } from "../fulfill-recurring-addon";
@@ -129,10 +129,17 @@ const rowOn = (id: string | null, over: Partial<Row> = {}): Row => ({
   ...over,
 });
 
+const delivered = new Map<string, Stripe.Subscription>();
+/** An event whose subscription reads in Stripe as the event has it. */
+const applyRecurringAddonSubscription = (subscription: Stripe.Subscription) => {
+  delivered.set(subscription.id, subscription);
+  return handle(subscription);
+};
+
 /** What Stripe answers when asked for a subscription now. */
 const stripeHolds = (...subs: Stripe.Subscription[]) =>
   stripeApi.subscriptions.retrieve.mockImplementation(async (id: string) => {
-    const found = subs.find((s) => s.id === id);
+    const found = delivered.get(id) ?? subs.find((s) => s.id === id);
     if (!found)
       throw Object.assign(new Error("No such subscription"), {
         code: "resource_missing",
@@ -146,6 +153,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   db.row = null;
   db.history = [];
+  delivered.clear();
   const fe = db.featureEntitlement;
   fe.findUnique.mockImplementation(
     async () => db.row && { ...db.row, updatedAt: new Date(db.revision) },
@@ -181,6 +189,7 @@ describe("Check subscription (sync) with a cancelled and a paid subscription", (
     async (_, data) => {
       db.row = rowOn("sub_new");
       stripeApi.subscriptions.list.mockResolvedValue({ data });
+      stripeHolds(...data);
       await syncRecurringAddonsFromStripe("cus_1");
       expect(db.row).toMatchObject({
         active: true,
@@ -190,9 +199,35 @@ describe("Check subscription (sync) with a cancelled and a paid subscription", (
     },
   );
 
+  it("leaves off an add-on that was cancelled while Stripe was being read", async () => {
+    const was = sub("sub_new", "active", 200);
+    db.row = rowOn("sub_new");
+    stripeApi.subscriptions.list.mockResolvedValue({ data: [was] });
+    stripeApi.subscriptions.retrieve.mockReset();
+    stripeApi.subscriptions.retrieve.mockImplementationOnce(async () => {
+      put({ active: false });
+      return was;
+    });
+    stripeApi.subscriptions.retrieve.mockResolvedValue(sub("sub_new", "canceled", 200));
+    expect(await syncRecurringAddonsFromStripe("cus_1")).toEqual({ examined: 1, granted: 0 });
+    expect(db.row).toMatchObject({ active: false });
+    expect(db.history).toEqual([false, false]);
+  });
+
+  it("finds a paid add-on past Stripe's first page, and one that says only its SKU", async () => {
+    const bySku = { ...paid, metadata: { sku: "BOOKKEEPING", workspaceId: "ws" } } as typeof paid;
+    stripeHolds(bySku);
+    stripeApi.subscriptions.list.mockImplementation(async ({ starting_after }: { starting_after?: string }) =>
+      starting_after ? { data: [bySku], has_more: false } : { data: [{ id: "sub_plan", metadata: {} }], has_more: true },
+    );
+    expect(await syncRecurringAddonsFromStripe("cus_1")).toEqual({ examined: 1, granted: 1 });
+    expect(db.row).toMatchObject({ active: true, stripeSubscriptionId: "sub_new" });
+  });
+
   it("switches on a paid add-on whose webhook was missed", async () => {
     db.row = rowOn("sub_old", { active: false });
     stripeApi.subscriptions.list.mockResolvedValue({ data: [paid, old] });
+    stripeHolds(paid, old);
     await syncRecurringAddonsFromStripe("cus_1");
     expect(db.row).toMatchObject({
       active: true,
@@ -289,7 +324,7 @@ describe("a paid subscription still takes the row", () => {
     });
   });
 
-  it("after a cancellation, and from the free trial seat, without asking Stripe", async () => {
+  it("after a cancellation, and from the free trial seat, without asking about another", async () => {
     db.row = rowOn("sub_old", { active: false });
     await applyRecurringAddonSubscription(sub("sub_new", "active", 200));
     expect(db.row).toMatchObject({
@@ -309,7 +344,7 @@ describe("a paid subscription still takes the row", () => {
       active: true,
       stripeSubscriptionId: "sub_seat",
     });
-    expect(stripeApi.subscriptions.retrieve).not.toHaveBeenCalled();
+    expect(stripeApi.subscriptions.retrieve.mock.calls).toEqual([["sub_new"], ["sub_seat"]]);
   });
 });
 
@@ -327,6 +362,7 @@ describe("when the answer is not settled", () => {
   it("decides again when a newer purchase lands while Stripe is being read", async () => {
     db.row = rowOn("sub_dead");
     stripeApi.subscriptions.retrieve.mockImplementation(async (id: string) => {
+      if (id === "sub_old") return sub("sub_old", "active", 100);
       if (id === "sub_dead") {
         db.row = rowOn("sub_newest");
         return sub("sub_dead", "canceled", 50);
@@ -341,6 +377,7 @@ describe("when the answer is not settled", () => {
     let n = 0;
     db.row = rowOn("sub_0");
     stripeApi.subscriptions.retrieve.mockImplementation(async (id: string) => {
+      if (id === "sub_x") return sub("sub_x", "active", 100);
       n += 1;
       db.row = rowOn(`sub_${n}`);
       return sub(id, "canceled", 50);
@@ -389,8 +426,10 @@ describe("existing behaviour is kept", () => {
 });
 
 describe("when the subscription holding the row ends and another is still paid for", () => {
-  const running = (...data: Stripe.Subscription[]) =>
+  const running = (...data: Stripe.Subscription[]) => {
+    data.forEach((each) => delivered.set(each.id, each));
     stripeApi.subscriptions.list.mockResolvedValue({ data });
+  };
 
   it("bought in the same second: the one still paid for keeps the add-on on", async () => {
     const first = sub("sub_first", "active", 200);

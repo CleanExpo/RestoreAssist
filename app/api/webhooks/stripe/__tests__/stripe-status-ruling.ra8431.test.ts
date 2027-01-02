@@ -58,7 +58,7 @@ function updated(status: string, metadata: Record<string, string> = {}) {
     id: "sub_x",
     status,
     metadata,
-    items: { data: [{ current_period_end: 2_000_000_000 }] },
+    items: { data: [{ current_period_end: 2_000_000_000, price: { id: "price_plan" } }] },
   };
   vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue(object as never);
   return {
@@ -131,10 +131,17 @@ describe("RA-8431 ruling: unpaid, incomplete and paused expire the account", () 
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
-  it("an already expired account is not written again", async () => {
+  it("an already expired account's status is not written again", async () => {
     holder("EXPIRED");
     await handleSubscriptionUpdated(updated("unpaid") as never);
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    // Its dates are brought up to date, in one write that says nothing else.
+    expect(prisma.user.update).toHaveBeenCalledTimes(1);
+    const [{ data }] = vi.mocked(prisma.user.update).mock.calls[0];
+    expect(data).not.toHaveProperty("subscriptionStatus");
+    expect(data).not.toHaveProperty("creditsRemaining");
+    expect(data).not.toHaveProperty("monthlyReportsUsed");
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(recordSubscriptionEvent).not.toHaveBeenCalled();
   });
 
   it.each(["unpaid", "incomplete", "paused"])(

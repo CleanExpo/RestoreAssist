@@ -47,11 +47,12 @@ const dbUser = {
   subscriptionId: "sub_1",
   stripeCustomerId: "cus_1",
   trialEndsAt: null,
-  subscriptionEndsAt: new Date(0),
+  subscriptionEndsAt: new Date(1_900_000_000_000),
   creditsRemaining: 5,
   totalCreditsUsed: 0,
-  lastBillingDate: new Date(0),
-  nextBillingDate: new Date(0),
+  lastBillingDate: new Date(1_890_000_000_000),
+  nextBillingDate: new Date(1_900_000_000_000),
+  updatedAt: new Date("2026-12-01T00:00:00Z"),
 };
 
 describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
@@ -111,7 +112,10 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       items: { data: [{ price: { id: "price_1" }, current_period_end: 2_000_000_000 }] },
     });
     expect((await GET(makeRequest())).status).toBe(200);
-    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    // Only marked as looked at, so that an older answer isn't written after it.
+    for (const [arg] of vi.mocked(prisma.user.updateMany).mock.calls) {
+      expect(Object.keys(arg.data)).toEqual(["updatedAt"]);
+    }
   });
 
   it("syncs an owned trialing BASE plan (Founding Trial early upgrade) as ACTIVE, never EXPIRED", async () => {
@@ -139,7 +143,7 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
     expect((await GET(makeRequest())).status).toBe(200);
     const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionStatus).not.toBe("ACTIVE");
-    expect(data.creditsRemaining).toBe(5);
+    expect(data.creditsRemaining).toBeUndefined();
   });
 
   // RA-8431, owner ruling 05/12/2026: unpaid, incomplete and paused mean no paid
@@ -157,7 +161,7 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       expect((await GET(makeRequest())).status).toBe(200);
       const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
       expect(data.subscriptionStatus).toBe("EXPIRED");
-      expect(data.creditsRemaining).toBe(5);
+      expect(data.creditsRemaining).toBeUndefined();
     },
   );
 
@@ -223,8 +227,9 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
     const res = await GET(makeRequest());
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.subscription.currentPeriodEnd).toBeNull();
-    expect(body.subscription.currentPeriodStart).toBeNull();
+    // The dates on the account are the last ones Stripe gave.
+    expect(body.subscription.currentPeriodEnd).toBe(1_900_000_000);
+    expect(body.subscription.currentPeriodStart).toBe(1_890_000_000);
 
     // Stored dates must be left untouched — no now()+30d fabrication.
     const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;

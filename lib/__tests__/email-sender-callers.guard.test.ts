@@ -29,6 +29,7 @@ const ROOT = join(__dirname, "..", "..");
 const GUARDED = [
   { file: "lib/email.ts", name: /^send/ },
   { file: "lib/billing/subscription-notice.ts", name: /^(tell|queue|resend)/ },
+  { file: "lib/billing/subscription-receipt.ts", name: /^(send|queue|resend)/ },
 ];
 
 /**
@@ -36,11 +37,17 @@ const GUARDED = [
  * because you moved or added a call, copy the received list here.
  */
 const CALL_SITES: Record<string, string[]> = {
+  queueReceipt: [
+    "app/api/webhooks/stripe/route.ts > applyPlanCheckout.$transaction()",
+  ],
   queueEndedNotice: [
     "app/api/webhooks/stripe/route.ts > endBasePlan.end",
   ],
   resendUnsentEndedNotices: [
-    "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob()",
+    "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob().run()",
+  ],
+  resendUnsentReceipts: [
+    "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob().run()",
   ],
   sendInviteEmail: [
     "app/api/team/invites/[id]/resend/route.ts > POST.withIdempotency().{send}",
@@ -58,12 +65,15 @@ const CALL_SITES: Record<string, string[]> = {
     "lib/pulse/dispatcher.ts > dispatchPulseNotification",
     "lib/pulse/review-ask.ts > dispatchReviewAskNotification",
   ],
+  sendReceipt: [
+    "app/api/webhooks/stripe/route.ts > handleCheckoutCompleted",
+  ],
   sendSignedFormEmail: [
     "app/api/authority-forms/[id]/send-completed/route.ts > POST.withIdempotency().map().{send}",
     "lib/authority-forms/notify-signatory-copy.ts > notifySignatoryOfSignedCopy",
   ],
   sendSubscriptionActivatedEmail: [
-    "app/api/webhooks/stripe/route.ts > handleCheckoutCompleted",
+    "lib/billing/subscription-receipt.ts > deliver.{send}",
   ],
   sendSubscriptionCancelledEmail: [
     "lib/billing/subscription-notice.ts > sendEndedNotice.deliver().{send}",

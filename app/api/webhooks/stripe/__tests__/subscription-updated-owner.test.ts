@@ -39,9 +39,11 @@ function updated(status: string, metadata: Record<string, string>) {
   return {
     id: "evt_1",
     type: "customer.subscription.updated",
-    data: { object: { id: "sub_x", status, metadata, items: { data: [] } } },
+    data: { object: { id: "sub_x", status, metadata, items: { data: [{ price: { id: "price_plan" } }] } } },
   };
 }
+
+const READ_AT = new Date("2026-12-01T00:00:00Z");
 
 describe("handleSubscriptionUpdated — explicit owner", () => {
   beforeEach(() => {
@@ -67,27 +69,58 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
     vi.mocked(prisma.user.findFirst).mockResolvedValue({
       id: "u1",
       subscriptionStatus: "ACTIVE",
+      subscriptionId: "sub_x",
       subscriptionEndsAt: new Date(1_900_000_000 * 1000),
+      updatedAt: READ_AT,
     } as never);
     const ev = updated("active", { userId: "u1" }) as any;
-    ev.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
+    ev.data.object.items = { data: [{ current_period_end: 2_000_000_000, price: { id: "price_plan" } }] };
     await handle(ev);
     expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: "u1", AND: [{ subscriptionId: "sub_x" }] },
-      data: { subscriptionEndsAt: new Date(2_000_000_000 * 1000), nextBillingDate: new Date(2_000_000_000 * 1000) },
+      where: {
+        id: "u1",
+        AND: [
+          { subscriptionId: "sub_x" },
+          // Only while the account is the one read before Stripe was asked.
+          {
+            subscriptionId: "sub_x",
+            subscriptionStatus: "ACTIVE",
+            subscriptionEndsAt: new Date(1_900_000_000 * 1000),
+            updatedAt: READ_AT,
+          },
+        ],
+      },
+      data: {
+        subscriptionEndsAt: new Date(2_000_000_000 * 1000),
+        nextBillingDate: new Date(2_000_000_000 * 1000),
+        // An older answer that is still on its way is then not written over it.
+        updatedAt: expect.any(Date),
+      },
     });
 
-    // Another user's subscription, or a period end already stored, writes nothing.
+    // The same end again: one guarded write, which starts no usage and gives no credits.
     vi.mocked(prisma.user.update).mockClear();
-    const other = updated("active", { userId: "u2" }) as any;
-    other.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
-    await handle(other);
     vi.mocked(prisma.user.findFirst).mockResolvedValue({
       id: "u1",
       subscriptionStatus: "ACTIVE",
+      subscriptionId: "sub_x",
       subscriptionEndsAt: new Date(2_000_000_000 * 1000),
+      updatedAt: READ_AT,
     } as never);
     await handle(ev);
+    expect(prisma.user.update).toHaveBeenCalledTimes(1);
+    const [again] = vi.mocked(prisma.user.update).mock.calls[0];
+    expect(again.where).toMatchObject({ AND: [{ subscriptionId: "sub_x" }, { updatedAt: READ_AT }] });
+    expect(again.data).toMatchObject({ subscriptionEndsAt: new Date(2_000_000_000 * 1000) });
+    for (const field of ["subscriptionStatus", "monthlyReportsUsed", "monthlyResetDate", "creditsRemaining"]) {
+      expect(again.data).not.toHaveProperty(field);
+    }
+
+    // Another user's subscription writes nothing.
+    vi.mocked(prisma.user.update).mockClear();
+    const other = updated("active", { userId: "u2" }) as any;
+    other.data.object.items = { data: [{ current_period_end: 2_000_000_000, price: { id: "price_plan" } }] };
+    await handle(other);
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 

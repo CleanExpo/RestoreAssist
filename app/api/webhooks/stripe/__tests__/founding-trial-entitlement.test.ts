@@ -19,7 +19,9 @@ const store = vi.hoisted(() => ({
   failNextCreate: false,
 }));
 
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+vi.mock("@/lib/stripe", async () => ({
+  stripe: (await import("@/lib/billing/__tests__/stripe-delivery")).stripeOfDeliveries,
+}));
 vi.mock("@/lib/prisma", () => {
   const key = (w: { workspaceId: string; sku: string }) => `${w.workspaceId}:${w.sku}`;
   const conflict = () =>
@@ -88,7 +90,10 @@ vi.mock("@/lib/prisma", () => {
   };
 });
 
-import { handleRecurringAddonSubscription } from "../route";
+import { handleRecurringAddonSubscription as handle } from "../route";
+import { delivering } from "@/lib/billing/__tests__/stripe-delivery";
+
+const handleRecurringAddonSubscription = delivering(handle);
 
 function seatSubscription(
   status: Stripe.Subscription.Status,

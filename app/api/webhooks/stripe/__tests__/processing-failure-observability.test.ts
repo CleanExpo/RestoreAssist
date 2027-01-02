@@ -48,9 +48,7 @@ vi.mock("@/lib/stripe", async () => {
 vi.mock("@/lib/billing/subscription-event", () => ({
   recordSubscriptionEvent: vi.fn(),
 }));
-vi.mock("@/lib/email", () => ({
-  sendSubscriptionActivatedEmail: vi.fn(async () => undefined),
-}));
+vi.mock("@/lib/billing/subscription-receipt", () => ({ queueReceipt: vi.fn(), sendReceipt: vi.fn() }));
 vi.mock("@/lib/prisma-assert", () => ({ warnIfZeroRows: vi.fn() }));
 vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Map([["stripe-signature", "sig"]])),
@@ -148,7 +146,7 @@ describe("stripe webhook — an ordinary processing failure is observable (relea
         data: [
           {
             current_period_end: 2_000_000_000,
-            price: { recurring: { interval: "month" } },
+            price: { id: "price_plan", recurring: { interval: "month" } },
           },
         ],
       },

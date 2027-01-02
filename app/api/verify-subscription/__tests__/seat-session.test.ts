@@ -21,9 +21,17 @@ const stripeMock = vi.hoisted(() => ({
   subscriptions: { retrieve: vi.fn() },
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
-}));
+vi.mock("@/lib/prisma", () => {
+  const tx = {
+    user: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    subscriptionEvent: { findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "event_1" })) },
+  };
+  return { prisma: { ...tx, $transaction: (work: (client: typeof tx) => unknown) => work(tx) } };
+});
 
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
@@ -63,9 +71,9 @@ describe("POST /api/verify-subscription with a seat session", () => {
       items: {
         data: [
           {
-            price: { recurring: { interval: "month" } },
-            current_period_end: 2,
-            current_period_start: 1,
+            price: { id: "price_plan", recurring: { interval: "month" } },
+            current_period_end: 2_000_000_000,
+            current_period_start: 1_990_000_000,
           },
         ],
       },
@@ -87,6 +95,7 @@ describe("POST /api/verify-subscription with a seat session", () => {
     const res = await post();
     expect(res.status).toBe(400);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("a plan session still activates: the positive control", async () => {
@@ -95,6 +104,6 @@ describe("POST /api/verify-subscription with a seat session", () => {
     );
     const res = await post();
     expect(res.status).toBe(200);
-    expect(prisma.user.update).toHaveBeenCalledTimes(1);
+    expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
   });
 });

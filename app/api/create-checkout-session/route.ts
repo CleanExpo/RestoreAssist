@@ -1,5 +1,7 @@
 import { refuseNonOwner } from "@/lib/billing/require-billing-owner";
-import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
+import { isOver } from "@/lib/billing/billing-period";
+import { everySubscriptionOf, withProducts } from "@/lib/billing/customer-subscriptions";
+import { isAddonSubscription } from "@/lib/billing/live-base-subscription";
 import {
   parseCheckoutReturn,
   planReturnUrls,
@@ -8,7 +10,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { validateCsrf } from "@/lib/csrf";
-import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -290,23 +291,11 @@ export async function POST(request: NextRequest) {
       // A paid add-on (a technician seat, or one bought before a Founding Trial)
       // is its own subscription, and its owner must still be able to buy the plan.
       // Read every page, or enough add-ons could push the plan out of sight.
-      let heldPlan: Stripe.Subscription | undefined;
-      let after: string | undefined;
-      do {
-        const page = await stripe.subscriptions.list({
-          customer: customerId,
-          status: "all",
-          limit: 100,
-          ...(after ? { starting_after: after } : {}),
-        });
-        heldPlan = page.data.find(
-          (sub) =>
-            sub.status !== "canceled" &&
-            sub.status !== "incomplete_expired" &&
-            !getRecurringAddonBySubscriptionType(sub.metadata?.type ?? ""),
-        );
-        after = page.has_more ? page.data.at(-1)?.id : undefined;
-      } while (!heldPlan && after);
+      // Only what it sells tells some add-ons from a plan, so that is read too.
+      const open = (await everySubscriptionOf(customerId)).filter((sub) => !isOver(sub));
+      const heldPlan = (await Promise.all(open.map((sub) => withProducts(sub)))).find(
+        (sub) => !isAddonSubscription(sub),
+      );
       if (heldPlan) {
         let portalUrl: string | null = null;
         try {

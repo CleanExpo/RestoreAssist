@@ -23,7 +23,7 @@ const REPO = join(__dirname, "..", "..", "..");
 const OWNER = "lib/billing/stripe-status.ts";
 const STATUSES = new Set(["ACTIVE", "PAST_DUE", "CANCELED", "EXPIRED"]);
 const STRIPE_SUBSCRIPTION_READ =
-  /stripe\.subscriptions\.(retrieve|list|update|create)|Stripe\.Subscription\b/;
+  /stripe\.subscriptions\.(retrieve|list|update|create)|Stripe\.Subscription\b|billing\/customer-subscriptions"/;
 
 /** file::STATUS -> [count, reason]. Every reason names why it is not a translation. */
 const ALLOWED: Record<string, [number, string]> = {
@@ -31,13 +31,13 @@ const ALLOWED: Record<string, [number, string]> = {
     1,
     "downgradeUserToCanceled: subscription deleted / resource_missing",
   ],
-  "app/api/reactivate-subscription/route.ts::ACTIVE": [
-    1,
-    "user action after cancel_at_period_end=false. Follow-up: write the owner's reading of the updated subscription",
-  ],
-  "app/api/check-active-subscription/route.ts::ACTIVE": [
+  "lib/billing/find-plan.ts::ACTIVE": [
     1,
     "lifetime one-time checkout fallback, not a subscription",
+  ],
+  "lib/billing/fulfill-one-time.ts::ACTIVE": [
+    1,
+    "lifetime bought in a one-time checkout, not a subscription",
   ],
 };
 
@@ -141,7 +141,7 @@ describe("Stripe subscription status has one owner (RA-8431)", () => {
       "app/api/subscription/route.ts",
       "app/api/webhooks/stripe/route.ts",
       "app/api/verify-subscription/route.ts",
-      "app/api/check-active-subscription/route.ts",
+      "lib/billing/find-plan.ts",
       "lib/cron/reconcile-stripe.ts",
     ]) {
       expect(stripeFiles).toContain(f);

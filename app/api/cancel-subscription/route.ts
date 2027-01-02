@@ -9,6 +9,9 @@ import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { customerByEmail } from "@/lib/billing/customer-by-email";
+import { mayChangePlan, planToChange } from "@/lib/billing/customer-subscriptions";
+import { PLAN_CHANGED } from "@/lib/billing/plan-changed";
 
 // RA-1243: accept optional reason + comment so we can capture churn signal.
 // Both are optional to preserve backwards compatibility with the old
@@ -24,6 +27,8 @@ const cancelSchema = z.object({
     ])
     .optional(),
   comment: z.string().max(2000).optional(),
+  /** The plan the page was showing. */
+  subscriptionId: z.string().max(255).nullish(),
 });
 
 export async function POST(request: NextRequest) {
@@ -74,19 +79,17 @@ export async function POST(request: NextRequest) {
       // map to multiple Stripe customers and cancel the wrong subscription.
       const dbUser = await prisma.user.findUnique({
         where: { id: userId },
-        select: { stripeCustomerId: true, subscriptionId: true },
+        select: { email: true, stripeCustomerId: true, subscriptionId: true },
       });
-
-      let customerId = dbUser?.stripeCustomerId ?? null;
+      // Signed in to an account that is gone. An email is no proof of whose
+      // plan it was.
+      if (!dbUser) {
+        return apiError(request, { code: "NOT_FOUND", message: "User not found", status: 404 });
+      }
 
       // Back-compat: fall back to email lookup only when no stored id exists.
-      if (!customerId) {
-        const customers = await stripe.customers.list({
-          email: session.user.email!,
-          limit: 1,
-        });
-        customerId = customers.data[0]?.id ?? null;
-      }
+      const customerId =
+        dbUser.stripeCustomerId ?? (await customerByEmail({ id: userId, email: dbUser.email })).id;
 
       if (!customerId) {
         return apiError(request, {
@@ -96,19 +99,14 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Prefer the user's stored subscriptionId; otherwise resolve the active
-      // subscription for THIS customer id.
-      let subscriptionId = dbUser?.subscriptionId ?? null;
-      if (!subscriptionId) {
-        const subscriptions = await stripe.subscriptions.list({
-          customer: customerId,
-          status: "active",
-          limit: 1,
-        });
-        subscriptionId = subscriptions.data[0]?.id ?? null;
-      }
+      // Prefer the user's stored subscriptionId; otherwise the plan of THIS
+      // customer. A seat or another add-on is never cancelled in its place.
+      const { plan } = await planToChange(
+        { id: userId, subscriptionId: dbUser.subscriptionId },
+        customerId,
+      );
 
-      if (!subscriptionId) {
+      if (!plan || !mayChangePlan(plan, userId, customerId)) {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "No active subscription found",
@@ -116,8 +114,14 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // A page left open can be showing a plan that another has replaced since.
+      const shown = parsed.data.subscriptionId;
+      if (shown && shown !== plan.id) {
+        return apiError(request, { code: "CONFLICT", message: PLAN_CHANGED, status: 409 });
+      }
+
       // Cancel subscription at period end
-      await stripe.subscriptions.update(subscriptionId, {
+      await stripe.subscriptions.update(plan.id, {
         cancel_at_period_end: true,
       });
 

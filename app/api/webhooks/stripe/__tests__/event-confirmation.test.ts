@@ -48,9 +48,7 @@ vi.mock("@/lib/prisma", () => {
   };
   return { prisma };
 });
-vi.mock("@/lib/email", () => ({
-  sendSubscriptionActivatedEmail: vi.fn(async () => undefined),
-}));
+vi.mock("@/lib/billing/subscription-receipt", () => ({ queueReceipt: vi.fn(), sendReceipt: vi.fn() }));
 vi.mock("next/headers", () => ({
   headers: vi.fn(async () => new Map([["stripe-signature", net.signature]])),
 }));

@@ -28,9 +28,7 @@ vi.mock("@/lib/stripe", () => ({
 vi.mock("@/lib/billing/subscription-event", () => ({
   recordSubscriptionEvent: vi.fn(async () => ({ kind: "recorded" })),
 }));
-vi.mock("@/lib/email", () => ({
-  sendSubscriptionActivatedEmail: vi.fn(async () => undefined),
-}));
+vi.mock("@/lib/billing/subscription-receipt", () => ({ queueReceipt: vi.fn(), sendReceipt: vi.fn() }));
 vi.mock("@/lib/prisma-assert", () => ({ warnIfZeroRows: vi.fn() }));
 
 import { handleCheckoutCompleted } from "../route";
@@ -79,7 +77,7 @@ describe("checkout.session.completed — signup bonus (RA-6962)", () => {
         data: [
           {
             current_period_end: 2_000_000_000,
-            price: { recurring: { interval: "month" } },
+            price: { id: "price_plan", recurring: { interval: "month" } },
           },
         ],
       },

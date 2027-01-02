@@ -30,9 +30,17 @@ const stripeMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
-}));
+vi.mock("@/lib/prisma", () => {
+  const tx = {
+    user: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    subscriptionEvent: { findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "event_1" })) },
+  };
+  return { prisma: { ...tx, $transaction: (work: (client: typeof tx) => unknown) => work(tx) } };
+});
 
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
@@ -70,8 +78,16 @@ function baseUser(overrides: Record<string, unknown>) {
     stripeCustomerId: "cus_1",
     lifetimeAccess: false,
     subscriptionPlan: "Monthly Plan",
+    updatedAt: new Date("2026-12-01T00:00:00Z"),
     ...overrides,
   };
+}
+
+/** Marked as looked at, so that an older answer isn't written after this one. Nothing else. */
+function expectOnlyLookedAt() {
+  for (const [arg] of vi.mocked(prisma.user.updateMany).mock.calls) {
+    expect(Object.keys(arg.data)).toEqual(["updatedAt"]);
+  }
 }
 
 describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)", () => {
@@ -99,7 +115,7 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
 
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as Record<
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as Record<
       string,
       unknown
     >;
@@ -118,7 +134,7 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
 
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as Record<
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as Record<
       string,
       unknown
     >;
@@ -136,7 +152,7 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
 
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as Record<
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as Record<
       string,
       unknown
     >;
@@ -158,6 +174,7 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     const res = await POST(makeRequest());
     expect(res.status).toBe(404);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expectOnlyLookedAt();
   });
 
   it("ignores a subscription that names another user even on the caller's own customer", async () => {
@@ -171,6 +188,7 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     const res = await POST(makeRequest());
     expect(res.status).toBe(404);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expectOnlyLookedAt();
   });
 
   it("the lifetime fallback never grants a paid lifetime session that names another user", async () => {
@@ -182,6 +200,7 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     stripeMock.checkout.sessions.list.mockResolvedValue({ data: [lifetime] });
     expect((await POST(makeRequest())).status).toBe(404);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expectOnlyLookedAt();
 
     // Positive control: the same session naming this user, or nobody, is granted.
     stripeMock.checkout.sessions.list.mockResolvedValue({
@@ -203,5 +222,6 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     const res = await POST(makeRequest());
     expect(res.status).toBe(404);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expectOnlyLookedAt();
   });
 });

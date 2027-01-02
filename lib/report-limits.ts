@@ -11,6 +11,7 @@ import {
   isExpiredTrialWindow,
   trialExpiredRefusal,
 } from "@/lib/billing/trial-expired-pay-route";
+import { firstOfNextMonth } from "@/lib/billing/monthly-reset";
 import { hasTrialFullPlan } from "@/lib/billing/trial-full-plan";
 import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
 
@@ -146,10 +147,7 @@ export async function getUserReportLimits(
 
   if (shouldReset) {
     // Reset monthly usage
-    const nextReset = new Date(now);
-    nextReset.setMonth(nextReset.getMonth() + 1);
-    nextReset.setDate(1); // First day of next month
-    nextReset.setHours(0, 0, 0, 0);
+    const nextReset = firstOfNextMonth(now);
 
     // Only while it is still due: another request may have begun the month and
     // counted its report since this was read.
@@ -424,10 +422,7 @@ export async function incrementReportUsage(userId: string): Promise<void> {
     // the row matches (reset is due and no other caller has reset yet),
     // count === 1 and we're done. Otherwise fall through to increment.
     const now = new Date();
-    const nextReset = new Date(now);
-    nextReset.setMonth(nextReset.getMonth() + 1);
-    nextReset.setDate(1);
-    nextReset.setHours(0, 0, 0, 0);
+    const nextReset = firstOfNextMonth(now);
 
     const resetResult = await prisma.user.updateMany({
       where: {
@@ -566,10 +561,7 @@ export async function deductCreditsAndTrackUsage(
     // increment. A fresh period's first report is always under the cap, so the
     // reset writes monthlyReportsUsed = 1 unconditionally.
     const now = new Date();
-    const nextReset = new Date(now);
-    nextReset.setMonth(nextReset.getMonth() + 1);
-    nextReset.setDate(1);
-    nextReset.setHours(0, 0, 0, 0);
+    const nextReset = firstOfNextMonth(now);
 
     const resetResult = await db.user.updateMany({
       where: {

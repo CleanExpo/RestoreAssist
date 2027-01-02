@@ -1,18 +1,84 @@
 import type Stripe from "stripe";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import {
+  getRecurringAddon,
+  getRecurringAddonBySubscriptionType,
+  type RecurringAddonDescriptor,
+} from "./addon-registry";
 import { subscriptionStatusFromStripe } from "./stripe-status";
+
+type Stamped = { metadata?: Stripe.Metadata | null };
+type Item = Stamped & { price?: (Stamped & { id?: string; product?: unknown }) | null };
+
+const addonNamedOn = (thing: unknown) => {
+  const sku = (thing as Stamped | null | undefined)?.metadata?.sku;
+  return sku ? getRecurringAddon(sku) : undefined;
+};
+const placesOf = (item: Item) => [item, item.price, item.price?.product];
+
+const isBaseItem = (item: Item) => item.price?.id === PRICING_CONFIG.prices.monthly;
+
+/** Checkout names the add-on on the subscription and on the product it sells. */
+const isAddonItem = (item: Item) =>
+  !isBaseItem(item) && placesOf(item).some(addonNamedOn);
+
+/** The line of a subscription that is the plan, wherever it stands in the list. */
+export function planItem<I extends Item>(
+  sub: { items?: { data?: I[] } | null } | null | undefined,
+): I | undefined {
+  const items = sub?.items?.data ?? [];
+  return items.find(isBaseItem) ?? items.find((item) => item.price?.id && !isAddonItem(item));
+}
+
+/**
+ * Products a subscription gives only by id, when nothing else on it says
+ * whether it is a plan or an add-on.
+ */
+export function unreadProducts(sub: Parameters<typeof isAddonSubscription>[0]): string[] {
+  const items = sub.items?.data ?? [];
+  if (addonOf(sub) || items.some(isBaseItem)) return [];
+  return items.flatMap(({ price }) => (typeof price?.product === "string" ? [price.product] : []));
+}
+
+/** An add-on is paid for on a subscription of its own. It is never the plan. */
+export function isAddonSubscription(
+  sub: Stamped & { items?: { data?: Item[] } | null },
+): boolean {
+  const type = sub.metadata?.type;
+  if ((type && getRecurringAddonBySubscriptionType(type)) || addonNamedOn(sub)) return true;
+  const items = sub.items?.data ?? [];
+  if (items.some(isBaseItem)) return false;
+  // The app gives a type only to add-ons. One it doesn't know is still no plan.
+  return Boolean(type) || (items.length > 0 && items.every(isAddonItem));
+}
+
+/**
+ * Which add-on a subscription is for: by its type, its SKU, or the SKU on what
+ * it sells. Undefined for a plan, and for an add-on that doesn't say.
+ */
+export function addonOf(
+  sub: Stamped & { items?: { data?: Item[] } | null },
+): RecurringAddonDescriptor | undefined {
+  if (!isAddonSubscription(sub)) return undefined;
+  return (
+    getRecurringAddonBySubscriptionType(sub.metadata?.type ?? "") ??
+    [sub, ...(sub.items?.data ?? []).flatMap(placesOf)].map(addonNamedOn).find(Boolean)
+  );
+}
 
 /**
  * May this Stripe subscription activate the account's base plan from the
  * browser success path (verify-subscription, check-active-subscription)?
  *
- * "active" keeps its existing meaning. "trialing" is admitted ONLY for the base
+ * "active" keeps its existing meaning, for a plan. "trialing" is admitted ONLY for the base
  * $99 plan: a Founding Trial customer who subscribes early is trialing until
  * day 90 (create-checkout-session trial_end). A trialing add-on must never be
  * recorded as the plan — the webhook routes add-ons to entitlements instead
  * (app/api/webhooks/stripe/route.ts applyRecurringAddonSubscription).
  */
 export function isLiveBaseSubscription(sub: Stripe.Subscription): boolean {
+  // One that can't be read in full (no plan line) is not known to be a plan.
+  if (isAddonSubscription(sub) || !planItem(sub)) return false;
   // RA-8431: the rule lives in the one owner; this is its "is it ACTIVE" view.
   return subscriptionStatusFromStripe(sub) === "ACTIVE";
 }
@@ -27,10 +93,7 @@ export function isBasePlanSubscription(sub: {
   metadata?: Stripe.Metadata | null;
   items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
 }): boolean {
-  if (sub.metadata?.type) return false;
-  return (sub.items?.data ?? []).some(
-    (item) => item.price?.id === PRICING_CONFIG.prices.monthly,
-  );
+  return !isAddonSubscription(sub) && (sub.items?.data ?? []).some(isBaseItem);
 }
 
 /** The account fields the holder rule reads. */
@@ -46,6 +109,8 @@ export type HeldSubscription = {
   metadata?: Stripe.Metadata | null;
   items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
   customer?: string | { id: string } | null;
+  /** When Stripe ended it. */
+  ended_at?: number | null;
 };
 
 /**
@@ -94,4 +159,51 @@ export function ownerAllows(
 ): boolean {
   const owner = obj?.metadata?.userId;
   return !owner || owner === userId;
+}
+
+/**
+ * May this subscription be recorded against the account? One that names its
+ * owner goes by that. One that names nobody must be billed to the account's
+ * own Stripe customer, when the account has one.
+ */
+export function isForAccount(
+  subscription: Pick<HeldSubscription, "metadata" | "customer">,
+  account: { id: string; stripeCustomerId: string | null },
+): boolean {
+  const owner = subscription.metadata?.userId;
+  if (owner) return owner === account.id;
+  const customer =
+    typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id;
+  return !customer || !account.stripeCustomerId || customer === account.stripeCustomerId;
+}
+
+/** What the success page and its checks call the plan. */
+export const planNameOf = (sub: Stripe.Subscription): string =>
+  planItem(sub)?.price?.recurring?.interval === "year" ? "Yearly Plan" : "Monthly Plan";
+
+/**
+ * The plan name to keep on the account. The month's allowance goes by it
+ * (lib/report-limits.ts), so it is the plan's own name, which the billing
+ * interval gives, and not what the product happens to be called. Only a price
+ * with no such interval falls back to the product's name or the nickname.
+ * Null when Stripe gives none of these: leave subscriptionPlan as it is.
+ */
+export function planNameFromStripe(
+  subscription: Stripe.Subscription,
+): string | null {
+  const item = planItem(subscription);
+  if (!item) return null;
+  const price = item.price;
+  if (!price) return null;
+
+  const interval = price.recurring?.interval;
+  if (interval === "month") return "Monthly Plan";
+  if (interval === "year") return "Yearly Plan";
+
+  const product = price.product;
+  if (product && typeof product === "object" && "name" in product) {
+    return (product as Stripe.Product).name ?? null;
+  }
+
+  return price.nickname || null;
 }
