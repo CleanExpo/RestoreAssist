@@ -6,7 +6,8 @@ describe("the rate for what an item is counted in", () => {
   it.each([
     ["install_air_movers", 2, "day", true],
     ["install_air_movers", 1, "job", true],
-    ["install_air_movers", 1, "units", false],
+    ["install_air_movers", 1, "units", true],
+    ["extract_standing_water", 3, "job", false],
     ["install_air_movers", 1, "kit", false],
     ["install_air_movers", 5, "hours", false],
     ["remove_carpet", 1, "job", true],
@@ -27,6 +28,35 @@ describe("the rate for what an item is counted in", () => {
   });
 });
 
+describe("how much of it is charged for", () => {
+  const line = async (itemType: string, quantity: number | null, unit: string) => {
+    const { items: [item] } = await estimateCosts([{ itemType, description: "Gear", quantity, unit }], null, null, null);
+    return { quantity: item.quantity, unit: item.unit, priced: (item.subtotal ?? 0) > 0, description: item.description };
+  };
+
+  it("is every machine for the usual days, where only the machines were counted", async () => {
+    const four = { quantity: 20, unit: "day", priced: true, description: "Gear (4 machines × 5 days)" };
+    expect(await line("air_mover", 4, "unit/day")).toEqual(four);
+    expect(await line("deploy_air_movers", 4, "units")).toEqual(four);
+    for (const written of ["unit/day.", "Units / Day", "units/days", "machines."]) {
+      expect(await line("air_mover", 4, written)).toEqual(four);
+    }
+    expect(await line("lgr_dehumidifier", 1, "unit/day")).toMatchObject({ quantity: 5, description: "Gear (1 machine × 5 days)" });
+  });
+
+  it("is the days somebody wrote down, and nothing for none", async () => {
+    expect(await line("air_mover", 12, "days")).toMatchObject({ quantity: 12, description: "Gear" });
+    expect(await line("air_mover", 12, "unit days")).toMatchObject({ quantity: 12 });
+    expect(await line("air_mover", 0, "unit/day")).toMatchObject({ quantity: 0, priced: false });
+  });
+
+  it("is the usual amount for a checklist's 1 job", async () => {
+    expect(await line("install_dehumidification", 1, "job")).toMatchObject({ quantity: 5 });
+    expect(await line("extract_standing_water", 1, "job")).toMatchObject({ quantity: 2 });
+    expect(await line("containment_setup", 1, "job")).toMatchObject({ quantity: 1 });
+  });
+});
+
 describe("work that is on the job under two names", () => {
   const area = { description: "Work", unit: "m²" };
   const price = (items: Parameters<typeof estimateCosts>[0]) => estimateCosts(items, null, null, null);
@@ -42,6 +72,12 @@ describe("work that is on the job under two names", () => {
       description: "Counted in another line: Air movers", warning: "COUNTED_IN_ANOTHER_LINE",
     });
     expect(await amounts([asked])).toEqual([true]);
+  });
+
+  it("keeps the amount and unit that were written on the line that isn't charged", async () => {
+    const one = { itemType: "install_air_movers", description: "Air movers", quantity: 1, unit: "job" };
+    expect((await price([one, counted])).items[0]).toMatchObject({ quantity: 1, unit: "job", subtotal: 0 });
+    expect((await price([asked, counted])).items[0]).toMatchObject({ quantity: 5, unit: "day", subtotal: 0 });
   });
 
   it("is priced once when nobody has", async () => {

@@ -598,12 +598,14 @@ function notPriced(scopeItem: ScopeItemInput, elsewhere: boolean): CostEstimateI
   const invalid = quantity != null && !(Number.isFinite(quantity) && quantity >= 0);
   if (!invalid && !elsewhere) return null;
   const words = scopeItem.description || defaultDescription(scopeItem.itemType);
+  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)];
   return {
     scopeItemId: scopeItem.id,
-    category: SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)]?.category ?? "Other",
+    category: config?.category ?? "Other",
     description: invalid ? `Quantity to check: ${words}` : `Counted in another line: ${words}`,
-    quantity: invalid ? 0 : quantityPriced(scopeItem),
-    unit: scopeItem.unit || "item",
+    // What was written down, in its own unit. The usual amount is in the rate's.
+    quantity: invalid ? 0 : (quantity ?? quantityPriced(scopeItem)),
+    unit: (quantity == null && config?.unit) || scopeItem.unit || "item",
     rate: 0,
     subtotal: 0,
     nrpgField: null,
@@ -658,8 +660,7 @@ function buildEstimateItem(
       return {
         scopeItemId: scopeItem.id,
         category: config.category,
-        description:
-          scopeItem.description || defaultDescription(scopeItem.itemType),
+        description: lineWords(scopeItem),
         quantity: resolveQuantity(scopeItem, config),
         unit: config.unit,
         rate: null,
@@ -699,8 +700,7 @@ function buildEstimateItem(
   return {
     scopeItemId: scopeItem.id,
     category: config.category,
-    description:
-      scopeItem.description || defaultDescription(scopeItem.itemType),
+    description: lineWords(scopeItem),
     quantity,
     unit: config.unit,
     rate,
@@ -720,12 +720,14 @@ const COUNTED = new Set(["job", "item", "each", "ea", "unit", "visit", "assessme
  * can't be charged at a rate for a day, nor four rolls at one for a square
  * metre. An item without a quantity goes at its type's usual one, so its unit
  * only matters when it says the item is hired by other time. "1 job", as the
- * checklists write work nobody has measured, is one of whatever it is rated by.
- * One machine or one kit isn't: that is a number of something else.
+ * checklists write work nobody has measured, goes at the usual amount too. A
+ * number of machines is hired for the usual number of days. A number of kits
+ * isn't priced: that is a number of something else.
  */
 export function hasRateFor(item: Pick<ScopeItemInput, "itemType" | "quantity" | "unit">): boolean {
   const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
   if (!config) return false;
+  if (isMachineCount(item)) return true;
   const [rated, asked] = [config.unit, item.unit || config.unit].map((unit) => {
     const name = plainUnit(unit);
     return COUNTED.has(name) ? "one" : name;
@@ -735,28 +737,53 @@ export function hasRateFor(item: Pick<ScopeItemInput, "itemType" | "quantity" | 
   return item.quantity == null && !(time(rated) && time(asked));
 }
 
+/** Hire is charged for this many days when nobody has said how many. */
+const USUAL_HIRE_DAYS = 5;
+
+/**
+ * Whether a hired item's quantity is how many machines there are, and not how
+ * many days they are charged for. The equipment calculator writes "4 unit/day"
+ * for four machines, and the checklists ask for "units". "4 unit days" has
+ * the days in it already.
+ */
+function isMachineCount({ itemType, quantity, unit }: Pick<ScopeItemInput, "itemType" | "quantity" | "unit">): boolean {
+  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(itemType)];
+  return (
+    config?.category === "Equipment" && config.unit === "day" && quantity != null &&
+    /^(units?|machines?)( ?\/ ?days?)?\.?$/i.test((unit ?? "").trim().replace(/\s+/g, " "))
+  );
+}
+
+/** The line's words, with the machines and days behind its quantity. */
+function lineWords(item: Pick<ScopeItemInput, "itemType" | "description" | "quantity" | "unit">): string {
+  const words = item.description || defaultDescription(item.itemType);
+  if (!isMachineCount(item) || !item.quantity) return words;
+  return `${words} (${item.quantity} ${item.quantity === 1 ? "machine" : "machines"} × ${USUAL_HIRE_DAYS} days)`;
+}
+
 /** The quantity an item is priced at: its own, or the usual one for its type. */
-function quantityPriced(item: Pick<ScopeItemInput, "itemType" | "quantity">): number {
+function quantityPriced(item: Pick<ScopeItemInput, "itemType" | "quantity" | "unit">): number {
   const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
   if (config) return resolveQuantity(item, config);
   return item.quantity != null && item.quantity >= 0 ? item.quantity : 1;
 }
 
 function resolveQuantity(
-  scopeItem: Pick<ScopeItemInput, "quantity">,
+  scopeItem: Pick<ScopeItemInput, "itemType" | "quantity" | "unit">,
   config: ScopeItemNRPGConfig,
 ): number {
   // If a quantity is already set on the scope item, honour it. None at all is
   // a quantity too: hire set to 0 days isn't charged at the usual five.
-  if (scopeItem.quantity != null && scopeItem.quantity >= 0) {
-    return scopeItem.quantity;
+  // A checklist's "1 job" of hire is not one day of it: nobody has measured it.
+  if (scopeItem.quantity != null && scopeItem.quantity >= 0 && isMeasured(scopeItem)) {
+    return isMachineCount(scopeItem) ? scopeItem.quantity * USUAL_HIRE_DAYS : scopeItem.quantity;
   }
 
   // Default quantities by unit type
   switch (config.unit) {
     case "day":
       // Equipment defaults: 5 days (Class 2), adjustable in scope determination
-      return 5;
+      return USUAL_HIRE_DAYS;
     case "hr":
       // Labour hourly defaults: 2hr extraction minimum
       return 2;

@@ -38,6 +38,13 @@ describe("suggested scope items", () => {
     expect(suggested([on("air_mover", over)]).has("install_air_movers")).toBe(false);
   });
 
+  it.each([{ isSelected: false }, { quantity: 0 }])("keep the work for the other rooms when one room's was taken off: %o", (over) => {
+    const lounge = on("air_mover", { ...over, areaId: "lounge" });
+    expect(suggested([lounge]).has("install_air_movers")).toBe(true);
+    expect(suggested([lounge, on("air_mover", { ...over, areaId: "hall" })]).has("install_air_movers")).toBe(false);
+    expect(suggested([lounge, on("air_mover", { areaId: "hall" })]).has("install_air_movers")).toBe(false);
+  });
+
   it.each([
     ["area", { areaId: "lounge" }],
     ["room", { roomId: "room-1" }],
