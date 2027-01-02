@@ -8,8 +8,6 @@ import {
   ownerHasFoundingTrial,
   type FoundingTrialBasePlanResult,
 } from "@/lib/billing/founding-trial-grant";
-import { markEndedTrialSeats } from "@/lib/billing/technician-seats";
-import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
 import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
 import { ASKED_BY, type AskedBy } from "./answers";
 import { addressMark } from "./feedback-link";
@@ -380,8 +378,6 @@ export async function applyFounderDecision(
         where: { id: { in: addons.map((a) => a.id) }, stripeSubscriptionId: null },
         data: { active: false, stripePriceId: null },
       });
-      const seats = addons.filter((a) => a.sku === TECHNICIAN_SEATS_SKU);
-      if (seats.length > 0) await markEndedTrialSeats(tx, org!.ownerId, seats.map((a) => a.id));
       const prior: ClosedPrior = {
         ownerId: org!.ownerId,
         trialEndsAt: trialEnd.toISOString(),

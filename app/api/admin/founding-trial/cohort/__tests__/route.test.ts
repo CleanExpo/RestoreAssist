@@ -94,10 +94,12 @@ describe("/api/admin/founding-trial/cohort", () => {
     const seenUpdatedAt = "2026-12-01T00:00:00.000Z";
     await post({ organizationId: "o1", action: "close", early: true, seenEndsAt, seenFeedbackAt, seenUpdatedAt, seenOwnerEmail: "s@example.test" });
     await post({ organizationId: "o1", action: "close" });
+    await post({ organizationId: "o1", action: "close", ended: true, seenEndsAt, seenFeedbackAt: null, seenUpdatedAt, seenOwnerEmail: "s@example.test" });
     expect(applyFounderDecision.mock.calls.map((c) => c[4])).toEqual([
       { early: true, ended: false, seenEndsAt, seenFeedbackAt, seenUpdatedAt, seenOwnerEmail: "s@example.test" },
       // No time of change matches no trial, so nothing is closed.
       { early: false, ended: false, seenEndsAt: null, seenFeedbackAt: null, seenUpdatedAt: "", seenOwnerEmail: null },
+      { early: false, ended: true, seenEndsAt, seenFeedbackAt: null, seenUpdatedAt, seenOwnerEmail: "s@example.test" },
     ]);
   });
 
@@ -119,7 +121,10 @@ describe("/api/admin/founding-trial/cohort", () => {
     ]) {
       closing({ reason });
       expect(await close()).toBe("sent");
-      expect(deliverTrialMail.mock.lastCall![0]).toMatchObject({ key: `closed:${new Date(1).toISOString()}`, mail: { subject } });
+      const { key, mail } = deliverTrialMail.mock.lastCall![0];
+      expect([key, mail.subject]).toEqual([`closed:${new Date(1).toISOString()}`, subject]);
+      // Silence is given as the reason only when it was the reason.
+      expect([reason, /had not heard from you/.test(JSON.stringify(mail))]).toEqual([reason, reason === "silent"]);
     }
     vi.spyOn(console, "error").mockImplementation(() => {});
     deliverTrialMail.mockRejectedValueOnce(new EmailDeliveryRejected("550"));

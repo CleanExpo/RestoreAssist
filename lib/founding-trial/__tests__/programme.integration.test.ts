@@ -5,11 +5,17 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AddonSku } from "@prisma/client";
+import { AddonSku, type Prisma } from "@prisma/client";
 import TrialFeedbackPage from "@/app/trial-feedback/page";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
-import { isTrialSeatLocked, seatsNeededToBuy } from "@/lib/billing/technician-seats";
+import {
+  TechnicianSeatLimitReached,
+  assertTechnicianSeatAvailable,
+  isTrialSeatLocked,
+  seatsNeededToBuy,
+  technicianSeatUsage,
+} from "@/lib/billing/technician-seats";
 import { EmailDeliveryNotAttempted, EmailDeliveryRejected, EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
 import { sendTrialReminders } from "@/lib/cron/trial-reminders";
 import { getTrialStatus } from "@/lib/trial-handling";
@@ -137,6 +143,17 @@ const linkOf = async (enrolmentId: string) => {
   });
   return { enrolmentId, startedAt, sentTo: addressMark(organization.owner.email) };
 };
+
+/** Returns once another transaction is waiting for a lock this one holds. */
+async function someoneWaits(tx: Prisma.TransactionClient) {
+  for (const began = Date.now(); Date.now() - began < 4000; ) {
+    const [{ waiting }] = await tx.$queryRaw<Array<{ waiting: number }>>`
+      SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`;
+    if (waiting > 0) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error("nobody waited for the lock");
+}
 
 const enrolmentOf = (id: string) => prisma.foundingTrialEnrolment.findUniqueOrThrow({ where: { id } });
 
@@ -637,7 +654,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await prisma.$transaction(async (tx) => {
       await lockBusiness(tx, b.org.id);
       closing = applyFounderDecision(prisma, b.org.id, "close", NOW, seen);
-      await new Promise((r) => setTimeout(r, 300));
+      await someoneWaits(tx);
       const said = { userId: b.owner.id, organizationId: b.org.id, whatHappened: "Wait", createdAt: ago(0.01) };
       await noteTrial(tx, await tx.feedback.create({ data: said }), [b.org.id]);
     });
@@ -1663,7 +1680,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${b.workspace.id} FOR UPDATE`;
       closing = applyFounderDecision(prisma, b.org.id, "close", NOW, seen);
-      await new Promise((r) => setTimeout(r, 300));
+      await someoneWaits(tx);
       await tx.subscriptionEvent.create({
         data: { userId: taker.owner.id, eventType: "FOUNDING_TRIAL_GRANTED", payload: { workspaceId: b.workspace.id } },
       });
@@ -1771,6 +1788,102 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await seatsOn(b.workspace.id)).active).toBe(false);
   });
 
+  const workspaceFor = (ownerId: string, tag: string, createdAt?: Date) =>
+    prisma.workspace.create({ data: { name: tag, slug: tag, ownerId, status: "READY", ...(createdAt ? { createdAt } : {}) } });
+  /** Locked, and asked for this many seats. */
+  async function owes(organizationId: string, seats: number) {
+    expect(await isTrialSeatLocked(prisma, organizationId)).toBe(true);
+    expect(await seatsNeededToBuy(prisma, organizationId, 1)).toBe(seats);
+  }
+
+  it("still asks the trial's team to pay when their old workspace is on a later grant", async () => {
+    const [b, taker] = [await business({ endsIn: -1 }), await business()];
+    await technicians(b.org.id, 3);
+    await grantOn(b.owner.id, b.workspace.id, 20);
+    await grantOn(taker.owner.id, b.workspace.id, 10);
+    await prisma.workspace.update({ where: { id: b.workspace.id }, data: { ownerId: taker.owner.id } });
+    await workspaceFor(b.owner.id, `${b.workspace.id}-own`);
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    await owes(b.org.id, 3);
+    expect((await seatsOn(b.workspace.id)).active).toBe(true);
+  });
+
+  it("still asks them to pay when they had no workspace at the close, or got a used one since", async () => {
+    const [b, taker, earlier] = [await business({ endsIn: -1 }), await business({ enrol: false }), await business({ endsIn: -1 })];
+    await technicians(b.org.id, 2);
+    await grantOn(b.owner.id, b.workspace.id, 20);
+    await prisma.workspace.update({ where: { id: b.workspace.id }, data: { ownerId: taker.owner.id } });
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(true);
+    // One whose own free seats went off with another trial. Nothing was bought on it.
+    expect(await closeNow(earlier)).toMatchObject({ ok: true });
+    await prisma.workspace.update({ where: { id: earlier.workspace.id }, data: { ownerId: b.owner.id } });
+    await owes(b.org.id, 2);
+  });
+
+  it("leaves what is owed with the trial's owner when the workspace moves after the close", async () => {
+    const [b, taker] = [await business({ endsIn: -1 }), await business({ enrol: false })];
+    await technicians(b.org.id, 2);
+    await technicians(taker.org.id, 1);
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    await takesPlan(taker.owner.id);
+    await prisma.workspace.delete({ where: { id: taker.workspace.id } });
+    await prisma.workspace.update({ where: { id: b.workspace.id }, data: { ownerId: taker.owner.id } });
+    await workspaceFor(b.owner.id, `${b.workspace.id}-after`);
+    await owes(b.org.id, 2);
+    expect(await isTrialSeatLocked(prisma, taker.org.id)).toBe(false);
+  });
+
+  it("locks nobody when the closed trial had no technicians, and nobody once seats are bought", async () => {
+    const b = await business({ endsIn: -1 });
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(false);
+    await technicians(b.org.id, 1);
+    await owes(b.org.id, 1);
+    await prisma.featureEntitlement.updateMany({
+      where: { workspaceId: b.workspace.id },
+      data: { active: true, seats: 1, stripePriceId: "price_x", stripeSubscriptionId: `sub_s_${b.owner.id}` },
+    });
+    expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(false);
+  });
+
+  it("does not sell one seat twice to an owner of two businesses, even at the same moment", async () => {
+    const b = await business({ endsIn: -1 });
+    const second = await prisma.organization.create({ data: { name: `${S}-pool`, ownerId: b.owner.id } });
+    await technicians(b.org.id, 1);
+    await technicians(second.id, 2);
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    await owes(b.org.id, 3);
+    // They buy those three and one to spare.
+    await prisma.featureEntitlement.updateMany({
+      where: { workspaceId: b.workspace.id },
+      data: { active: true, seats: 4, stripePriceId: "price_x", stripeSubscriptionId: `sub_p_${b.owner.id}` },
+    });
+    expect(await technicianSeatUsage(prisma, b.org.id)).toMatchObject({ purchased: 4, used: 3 });
+    const invite = (tx: Prisma.TransactionClient, organizationId: string) =>
+      tx.userInvite.create({
+        data: { email: `${organizationId}@test.local`, token: `${S}-${organizationId}`, role: "USER", organizationId, createdById: b.owner.id, expiresAt: new Date(Date.now() + DAY) },
+      });
+    let other: Promise<unknown> = Promise.resolve();
+    await prisma.$transaction(async (tx) => {
+      await assertTechnicianSeatAvailable(tx, b.org.id);
+      other = prisma
+        .$transaction(async (also) => {
+          await assertTechnicianSeatAvailable(also, second.id);
+          await invite(also, second.id);
+        })
+        .catch((err) => err);
+      await someoneWaits(tx);
+      await invite(tx, b.org.id);
+    });
+    expect(await other).toBeInstanceOf(TechnicianSeatLimitReached);
+  });
+
   it("does not close a trial that has run out when a payment lands first", async () => {
     const b = await business({ endsIn: -1 });
     const seen = await view(b.org.id, false);
@@ -1778,7 +1891,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await prisma.$transaction(async (tx) => {
       await lockUser(tx, b.owner.id);
       closing = applyFounderDecision(prisma, b.org.id, "close", NOW, seen);
-      await new Promise((r) => setTimeout(r, 300));
+      await someoneWaits(tx);
       await tx.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: "ACTIVE", subscriptionId: "sub_race" } });
     });
     expect(await closing).toMatchObject({ ok: false });
@@ -1826,7 +1939,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await prisma.$transaction(async (tx) => {
       await lockBusiness(tx, b.org.id);
       closing = applyFounderDecision(prisma, b.org.id, "close", () => now, seen);
-      await new Promise((r) => setTimeout(r, 300));
+      await someoneWaits(tx);
       now = new Date(NOW.getTime() + 2 * DAY);
     });
     expect(await closing).toMatchObject({ ok: false });

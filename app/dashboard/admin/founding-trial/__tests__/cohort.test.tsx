@@ -82,7 +82,16 @@ describe("Businesses on trial", () => {
     expect(dialog).toHaveTextContent(/They turned our emails off/);
     expect(dialog).not.toHaveTextContent(/not due to be closed|you can reopen/);
     const yes = within(dialog).getByRole("button", { name: "Close trial" });
-    expect(await sentBy(() => fireEvent.click(yes))).toMatchObject({ action: "close", early: false, ended: true });
+    expect(await sentBy(() => fireEvent.click(yes))).toEqual({
+      organizationId: "o1",
+      action: "close",
+      early: false,
+      ended: true,
+      seenEndsAt: "2027-03-29T15:00:00.000Z",
+      seenFeedbackAt: "2027-01-20T02:00:00.000Z",
+      seenOwnerEmail: "sam@example.test",
+      seenUpdatedAt: "2027-01-01T00:00:00.000Z",
+    });
   });
 
   it.each([

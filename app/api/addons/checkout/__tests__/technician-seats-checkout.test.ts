@@ -425,6 +425,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
         count: vi.fn(async () => 0),
         findUnique: vi.fn(async () => null),
       },
+      foundingTrialEnrolment: { findFirst: vi.fn(async () => null) },
       userInvite: { count: vi.fn(async () => 0) },
     };
     await technicianSeatUsage(db as never, "org1");

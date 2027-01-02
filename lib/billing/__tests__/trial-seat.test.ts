@@ -36,6 +36,7 @@ function fakeDb(state: {
       findUnique: vi.fn(async () => state.owner),
       count: vi.fn(async () => state.members ?? 0),
     },
+    foundingTrialEnrolment: { findFirst: vi.fn(async () => null) },
     userInvite: { count: vi.fn(async () => state.invites ?? 0) },
     featureEntitlement: {
       findUnique: vi.fn(async () => state.row ?? null),
