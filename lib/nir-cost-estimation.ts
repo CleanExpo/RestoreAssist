@@ -598,12 +598,14 @@ function notPriced(scopeItem: ScopeItemInput, elsewhere: boolean): CostEstimateI
   const invalid = quantity != null && !(Number.isFinite(quantity) && quantity >= 0);
   if (!invalid && !elsewhere) return null;
   const words = scopeItem.description || defaultDescription(scopeItem.itemType);
+  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)];
   return {
     scopeItemId: scopeItem.id,
-    category: SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)]?.category ?? "Other",
+    category: config?.category ?? "Other",
     description: invalid ? `Quantity to check: ${words}` : `Counted in another line: ${words}`,
-    quantity: invalid ? 0 : quantityPriced(scopeItem),
-    unit: scopeItem.unit || "item",
+    // What was written down, in its own unit. The usual amount is in the rate's.
+    quantity: invalid ? 0 : (quantity ?? quantityPriced(scopeItem)),
+    unit: (quantity == null && config?.unit) || scopeItem.unit || "item",
     rate: 0,
     subtotal: 0,
     nrpgField: null,
@@ -748,7 +750,7 @@ function isMachineCount({ itemType, quantity, unit }: Pick<ScopeItemInput, "item
   const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(itemType)];
   return (
     config?.category === "Equipment" && config.unit === "day" && quantity != null &&
-    /^(units?|machines?)( ?\/ ?day)?$/i.test(unit?.trim() ?? "")
+    /^(units?|machines?)( ?\/ ?days?)?\.?$/i.test((unit ?? "").trim().replace(/\s+/g, " "))
   );
 }
 

@@ -38,6 +38,9 @@ describe("how much of it is charged for", () => {
     const four = { quantity: 20, unit: "day", priced: true, description: "Gear (4 machines × 5 days)" };
     expect(await line("air_mover", 4, "unit/day")).toEqual(four);
     expect(await line("deploy_air_movers", 4, "units")).toEqual(four);
+    for (const written of ["unit/day.", "Units / Day", "units/days", "machines."]) {
+      expect(await line("air_mover", 4, written)).toEqual(four);
+    }
     expect(await line("lgr_dehumidifier", 1, "unit/day")).toMatchObject({ quantity: 5, description: "Gear (1 machine × 5 days)" });
   });
 
@@ -69,6 +72,12 @@ describe("work that is on the job under two names", () => {
       description: "Counted in another line: Air movers", warning: "COUNTED_IN_ANOTHER_LINE",
     });
     expect(await amounts([asked])).toEqual([true]);
+  });
+
+  it("keeps the amount and unit that were written on the line that isn't charged", async () => {
+    const one = { itemType: "install_air_movers", description: "Air movers", quantity: 1, unit: "job" };
+    expect((await price([one, counted])).items[0]).toMatchObject({ quantity: 1, unit: "job", subtotal: 0 });
+    expect((await price([asked, counted])).items[0]).toMatchObject({ quantity: 5, unit: "day", subtotal: 0 });
   });
 
   it("is priced once when nobody has", async () => {
