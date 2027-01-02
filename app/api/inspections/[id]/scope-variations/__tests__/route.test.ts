@@ -24,17 +24,22 @@ vi.mock("@/lib/idempotency", () => ({
     fn: (rawBody: string) => Promise<Response>,
   ) => fn(await request.text()),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+const auditCreate = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
     inspection: { findUnique: vi.fn() },
+    auditLog: { create: auditCreate },
     scopeVariation: {
       findMany: vi.fn(),
       create: vi.fn(),
       findFirst: scopeVariationFindFirst,
-      update: scopeVariationUpdate,
+      findUnique: async () => ({ id: "var-1", status: "APPROVED" }),
+      updateMany: scopeVariationUpdate,
     },
-  },
-}));
+    $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+  };
+  return { prisma };
+});
 
 import { PATCH } from "../route";
 
@@ -66,8 +71,8 @@ beforeEach(() => {
   // same status as the tenancy refusal — and the control below would pass
   // against the unfixed route. This mock is what lets the mutant reach the
   // approval write and go red.
-  scopeVariationFindFirst.mockResolvedValue({ id: "var-1", status: "PENDING" });
-  scopeVariationUpdate.mockResolvedValue({ id: "var-1", status: "APPROVED" });
+  scopeVariationFindFirst.mockResolvedValue({ id: "var-1", status: "PENDING", approvedByUserId: "manager-A" });
+  scopeVariationUpdate.mockResolvedValue({ count: 1 });
   assertInspectionTenancy.mockResolvedValue({
     ok: true,
     data: { userId: "admin-A", inspectionId: "insp-B" },
@@ -101,12 +106,23 @@ describe("PATCH /api/inspections/[id]/scope-variations", () => {
     expect(response.status).toBe(200);
     expect(scopeVariationUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "var-1" },
+        where: { id: "var-1", inspectionId: "insp-B", status: "PENDING" },
         data: expect.objectContaining({
           status: "APPROVED",
           approvedByUserId: "admin-A",
         }),
       }),
     );
+    expect(auditCreate.mock.calls[0][0].data).toMatchObject({
+      inspectionId: "insp-B", userId: "admin-A", previousValue: "PENDING", newValue: "APPROVED",
+      changes: JSON.stringify({ recordedBy: "manager-A" }),
+    });
+  });
+
+  it("keeps the answer that came first when two admins answer at once", async () => {
+    scopeVariationUpdate.mockResolvedValue({ count: 0 });
+    const response = await PATCH(patchRequest(), { params: Promise.resolve({ id: "insp-B" }) });
+    expect(response.status).toBe(409);
+    expect(auditCreate).not.toHaveBeenCalled();
   });
 });

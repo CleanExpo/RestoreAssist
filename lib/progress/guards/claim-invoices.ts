@@ -17,9 +17,6 @@
  *  - "Issued" is ISSUED_STATUSES in lib/invoice-status.ts, not SENT.
  *  - "Settled" needs EVERY invoice that is not cancelled to be settled.
  *    A draft blocks, and the reason says what to do with it.
- *  - An issued invoice that asks for nothing (a reduction, or a nil one) is
- *    settled once it is sent. No payment can be recorded on it, so it could
- *    never become PAID and the claim could never be closed.
  *
  * No guard file reads `invoice` or `invoicePayment`, or names an invoice
  * state, except through this module. lib/__tests__/
@@ -174,7 +171,6 @@ export type Settlement =
 
 function isSettled(invoice: ClaimInvoice, rule: SettledRule): boolean {
   if (isPaid(invoice.status)) return true;
-  if (isIssued(invoice.status) && invoice.totalIncGST <= 0 && invoice.amountDue <= 0) return true;
   if (rule !== "paid_or_nothing_due") return false;
   return (
     isIssued(invoice.status) &&

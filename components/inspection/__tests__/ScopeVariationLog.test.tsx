@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/hooks/use-organization-gst", () => ({ useOrganizationGst: () => ({ treatment: { country: "AU" } }) }));
 import { ScopeVariationLog } from "../ScopeVariationLog";
 
-const row = { id: "v1", approvedAt: "2026-12-01T02:00:00Z", reason: "Extra wall", authorisationSource: "INSURER_EMAIL", costDeltaCents: 125000, status: "PENDING" };
+const row = { id: "v1", createdAt: "2026-12-01T02:00:00Z", reason: "Extra wall", authorisationSource: "INSURER_EMAIL", costDeltaCents: 125000, status: "PENDING" };
 let status: string;
 let refuse: string | null;
 const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {

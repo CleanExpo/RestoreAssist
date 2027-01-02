@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
+import { madeElsewhere, ownRecords } from "@/lib/auth/own-records";
 import { resolveInspectionWriteReach, type SessionLike } from "@/lib/auth/assert-tenancy";
 import { canPerformTransition, resolveProgressRole } from "@/lib/progress/permissions";
 
@@ -16,13 +16,16 @@ export async function incidentsOnClosableJobs(
   // The role comes from the database: a session can carry an old one for weeks.
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { role: true, isJuniorTechnician: true },
+    select: { role: true, isJuniorTechnician: true, organizationId: true },
   });
   if (!user) return null;
   const role = resolveProgressRole({ userRole: user.role, isJuniorTechnician: user.isJuniorTechnician });
   if (!canPerformTransition(role, "INVOICE_PAID", "close_claim")) return null;
   const reach = await resolveInspectionWriteReach(session);
-  return reach.ok ? { inspection: reach.data } : null;
+  if (!reach.ok) return null;
+  // What a colleague did for a business before this one stays with that one.
+  const elsewhere = user.organizationId ? await madeElsewhere(user.organizationId) : [];
+  return { inspection: elsewhere.length > 0 ? { AND: [reach.data, { NOT: elsewhere }] } : reach.data };
 }
 
 /** Every incident the caller may see: the ones they logged, and those above. */

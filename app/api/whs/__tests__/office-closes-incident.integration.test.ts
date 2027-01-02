@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import { GET } from "../route";
 import { PATCH } from "../[id]/route";
 import { POST as addAction } from "../[id]/actions/route";
+import { PATCH as changeAction } from "../[id]/actions/[actionId]/route";
 
 const S = `whs-office-${Date.now().toString(36)}`;
 const people: Record<string, string> = {};
@@ -78,9 +79,17 @@ describe.skipIf(!process.env.DATABASE_URL)("an incident on a job the office clos
       { params: Promise.resolve({ id: incident }) },
     );
     expect(added.status).toBe(201);
+    const action = (await added.json()).action.id;
+    const change = (body: unknown) =>
+      changeAction(new NextRequest("http://x", { method: "PATCH", body: JSON.stringify(body) }), {
+        params: Promise.resolve({ id: incident, actionId: action }),
+      });
+    expect((await change({ description: "Nothing to do", completed: true })).status).toBe(403);
+    expect((await change({ completed: true })).status).toBe(200);
+    expect(await prisma.auditLog.count({ where: { entityId: incident, action: { startsWith: "WHS corrective" } } })).toBe(2);
     expect((await patch({ status: "CLOSED" })).status).toBe(200);
     expect(await prisma.wHSIncident.findUnique({ where: { id: incident } })).toMatchObject({ status: "CLOSED", severity: "HIGH" });
-    expect(await prisma.auditLog.findFirst({ where: { entityId: incident } })).toMatchObject({
+    expect(await prisma.auditLog.findFirst({ where: { entityId: incident, action: "WHS incident status changed" } })).toMatchObject({
       userId: people.ours, previousValue: "OPEN", newValue: "CLOSED",
     });
   });
@@ -89,5 +98,17 @@ describe.skipIf(!process.env.DATABASE_URL)("an incident on a job the office clos
     as("tech");
     expect(await listed()).toBe(true);
     expect((await patch({ severity: "MEDIUM" })).status).toBe(200);
+    expect(await prisma.auditLog.findFirst({ where: { entityId: incident, action: "WHS incident severity changed" } }))
+      .toMatchObject({ previousValue: "HIGH", newValue: "MEDIUM" });
+  });
+
+  it("stays with the business it happened in when the technician moves", async () => {
+    await prisma.user.update({
+      where: { id: people.tech },
+      data: { organizationId: orgs[1], organizationLeftId: orgs[0], organizationLeftAt: new Date() },
+    });
+    as("theirs");
+    expect(await listed()).toBe(false);
+    expect((await patch({ status: "OPEN" })).status).toBe(404);
   });
 });

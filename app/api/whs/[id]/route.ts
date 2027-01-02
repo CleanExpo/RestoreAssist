@@ -97,26 +97,28 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       // Hold the row so the job it is on cannot change, then queue behind any
       // claim step on that job and on the job it is moving to.
       const [current] = await tx.$queryRaw<
-        Array<{ inspectionId: string | null; status: string }>
+        Array<{ inspectionId: string | null; status: string; severity: string }>
       >(
-        Prisma.sql`SELECT "inspectionId", "status"::text AS "status" FROM "WHSIncident" WHERE "id" = ${id} FOR UPDATE`,
+        Prisma.sql`SELECT "inspectionId", "status"::text AS "status", "severity"::text AS "severity" FROM "WHSIncident" WHERE "id" = ${id} FOR UPDATE`,
       );
       await lockInspectionIncidents(
         tx,
         current?.inspectionId,
         parsed.data.inspectionId,
       );
-      const { status } = parsed.data;
-      if (current?.inspectionId && status !== undefined && status !== current.status) {
+      // Each of these can let a job be closed, so the job keeps who did it.
+      for (const field of ["status", "severity", "inspectionId"] as const) {
+        const [before, after] = [current?.[field], parsed.data[field]];
+        if (!current?.inspectionId || after === undefined || after === before) continue;
         await tx.auditLog.create({
           data: {
             inspectionId: current.inspectionId,
-            action: "WHS incident status changed",
+            action: field === "inspectionId" ? "WHS incident taken off this job" : `WHS incident ${field} changed`,
             entityType: "WHSIncident",
             entityId: id,
             userId: session.user.id,
-            previousValue: current.status,
-            newValue: status,
+            previousValue: before,
+            newValue: after,
           },
         });
       }

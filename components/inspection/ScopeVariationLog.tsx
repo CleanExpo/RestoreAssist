@@ -22,8 +22,7 @@ import { formatDate, formatMoney } from "@/lib/locale/format";
 
 interface ScopeVariation {
   id: string;
-  /** When it was recorded: a new row is stamped as it is made. */
-  approvedAt: string;
+  createdAt: string;
   reason: string;
   authorisationSource: string;
   costDeltaCents: number;
@@ -97,7 +96,7 @@ export function ScopeVariationLog({ inspectionId, canDecide }: ScopeVariationLog
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Date</TableHead>
+              <TableHead>Recorded</TableHead>
               <TableHead>Reason</TableHead>
               <TableHead>Source</TableHead>
               <TableHead className="text-right">Change</TableHead>
@@ -109,7 +108,7 @@ export function ScopeVariationLog({ inspectionId, canDecide }: ScopeVariationLog
               const [variant, label] = STATUS[variation.status] ?? ["outline", variation.status];
               return (
                 <TableRow key={variation.id}>
-                  <TableCell className="text-sm">{formatDate(new Date(variation.approvedAt), country)}</TableCell>
+                  <TableCell className="text-sm">{formatDate(new Date(variation.createdAt), country)}</TableCell>
                   <TableCell className="text-sm">{variation.reason}</TableCell>
                   <TableCell className="text-sm">{sourceWords(variation.authorisationSource)}</TableCell>
                   <TableCell className="text-right text-sm">{formatMoney(variation.costDeltaCents, country)}</TableCell>

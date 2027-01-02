@@ -1816,9 +1816,13 @@ export default function InspectionDetailPage({
         />
       </div>
 
-      {/* Variations awaiting an answer stop the job being closed. */}
-      {inspection.status === "IN_BILLING" && canSeeVariations && (
-        <ScopeVariationLog inspectionId={inspection.id} canDecide={isAdmin} />
+      {/* Variations awaiting an answer stop the job being submitted, billed
+          and closed. Once it is over there is nothing left to answer. */}
+      {canSeeVariations && (
+        <ScopeVariationLog
+          inspectionId={inspection.id}
+          canDecide={isAdmin && !["CLOSED", "ARCHIVED", "REJECTED"].includes(inspection.status)}
+        />
       )}
 
       {/* SP-A close-job Sidekick card. Renders while the inspection is in

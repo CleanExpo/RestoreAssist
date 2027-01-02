@@ -247,19 +247,3 @@ describe("invoiceLabel", () => {
     expect(invoiceLabel({ ...row, invoiceNumber: null })).toBe("inv_x");
   });
 });
-
-describe("an invoice that asks for nothing", () => {
-  const settled = async (...rows: ReturnType<typeof invoice>[]) =>
-    settlementOf(await loadClaimInvoices(fakeDb({ invoices: rows }), "r_1"), "paid_state").settled;
-  const reduction = { totalIncGST: -11000, amountDue: -11000 };
-
-  it("is settled once it is sent: no payment can be recorded on it", async () => {
-    expect(await settled(invoice(), invoice({ ...reduction, status: "SENT" }))).toBe(true);
-    expect(await settled(invoice(), invoice({ totalIncGST: 0, amountDue: 0, status: "OVERDUE" }))).toBe(true);
-  });
-
-  it("still blocks as a draft, and never excuses one with money owing", async () => {
-    expect(await settled(invoice(), invoice({ ...reduction, status: "DRAFT" }))).toBe(false);
-    expect(await settled(invoice({ status: "SENT", amountDue: 1 }), invoice({ ...reduction, status: "SENT" }))).toBe(false);
-  });
-});

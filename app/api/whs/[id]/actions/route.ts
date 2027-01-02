@@ -39,7 +39,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const incident = await prisma.wHSIncident.findFirst({
       where: { AND: [{ id: incidentId }, await reachableIncidents({ user: session.user })] },
-      select: { id: true },
+      select: { id: true, inspectionId: true },
     });
     if (!incident) {
       return apiError(request, {
@@ -61,7 +61,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       }
     }
 
-    const action = await prisma.wHSCorrectiveAction.create({
+    const create = prisma.wHSCorrectiveAction.create({
       data: {
         incidentId,
         description: parsed.data.description,
@@ -80,6 +80,21 @@ export async function POST(request: NextRequest, context: RouteContext) {
         updatedAt: true,
       },
     });
+    const [action] = await prisma.$transaction([
+      create,
+      ...(incident.inspectionId
+        ? [prisma.auditLog.create({
+            data: {
+              inspectionId: incident.inspectionId,
+              action: "WHS corrective action added",
+              entityType: "WHSIncident",
+              entityId: incidentId,
+              userId: session.user.id,
+              newValue: parsed.data.description,
+            },
+          })]
+        : []),
+    ]);
 
     return NextResponse.json(
       {
