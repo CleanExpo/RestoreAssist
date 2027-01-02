@@ -32,8 +32,20 @@ if [[ -z "$DIFF_FILE" ]]; then
   DIFF_FILE="$(mktemp)"
   CLEANUP_DIFF=true
   base="${PANEL_BASE_REF:-origin/main}"
-  git -C "$REPO_ROOT" diff --unified=3 "$base...HEAD" \
-    -- . ':(exclude)package-lock.json' ':(exclude)**/*.snap' > "$DIFF_FILE"
+  # Standards text never goes to an AI tool (RA-9197), under any name.
+  copies_file="$(mktemp)"
+  if ! node "$REPO_ROOT/scripts/ci/nexus-receipt/sandbox.mjs" exclusions \
+      --checkout "$REPO_ROOT" --base "${base#origin/}" > "$copies_file"; then
+    rm -f "$DIFF_FILE" "$copies_file"
+    echo "run-local-panel: could not check for standards text, so nothing was sent. PANEL_BASE_REF must be a branch on origin." >&2
+    exit 2
+  fi
+  exclude=(':(exclude)scripts/data/standards-corpus.json' ':(exclude)package-lock.json' ':(exclude)**/*.snap')
+  while IFS= read -r -d '' one_copy; do
+    exclude+=("$one_copy")
+  done < "$copies_file"
+  rm -f "$copies_file"
+  git -C "$REPO_ROOT" diff --unified=3 "$base...HEAD" -- . "${exclude[@]}" > "$DIFF_FILE"
   echo "reviewing $(wc -c < "$DIFF_FILE") bytes of diff against $base" >&2
 fi
 $CLEANUP_DIFF && trap 'rm -f "$DIFF_FILE"' EXIT

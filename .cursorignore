@@ -1,0 +1,3 @@
+# Standards text never goes to an AI tool (RA-9197). Keep in step with
+# scripts/ci/nexus-receipt/hidden-files.mjs.
+/scripts/data/standards-corpus.json

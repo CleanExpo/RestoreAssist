@@ -12,7 +12,7 @@ import {
   codexPackageDir, findCodex, hasProjectConfig, install, run, runReview, runScript, writeConfig,
 } from './sandbox-run.mjs';
 import {
-  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, hiddenFileChanged, hiddenProblems, hideFiles,
+  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, copyExclusions, editedCopies, hiddenFileChanged, hiddenProblems, hideFiles,
 } from './hidden-files.mjs';
 import { runExecSuite, runSuite } from './sandbox-probe.mjs';
 
@@ -143,11 +143,21 @@ function hide(f) {
   if (!f.checkout || !validBaseRef(f.base)) { say('usage: hide --checkout DIR --base REF'); return 2; }
   if (hiddenFileChanged(f.checkout, f.base))
     say(`::warning::This PR changes ${HIDDEN_PATHS.join(', ')}. The AI reviewer cannot see it; a person must check that change.`);
+  // Compared with the hidden text, so before it goes.
+  const edited = editedCopies(f.checkout, f.base);
+  for (const p of edited) say(`::error::hide: ${JSON.stringify(p)} holds text from a hidden file; a person must review this PR`);
   const n = hideFiles(f.checkout);
   const problems = hiddenProblems(f.checkout);
   for (const p of problems) say(`hide: ${p}`);
-  if (problems.length > 0) return HIDDEN_EXIT;
+  if (problems.length + edited.length > 0) return HIDDEN_EXIT;
   say(`hide: removed ${n} version(s); none can be read from disk or git history`);
+  return 0;
+}
+
+// For the review panel's diff: one NUL-ended pathspec for each copy of a hidden file.
+function exclusions(f) {
+  if (!f.checkout || !validBaseRef(f.base)) { process.stderr.write('usage: exclusions --checkout DIR --base REF\n'); return 2; }
+  process.stdout.write(copyExclusions(f.checkout, f.base).map((p) => `${p}\0`).join(''));
   return 0;
 }
 
@@ -185,7 +195,7 @@ export async function main(argv = process.argv.slice(2)) {
     say(`wrote ${PROFILE} profile to ${join(home, 'config.toml')}`);
     return 0;
   }
-  const table = { observe, 'prepare-host': prepareHost, probe, 'exec-probe': execProbe, hide, preflight, review, summary };
+  const table = { observe, 'prepare-host': prepareHost, probe, 'exec-probe': execProbe, hide, exclusions, preflight, review, summary };
   if (!table[cmd]) { say(`unknown command: ${cmd ?? '(none)'}`); return 2; }
   return table[cmd](f);
 }
