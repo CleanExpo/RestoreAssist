@@ -242,8 +242,9 @@ export async function isTrialSeatLocked(
   const { marked, closed, windowOpen } = await readSeatState(db, organizationId);
   if (marked) return !windowOpen;
   if (!closed) return false;
-  const { free, used } = await technicianSeatUsage(db, organizationId);
-  return used > free;
+  // Read again since: seats paid for in between count.
+  const { purchased, free, used } = await technicianSeatUsage(db, organizationId);
+  return used > purchased + free;
 }
 
 /**
