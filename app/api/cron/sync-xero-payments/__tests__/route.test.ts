@@ -18,6 +18,7 @@ const invoiceFindMany = vi.fn();
 const invoiceUpdate = vi.fn();
 const invoicePaymentCreate = vi.fn();
 let invoiceTotal = 0;
+let invoiceCount = 1;
 const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
 const cronJobRunUpdate = vi.fn();
@@ -47,14 +48,15 @@ vi.mock("@/lib/prisma", () => ({
       findMany: (...a: unknown[]) => invoiceFindMany(...a),
       update: (...a: unknown[]) => invoiceUpdate(...a),
       // RA-8807: the settle owner re-reads the invoice under a row lock.
-      findFirst: async () => ({ status: "SENT", amountPaid: 0, totalIncGST: invoiceTotal, currency: "AUD", userId: "user-1" }),
+      findFirst: async () => ({ status: "SENT", amountPaid: 0, amountDue: invoiceTotal, totalIncGST: invoiceTotal, lineItems: [], currency: "AUD", userId: "user-1" }),
+      count: async () => invoiceCount,
     },
     invoicePayment: {
       create: (...a: unknown[]) => invoicePaymentCreate(...a),
       findMany: async () => [],
       aggregate: async () => ({ _sum: { amount: null } }),
     },
-    invoiceAuditLog: { create: async () => ({}) },
+    invoiceAuditLog: { create: async () => ({}), findFirst: async () => null },
     $queryRaw: async () => [],
     cronJobRun: {
       findFirst: (...a: unknown[]) => cronJobRunFindFirst(...a),
@@ -86,7 +88,10 @@ function xeroReturns(invoice: Record<string, unknown>) {
     vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ Invoices: [{ InvoiceID: "xero-inv-1", AmountCredited: 0, ...invoice }] }),
+      json: async () => ({ Invoices: [{
+        InvoiceID: "xero-inv-1", AmountCredited: 0, Total: Number(invoice.AmountPaid) + Number(invoice.AmountDue),
+        Payments: invoice.AmountPaid ? [{ PaymentID: "pay-1", Amount: invoice.AmountPaid }] : [], ...invoice,
+      }] }),
     }),
   );
 }
@@ -107,6 +112,7 @@ beforeEach(() => {
   invoiceFindMany.mockResolvedValue([{ id: "inv-1", externalInvoiceId: "xero-inv-1" }]);
   invoiceUpdate.mockResolvedValue({});
   invoiceTotal = 100_000;
+  invoiceCount = 1;
   invoicePaymentCreate.mockResolvedValue({ id: "payment-row" });
 });
 
@@ -116,6 +122,7 @@ afterEach(() => {
 
 describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
   it("copies Xero's AmountPaid and AmountDue onto a paid invoice, in cents", async () => {
+    invoiceTotal = 110_055;
     xeroReturns({
       Status: "PAID",
       AmountPaid: 1100.55,
@@ -162,6 +169,23 @@ describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
   });
 });
 
+it("reads the next page of invoices on each run, so none waits for ever", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  invoiceFindMany.mockResolvedValue([]);
+  invoiceCount = 120;
+  const skips = [];
+  for (let run = 0; run < 4; run++) {
+    vi.setSystemTime(new Date(Date.UTC(2027, 0, 1, 0, run * 15)));
+    await GET(authorisedRequest());
+    const { skip, take, orderBy } = invoiceFindMany.mock.calls.at(-1)![0];
+    expect({ take, orderBy }).toEqual({ take: 50, orderBy: { id: "asc" } });
+    skips.push(skip);
+  }
+  vi.useRealTimers();
+  expect(new Set(skips.slice(0, 3))).toEqual(new Set([0, 50, 100]));
+  expect(skips[3]).toBe(skips[0]);
+});
+
 it("does not poll a mislabeled AI row or scan another workspace's invoices", async () => {
   integrationFindMany.mockResolvedValue([{ id: "ai", provider: "XERO", name: "OpenAI GPT", icon: "[ra:ai]", tenantId: "tenant", userId: "user-1", workspaceId: null }]);
   await GET(authorisedRequest());
@@ -194,7 +218,7 @@ describe("payment pages left open by a stopped writer", () => {
   it("when they cannot be checked: payments still sync, and the run is recorded as failed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     closeLeftOpenCheckouts.mockRejectedValue(new Error("audit log unavailable"));
-    xeroReturns({ Status: "PAID", AmountPaid: 10, AmountDue: 0 });
+    xeroReturns({ Status: "PAID", AmountPaid: 1000, AmountDue: 0 });
     await expect(GET(authorisedRequest())).rejects.toThrow(/failed/);
     expect(invoiceUpdate).toHaveBeenCalledTimes(1);
     expect(cronJobRunUpdate.mock.calls.at(-1)?.[0]?.data.status).toBe("failed");

@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: h.sessionUser } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/idempotency", () => ({
+  neverReplayed: (response: Response) => response,
   withIdempotency: (req: NextRequest, _id: unknown, fn: (raw: string) => unknown) => req.text().then(fn),
 }));
 vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => false }));
@@ -40,21 +41,24 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findMany: (...a: unknown[]) => h.integrationFindMany(...a),
       findFirst: async () => ({ id: "xero-1" }),
-      update: async () => ({}),
+      updateMany: async () => ({ count: 1 }),
     },
     invoice: {
       findUnique: (...a: unknown[]) => h.invoiceFindUnique(...a),
-      update: (...a: unknown[]) => h.invoiceUpdate(...a),
-      updateMany: async () => ({ count: 1 }),
+      updateMany: (...a: unknown[]) => h.invoiceUpdate(...a),
     },
-    invoiceAuditLog: { create: async () => ({}) },
+    invoiceAuditLog: { create: async () => ({}), findMany: async () => [] },
     integrationSyncLog: { create: async () => ({}) },
+    $transaction(run: (tx: unknown) => unknown) {
+      return run(this);
+    },
   },
 }));
 vi.mock("@/lib/integrations/xero", () => ({ syncInvoiceToXero: (...a: unknown[]) => h.syncInvoiceToXero(...a) }));
 vi.mock("@/lib/integrations/quickbooks", () => ({ syncInvoiceToQuickBooks: vi.fn() }));
 vi.mock("@/lib/integrations/myob", () => ({ syncInvoiceToMYOB: vi.fn() }));
 vi.mock("@/lib/auth/redact-money");
+vi.mock("@/lib/invoices/sync-history", () => ({ idThere: async () => null, triedSince: async () => null, noteStoppedTry: async () => {} }));
 // The real decision, wrapped so a test can see which row it was asked about.
 vi.mock("@/lib/integrations/subscription-guard", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/integrations/subscription-guard")>();
@@ -111,8 +115,8 @@ beforeEach(() => {
   );
   h.workspace = null;
   h.grant = null;
-  h.invoiceUpdate.mockResolvedValue({});
-  h.syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110 });
+  h.invoiceUpdate.mockResolvedValue({ count: 1 });
+  h.syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110, currency: "AUD" });
 });
 
 describe("POST /api/invoices/[id]/sync — interactive integration access", () => {

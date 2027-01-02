@@ -89,6 +89,10 @@ vi.mock("@/lib/integrations/sync-queue", () => ({
 vi.mock("@/lib/services/xero/credentials", () => ({
   getValidXeroAccessToken: async () => ({ ok: true, data: "token" }),
 }));
+// What is done with Xero's answer: lib/invoices/__tests__/external-payment.test.ts.
+vi.mock("@/lib/integrations/xero/reconcile-invoice", () => ({
+  reconcileXeroInvoice: async () => "unchanged",
+}));
 vi.mock("@/lib/integrations/quickbooks/client", () => ({
   createQuickBooksClient: (...a: unknown[]) => h.createQuickBooksClient(...a),
 }));

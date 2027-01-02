@@ -117,6 +117,7 @@ export async function POST(request: NextRequest) {
 
     // Queue webhook events for async processing
     const queuedEvents = [];
+    let notSaved = 0;
 
     for (const event of events) {
       // Xero may send events for several organisations in one signed request.
@@ -164,6 +165,9 @@ export async function POST(request: NextRequest) {
             eventType = "payment.created";
           } else if (eventType === "UPDATE") {
             eventType = "payment.updated";
+          } else if (eventType === "DELETE") {
+            // Xero's own record of it says it was removed.
+            eventType = "payment.updated";
           }
         } else if (resourceType === "CONTACT") {
           if (eventType === "CREATE") {
@@ -194,14 +198,19 @@ export async function POST(request: NextRequest) {
             // Duplicate — already processed/queued. Skip silently.
             continue;
           }
+          notSaved++;
           console.error(`[Xero Webhook] Failed to queue event:`, err);
           // Continue processing other events
         }
       } catch (error) {
+        notSaved++;
         console.error(`[Xero Webhook] Failed to queue event:`, error);
         // Continue processing other events
       }
     }
+
+    // Xero sends them all again. Those saved already are not saved twice.
+    if (notSaved > 0) throw new Error(`${notSaved} Xero events could not be saved`);
 
     // Return 200 OK immediately (async processing will happen later)
     return NextResponse.json({

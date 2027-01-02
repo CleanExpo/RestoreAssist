@@ -565,8 +565,7 @@ export default function InvoicesPage() {
                           className="mt-1 inline-flex items-center gap-1 rounded-full bg-warning-subtle px-2 py-0.5 text-xs font-medium text-warning-subtle-foreground"
                           title={invoice.externalSyncError ?? "Sync failed"}
                         >
-                          {invoice.externalSyncProvider ?? "Accounting"} sync
-                          failed
+                          Accounting sync failed
                         </div>
                       )}
                     </td>

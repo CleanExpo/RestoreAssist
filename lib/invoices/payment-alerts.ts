@@ -106,6 +106,70 @@ export async function raiseCheckoutNotClosed(
   }
 }
 
+/** Something in an accounting system that a person has to compare with here. */
+export interface AccountingNotice {
+  system: string;
+  /** What it is about there. The same key is told once. */
+  key: string;
+  amountCents: number;
+  why: string;
+  /** A payment not added, a recorded one that changed, or the whole invoice. */
+  kind: "added" | "changed" | "differs";
+}
+
+const ACCOUNTING_NOTICES = {
+  added: { slug: "not-added", action: "payment_not_added" },
+  changed: { slug: "changed", action: "external_payment_changed" },
+  differs: { slug: "differs", action: "external_invoice_differs" },
+} as const;
+
+/**
+ * An accounting system and the invoice here disagree, and nothing was changed.
+ * Told once. Throws when it could not be saved, so the event is tried again.
+ */
+export async function raiseAccountingNotice(
+  invoiceId: string,
+  notice: AccountingNotice,
+): Promise<void> {
+  const invoice = await prisma.invoice.findUnique({
+    where: { id: invoiceId },
+    select: { id: true, userId: true, invoiceNumber: true, workspace: { select: { ownerId: true } } },
+  });
+  if (!invoice) return;
+  const money = `$${(notice.amountCents / 100).toFixed(2)}`;
+  const { system, why, kind } = notice;
+  const { slug, action } = ACCOUNTING_NOTICES[kind];
+  const { title, message } = {
+    added: {
+      title: `A payment in ${system} needs a look`,
+      message: `${system} has a payment of ${money} for invoice ${invoice.invoiceNumber}. It was not added here because ${why}. Check both. If it is missing here, record it on the invoice with the same reference as in ${system}.`,
+    },
+    changed: {
+      title: `A payment changed in ${system}`,
+      message: `A payment of ${money} recorded on invoice ${invoice.invoiceNumber} ${why} in ${system}. Nothing was changed here. Check both, and correct the one that is wrong.`,
+    },
+    differs: {
+      title: `An invoice is different in ${system}`,
+      message: `Invoice ${invoice.invoiceNumber} is not the same in ${system}: ${why}. Nothing was changed here. Check both, and correct the one that is wrong.`,
+    },
+  }[kind];
+  const key = `accounting-payment-${slug}:${system}:${notice.key}`;
+  // The history last: until the people are told, a repeat tells them.
+  await notify(await peopleOf(invoice), key, {
+    title,
+    message,
+    type: "WARNING",
+    link: `/dashboard/invoices/${invoice.id}`,
+  });
+  await recordOnce(key, {
+    invoiceId: invoice.id,
+    userId: null,
+    action,
+    description: message,
+    metadata: { system, key: notice.key, amount: notice.amountCents },
+  });
+}
+
 /** Did this app open a checkout for this invoice on this account? */
 async function openedOn(invoiceId: string, stripeAccountId: string): Promise<boolean> {
   const rows = await prisma.invoiceAuditLog.findMany({

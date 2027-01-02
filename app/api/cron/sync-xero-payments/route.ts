@@ -7,12 +7,18 @@ import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
-import { readXeroInvoiceRecord } from "@/lib/integrations/xero/invoice-balance";
-import { applyExternalBalance } from "@/lib/invoices/external-payment";
+import { reconcileXeroInvoice } from "@/lib/integrations/xero/reconcile-invoice";
+import { XERO_REQUEST_TIMEOUT_MS } from "@/lib/integrations/xero/request-timeout";
+import { OUTSTANDING_STATUSES } from "@/lib/invoice-status";
 import { WebhookReclaimError } from "@/lib/jobs/webhook-reclaim";
 import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
 
 const MAX_XERO_INTEGRATIONS_PER_CRON_RUN = 100;
+const INVOICES_PER_RUN = 50;
+const RUN_EVERY_MS = 15 * 60_000;
+
+/** The connected Xero organisation has no such invoice. */
+class NotInXeroError extends Error {}
 
 // RA-8426 — a claim this run holds must end before WEBHOOK_STALE_CLAIM_MS
 // (10 minutes), or the next run would release a live claim. Keep it below.
@@ -24,7 +30,9 @@ export const maxDuration = 300;
  * This cron job is the safety net for missed webhook events (Xero webhooks can
  * fail or be delayed). It:
  *   1. Processes any PENDING WebhookEvent rows via the webhook-processor (RA-871).
- *   2. Polls Xero for AUTHORISED invoices that should now be PAID (up to 50 per run).
+ *   2. Reads from Xero the invoices still being collected, up to 50 of each
+ *      business per run and the next ones the run after, and records what was
+ *      paid on them.
  *
  * Before both, and for every business with or without Xero, it closes payment
  * pages that no longer match their invoice (lib/invoices/left-open-checkouts.ts).
@@ -143,79 +151,60 @@ async function syncXeroPaymentsOnce() {
       }
       const accessToken = credResult.data;
 
-      // Find local invoices that are AUTHORISED (sent to Xero) but not yet PAID,
-      // limited to 50 per integration to stay within cron time budget
+      const where = {
+        userId: integration.userId,
+        workspaceId: integration.workspaceId,
+        status: { in: [...OUTSTANDING_STATUSES] },
+        externalInvoiceId: { not: null },
+        externalSyncProvider: { in: ["XERO", "xero"] },
+      };
+      // A page each run, to stay within the time there is. Which page follows
+      // the clock, so an invoice nobody pays can't keep the others waiting.
+      const pages = Math.ceil((await prisma.invoice.count({ where })) / INVOICES_PER_RUN);
       const pendingInvoices = await prisma.invoice.findMany({
-        where: {
-          userId: integration.userId,
-          workspaceId: integration.workspaceId,
-          status: { in: ["SENT", "OVERDUE", "PARTIALLY_PAID"] },
-          externalInvoiceId: { not: null },
-          externalSyncProvider: { in: ["XERO", "xero"] },
-        },
-        select: {
-          id: true,
-          externalInvoiceId: true,
-        },
-        take: 50,
-        orderBy: { updatedAt: "asc" }, // oldest-first: most likely to be paid
+        where,
+        select: { id: true, externalInvoiceId: true },
+        skip: pages > 1 ? (Math.floor(Date.now() / RUN_EVERY_MS) % pages) * INVOICES_PER_RUN : 0,
+        take: INVOICES_PER_RUN,
+        orderBy: { id: "asc" },
       });
 
       stats.invoicesPolled += pendingInvoices.length;
 
       for (const invoice of pendingInvoices) {
-        if (!invoice.externalInvoiceId) continue;
+        const xeroInvoiceId = invoice.externalInvoiceId;
+        if (!xeroInvoiceId) continue;
 
         try {
-          // Poll Xero for the current invoice status
-          const res = await fetch(
-            `https://api.xero.com/api.xro/2.0/Invoices/${invoice.externalInvoiceId}`,
-            {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                "Xero-tenant-id": integration.tenantId!,
-                Accept: "application/json",
-              },
+          const outcome = await reconcileXeroInvoice({
+            readInvoice: async () => {
+              const res = await fetch(`https://api.xero.com/api.xro/2.0/Invoices/${xeroInvoiceId}`, {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  "Xero-tenant-id": integration.tenantId!,
+                  Accept: "application/json",
+                },
+                signal: AbortSignal.timeout(XERO_REQUEST_TIMEOUT_MS),
+              });
+              if (res.status === 404) throw new NotInXeroError();
+              if (!res.ok) throw new Error(`Xero API ${res.status} for invoice ${xeroInvoiceId}`);
+              return res.json();
             },
+            invoiceId: invoice.id,
+            invoiceScope: { userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: xeroInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] } },
+            xeroInvoiceId,
+          });
+          if (outcome !== "settled") continue;
+          stats.invoicesMarkedPaid++;
+          console.log(
+            `[Xero Payment Sync] Polled PAID → invoice ${invoice.id} (Xero ${xeroInvoiceId})`,
           );
-
-          if (!res.ok) {
-            // 404 means the invoice was deleted/voided in Xero — skip gracefully
-            if (res.status === 404) {
-              console.warn(
-                `[Xero Payment Sync] Invoice ${invoice.externalInvoiceId} not found in Xero (404) — skipping`,
-              );
-              continue;
-            }
-            throw new Error(
-              `Xero API ${res.status} for invoice ${invoice.externalInvoiceId}`,
-            );
-          }
-
-          const { voided, ...record } = readXeroInvoiceRecord(
-            await res.json(),
-            invoice.externalInvoiceId,
-          );
-
-          // Nothing owing means settled in Xero, unless it was voided there.
-          if (record.amountDueCents === 0 && !voided) {
-            // RA-7645: Xero's own figures, not totalIncGST: a credit note can
-            // settle part of an invoice. RA-8807: the owner writes the
-            // InvoicePayment row for the money and the evidence for the credit.
-            const outcome = await applyExternalBalance({
-              invoiceId: invoice.id,
-              invoiceScope: { userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: invoice.externalInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] } },
-              provider: "XERO",
-              externalInvoiceId: invoice.externalInvoiceId,
-              balance: { ...record, paidAt: record.settledAt ?? new Date() },
-            });
-            if (outcome !== "settled") continue;
-            stats.invoicesMarkedPaid++;
-            console.log(
-              `[Xero Payment Sync] Polled PAID → invoice ${invoice.id} (Xero ${invoice.externalInvoiceId})`,
-            );
-          }
         } catch (invoiceErr) {
+          if (invoiceErr instanceof NotInXeroError) {
+            // Deleted there, or in an organisation that was connected before.
+            console.warn(`[Xero Payment Sync] Invoice ${xeroInvoiceId} not found in Xero: skipping`);
+            continue;
+          }
           stats.invoiceErrors++;
           // Single-invoice error — log and continue; do not abort the integration run
           console.error(

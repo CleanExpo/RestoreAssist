@@ -37,14 +37,13 @@ const read = (name: string) => readFileSync(path.join(process.cwd(), name), "utf
 describe("RA-8807 one owner settles an invoice paid in Xero", () => {
   const files = SCANNED.flatMap(sourceFiles);
 
-  it("looks at the real files, and both go through the owner", () => {
-    for (const name of [
-      "lib/integrations/xero/webhook-processor.ts",
-      "app/api/cron/sync-xero-payments/route.ts",
-    ]) {
-      expect(files).toContain(name);
-      expect(read(name)).toMatch(/await applyExternalBalance\(/);
-    }
+  it.each([
+    ["lib/integrations/xero/webhook-processor.ts", /await reconcileXeroInvoice\(/],
+    ["app/api/cron/sync-xero-payments/route.ts", /await reconcileXeroInvoice\(/],
+    ["lib/integrations/xero/reconcile-invoice.ts", /await applyExternalBalance\(/],
+  ])("looks at the real files, and they go through the owner: %s", (name, call) => {
+    expect(files).toContain(name);
+    expect(read(name)).toMatch(call);
   });
 
   it.each([

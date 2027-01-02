@@ -51,6 +51,7 @@ export const XERO_DRAIN_INVOICE_UPDATE_TYPES = [
 export const XERO_DRAIN_INVOICE_PAID_TYPES = [
   "invoice.paid",
   "payment.created",
+  "payment.updated",
 ] as const;
 
 /**
@@ -113,8 +114,8 @@ export const WEBHOOK_EVENT_TYPES: readonly WebhookEventTypeEntry[] = [
   { provider: "XERO", eventType: "invoice.created", disposition: { kind: "drained", cron: "sync-xero-payments" } },
   { provider: "XERO", eventType: "invoice.updated", disposition: { kind: "drained", cron: "sync-xero-payments" } },
   { provider: "XERO", eventType: "payment.created", disposition: { kind: "drained", cron: "sync-xero-payments" } },
+  { provider: "XERO", eventType: "payment.updated", disposition: { kind: "drained", cron: "sync-xero-payments" } },
   openDefect("XERO", "invoice.deleted", XERO_SKIPPED_UNREAD),
-  openDefect("XERO", "payment.updated", XERO_SKIPPED_UNREAD),
   openDefect("XERO", "contact.created", XERO_SKIPPED_UNREAD),
   openDefect("XERO", "contact.updated", XERO_SKIPPED_UNREAD),
 
@@ -172,7 +173,7 @@ export const UNLISTABLE_STORED_VALUES: readonly UnlistableStoredValue[] = [
     expression: "event.eventType",
     ticket: OPEN_DEFECT_OWNERS.accounting,
     whatHappens:
-      "an event the Xero route does not map (for example a deleted payment, or an unknown resource) is stored with Xero's raw type such as DELETE; the Xero drain closes it SKIPPED without reading it",
+      "an event the Xero route does not map (for example a deleted contact, or an unknown resource) is stored with Xero's raw type such as DELETE; the Xero drain closes it SKIPPED without reading it",
   },
 ];
 

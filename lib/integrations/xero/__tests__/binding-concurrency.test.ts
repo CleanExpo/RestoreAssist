@@ -207,6 +207,14 @@ describe("Xero binding concurrency", () => {
     const headers = new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers);
     expect(headers.get("Authorization")).toBe("Bearer grant-a"); expect(headers.get("Xero-tenant-id")).toBe("tenant-a");
   });
+  it("names no state for a job when it isn't known", async () => {
+    state.report = { userId: "synthetic-owner", workspaceId: "workspace-a" };
+    Object.assign(state.row, { workspaceId: "workspace-a", status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", tokenExpiresAt: new Date("2099-01-01") });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Invoices: [{ InvoiceID: "synthetic-invoice", InvoiceNumber: "SYN-1", Status: "DRAFT" }] })));
+    await syncNIRJobToXero("synthetic-xero", { reportId: "synthetic-report", country: "AU", currency: "AUD", scopeItems: [], contingencyExGST: 100, reportDate: new Date("2026-10-01"), damageType: "WATER" } as never);
+    const sent = String(vi.mocked(fetch).mock.calls[0][1]?.body);
+    expect(sent).toContain("Contingency"); expect(sent).not.toContain('"State"');
+  });
   it.each([{ userId: "other-owner" }, { workspaceId: null }])("refuses source invoice context mismatch: %j", async context => {
     const integration = { ...state.row, tenantId: "tenant-a" } as Integration;
     await expect(syncInvoiceToXero(context, integration, "AU")).rejects.toThrow(/ownership/);

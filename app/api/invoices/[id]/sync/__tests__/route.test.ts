@@ -13,14 +13,21 @@ const integrationFindMany = vi.fn();
 const integrationFindFirst = vi.fn();
 const integrationUpdate = vi.fn();
 const invoiceFindUnique = vi.fn();
-const invoiceUpdate = vi.fn();
 const syncInvoiceToXero = vi.fn();
 const invoiceClaim = vi.fn();
-let earlierSyncs: Array<{ metadata: unknown }> = [];
+const auditCreate = vi.fn();
+const syncLogCreate = vi.fn();
+const history = vi.hoisted(() => ({ idThere: vi.fn(), triedSince: vi.fn(), noteStoppedTry: vi.fn() }));
+// Their own tests, on a real database: lib/invoices/__tests__/sync-history.test.ts.
+vi.mock("@/lib/invoices/sync-history", () => history);
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn(async () => ({ user: { id: "owner" } })) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/idempotency", () => ({
+  neverReplayed: (response: Response) => {
+    response.headers.set("x-never-replayed", "true");
+    return response;
+  },
   withIdempotency: (req: NextRequest, _id: unknown, fn: (raw: string) => unknown) => req.text().then(fn),
 }));
 vi.mock("@/lib/prisma", () => ({
@@ -28,15 +35,22 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findMany: (...a: unknown[]) => integrationFindMany(...a),
       findFirst: (...a: unknown[]) => integrationFindFirst(...a),
-      update: (...a: unknown[]) => integrationUpdate(...a),
+      updateMany: (...a: unknown[]) => integrationUpdate(...a),
     },
     invoice: {
       findUnique: (...a: unknown[]) => invoiceFindUnique(...a),
-      update: (...a: unknown[]) => invoiceUpdate(...a),
       updateMany: (...a: unknown[]) => invoiceClaim(...a),
     },
-    invoiceAuditLog: { create: async () => ({}), findMany: async () => earlierSyncs },
-    integrationSyncLog: { create: async () => ({}) },
+    invoiceAuditLog: {
+      create: (...a: unknown[]) => auditCreate(...a),
+    },
+    integrationSyncLog: { create: (...a: unknown[]) => syncLogCreate(...a) },
+    // Another client, so a write that leaves the transaction is seen.
+    $transaction: async (run: (tx: unknown) => unknown) =>
+      run({
+        invoice: { updateMany: (...a: unknown[]) => invoiceClaim(...a, "in the transaction") },
+        invoiceAuditLog: { create: (...a: unknown[]) => auditCreate(...a, "in the transaction") },
+      }),
     // D-030: the route asks checkIntegrationAccess before pushing. The caller
     // here owns a paying business, so readiness alone decides, as before.
     user: {
@@ -56,6 +70,8 @@ vi.mock("@/lib/integrations/myob", () => ({ syncInvoiceToMYOB: vi.fn() }));
 vi.mock("@/lib/auth/redact-money");
 
 import { externalTotalProblem } from "@/lib/integrations/external-total";
+import { numberTaken, SyncUnknownError } from "@/lib/integrations/sync-error";
+import { SENDING_MS } from "@/lib/invoices/sending";
 import { POST } from "../route";
 import { POST as retry } from "../../retry-sync/route";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
@@ -77,12 +93,15 @@ const xero = { id: "xero-1", userId: "owner", workspaceId: null, provider: "XERO
 beforeEach(() => {
   vi.clearAllMocks();
   invoiceFindUnique.mockResolvedValue(saved());
-  invoiceUpdate.mockResolvedValue({});
+  auditCreate.mockResolvedValue({});
+  syncLogCreate.mockResolvedValue({});
   invoiceClaim.mockResolvedValue({ count: 1 });
-  earlierSyncs = [];
+  history.idThere.mockImplementation(async (_provider, _company, { externalInvoiceId, externalSyncProvider }) =>
+    externalSyncProvider === "XERO" ? externalInvoiceId : null);
+  history.triedSince.mockResolvedValue(null);
   integrationUpdate.mockResolvedValue({});
   integrationFindFirst.mockResolvedValue({ id: "xero-1" });
-  syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110 });
+  syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110, balance: 110, currency: "AUD" });
 });
 
 describe("POST /api/invoices/[id]/sync — readiness owner decides", () => {
@@ -132,11 +151,11 @@ describe("POST /api/invoices/[id]/sync — the total that comes back", () => {
   it("does not say synced when it differs, and keeps which invoice it is there", async () => {
     integrationFindMany.mockResolvedValue([{ ...xero, status: "CONNECTED", tenantId: "org", tokenExpiresAt: null }]);
     invoiceFindUnique.mockResolvedValue({ id: "inv-1", status: "SENT", currency: "AUD", workspaceId: null, totalIncGST: 11000, lineItems: [{}] });
-    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 121 });
+    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 121, currency: "AUD" });
     const res = await POST(request(), params);
     expect(res.status).toBe(502);
     expect((await res.json()).error.message).toMatch(/\$121\.00 and here it is \$110\.00/);
-    expect(invoiceUpdate.mock.calls.at(-1)![0].data).toMatchObject({
+    expect(invoiceClaim.mock.calls.at(-1)![0].data).toMatchObject({
       externalInvoiceId: "xero-inv-1",
       externalSyncStatus: "FAILED",
     });
@@ -162,35 +181,174 @@ describe("POST /api/invoices/[id]/sync — one invoice in each system", () => {
     syncInvoiceToXero.mockRejectedValue(new Error("no answer"));
     expect((await POST(request(), params)).status).toBe(500);
     expect(sent().externalInvoiceId).toBeNull();
-    for (const [{ data }] of [...invoiceClaim.mock.calls, ...invoiceUpdate.mock.calls]) {
+    for (const [{ data }] of invoiceClaim.mock.calls) {
       expect(data).not.toHaveProperty("externalSyncProvider");
     }
   });
 
   it("goes back to the invoice it made there before", async () => {
     invoiceFindUnique.mockResolvedValue(saved({ externalInvoiceId: "myob-7", externalSyncProvider: "MYOB", externalSyncStatus: "SYNCED" }));
-    earlierSyncs = [
-      { metadata: { provider: "myob", externalInvoiceId: "myob-7" } },
-      { metadata: { provider: "xero", externalInvoiceId: "xero-inv-1" } },
-    ];
+    history.idThere.mockResolvedValue("xero-inv-1");
     expect((await POST(request(), params)).status).toBe(200);
+    expect(history.idThere).toHaveBeenCalledWith("XERO", "org", expect.objectContaining({ id: "inv-1", externalInvoiceId: "myob-7" }));
     expect(sent()).toMatchObject({ externalInvoiceId: "xero-inv-1", externalSyncProvider: "XERO", mayBeThere: false });
-    expect(invoiceUpdate.mock.calls.at(-1)![0].data).toMatchObject({
+    expect(invoiceClaim.mock.calls.at(-1)![0].data).toMatchObject({
       externalInvoiceId: "xero-inv-1", externalSyncProvider: "XERO", externalSyncStatus: "SYNCED",
     });
   });
 
-  it("says that a try before may have made one", async () => {
+  it("says when a try before may have made one, and not otherwise", async () => {
+    const since = new Date("2026-12-30T01:00:00Z");
+    invoiceFindUnique.mockResolvedValue(saved({ externalSyncStatus: "PENDING" }));
+    history.triedSince.mockResolvedValue(since);
+    await POST(request(), params);
+    expect(history.noteStoppedTry).toHaveBeenCalledWith("inv-1", "owner");
+    expect(sent()).toMatchObject({ mayBeThere: true, triedSince: since });
+    history.triedSince.mockResolvedValue(null);
     invoiceFindUnique.mockResolvedValue(saved({ externalSyncStatus: "FAILED" }));
     await POST(request(), params);
-    expect(sent().mayBeThere).toBe(true);
+    expect(sent()).toMatchObject({ mayBeThere: false, triedSince: null });
+    expect(history.noteStoppedTry).toHaveBeenCalledOnce();
   });
 
-  it("says when what was paid here isn't there", async () => {
+  it("says what is owing there only when it differs", async () => {
     invoiceFindUnique.mockResolvedValue(saved({ status: "PARTIALLY_PAID", amountDue: 8000 }));
-    expect((await (await POST(request(), params)).json()).warning).toMatch(/\$30\.00 already paid/);
-    invoiceFindUnique.mockResolvedValue(saved());
+    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", currency: "AUD", total: 110, balance: 110 });
+    const { warning } = await (await POST(request(), params)).json();
+    expect(warning).toMatch(/\$110\.00 is still owing\. Here it is \$80\.00/);
+    expect(warning).toMatch(/same reference/);
+    // The payment is there already, so there is nothing to add.
+    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", currency: "AUD", total: 110, balance: 80 });
     expect(await (await POST(request(), params)).json()).not.toHaveProperty("warning");
+  });
+
+  it("compares with what is owing once it has finished", async () => {
+    invoiceFindUnique.mockResolvedValueOnce(saved()).mockResolvedValueOnce(saved({ amountDue: 6000 }));
+    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", currency: "AUD", total: 110, balance: 110 });
+    expect((await (await POST(request(), params)).json()).warning).toMatch(/Here it is \$60\.00/);
+  });
+
+  it.each([undefined, "", true, "n/a", Number.NaN, 0.004])("says so when what is owing there can't be read (%s)", async (balance) => {
+    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", currency: "AUD", total: 110, balance });
+    expect((await (await POST(request(), params)).json()).warning).toMatch(/couldn't be read/);
+  });
+
+  it("claims the version it read, and only saves for its own claim", async () => {
+    invoiceFindUnique.mockResolvedValue(saved({ externalSyncRetryCount: 4 }));
+    await POST(request(), params);
+    const [claim, finish] = invoiceClaim.mock.calls.map(([call]) => call);
+    expect(claim.where.externalSyncRetryCount).toBe(4);
+    expect(claim.data.externalSyncRetryCount).toBe(5);
+    expect(finish.where).toMatchObject({ externalSyncStatus: "PENDING", externalSyncRetryCount: 5 });
+
+    invoiceClaim.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    expect((await POST(request(), params)).status).toBe(409);
+  });
+
+  it("takes only one that has stopped, and none whose email is still going", async () => {
+    await POST(request(), params);
+    const { where } = invoiceClaim.mock.calls[0][0];
+    const stopped = where.OR.find((one: { updatedAt?: object }) => one.updatedAt).updatedAt;
+    expect(Object.keys(stopped)).toEqual(["lt"]);
+    expect(Date.now() - stopped.lt.getTime()).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(where.emails.none).toMatchObject({ emailType: "SENT", resendEmailId: null });
+    // As long as the sender itself waits, and no longer.
+    const waited = Date.now() - where.emails.none.sentAt.gt.getTime();
+    expect(waited).toBeGreaterThanOrEqual(SENDING_MS);
+    expect(waited).toBeLessThan(SENDING_MS + 60_000);
+    expect([...where.status.notIn].sort()).toEqual(["CANCELLED", "DRAFT", "REFUNDED", "WRITTEN_OFF"]);
+  });
+
+  it("saves the link and the entry that finds it later together, or says that it is there", async () => {
+    await POST(request(), params);
+    const inside = (calls: unknown[][]) => calls.filter((call) => call[1] === "in the transaction").map(([call]) => (call as { data: object }).data);
+    expect(inside(invoiceClaim.mock.calls)).toMatchObject([{ externalSyncStatus: "SYNCED" }]);
+    expect(inside(auditCreate.mock.calls)).toMatchObject([{ action: "sync_completed" }]);
+
+    auditCreate.mockReset();
+    auditCreate.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("no room")).mockResolvedValue({});
+    integrationUpdate.mockClear();
+    const response = await POST(request(), params);
+    expect(response.status).toBe(500);
+    expect((await response.json()).error.message).toMatch(/is in Xero, but that could not be saved/);
+    const { data } = invoiceClaim.mock.calls.at(-1)![0];
+    expect(data.externalSyncStatus).toBe("FAILED");
+    expect(data.externalSyncError).not.toMatch(/not sent/);
+    // The next try looks for it, and the connection isn't blamed.
+    expect(auditCreate.mock.calls.at(-1)![0].data.metadata.unknownSince).toEqual(expect.any(String));
+    expect(integrationUpdate).not.toHaveBeenCalled();
+  });
+
+  it("stays synced when what is owing can't be read afterwards", async () => {
+    invoiceFindUnique.mockResolvedValueOnce(saved()).mockRejectedValueOnce(new Error("busy"));
+    const response = await POST(request(), params);
+    expect(response.status).toBe(200);
+    expect((await response.json()).warning).toMatch(/couldn't be compared/);
+    expect(auditCreate.mock.calls.map(([{ data }]) => data.action)).toEqual(["sync_initiated", "sync_completed"]);
+  });
+
+  it("clears the connection's error only while it is for the same company, and leaves the hourly run's mark", async () => {
+    await POST(request(), params);
+    expect(integrationUpdate).toHaveBeenCalledWith({
+      where: { id: "xero-1", tenantId: "org", realmId: null }, data: { syncError: null },
+    });
+  });
+
+  it("refuses a currency it can't send before it claims the invoice", async () => {
+    invoiceFindUnique.mockResolvedValue(saved({ currency: "USD" }));
+    expect((await POST(request(), params)).status).toBe(400);
+    expect(invoiceClaim).not.toHaveBeenCalled();
+  });
+
+  it("doesn't take an answer from Xero without a currency for agreement", async () => {
+    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110, balance: 110 });
+    expect((await POST(request(), params)).status).toBe(502);
+  });
+
+  it("stays synced when only the connection's history could not be saved", async () => {
+    syncLogCreate.mockRejectedValue(new Error("no room"));
+    integrationUpdate.mockRejectedValue(new Error("no room"));
+    expect((await POST(request(), params)).status).toBe(200);
+    expect(invoiceClaim.mock.calls.at(-1)![0].data.externalSyncStatus).toBe("SYNCED");
+  });
+
+  it("does not leave it syncing when its start could not be noted", async () => {
+    auditCreate.mockRejectedValueOnce(new Error("no room"));
+    expect((await POST(request(), params)).status).toBe(500);
+    expect(syncInvoiceToXero).not.toHaveBeenCalled();
+    expect(invoiceClaim.mock.calls.at(-1)![0].data.externalSyncStatus).toBe("FAILED");
+  });
+
+  it("keeps the good copy in the other system when the new one's total is wrong", async () => {
+    invoiceFindUnique.mockResolvedValue(saved({ externalInvoiceId: "myob-7", externalSyncProvider: "MYOB", externalSyncStatus: "SYNCED" }));
+    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 121, currency: "AUD" });
+    expect((await POST(request(), params)).status).toBe(502);
+    const { data } = invoiceClaim.mock.calls.at(-1)![0];
+    expect(data).not.toHaveProperty("externalInvoiceId");
+    expect(data.externalSyncError).toMatch(/^Xero: .*still in MYOB/);
+    expect(auditCreate.mock.calls.at(-1)![0].data.metadata).toMatchObject({ provider: "xero", externalInvoiceId: "xero-inv-1" });
+  });
+
+  it("doesn't say it was not sent when no answer came", async () => {
+    invoiceFindUnique.mockResolvedValue(saved({ externalInvoiceId: "myob-7", externalSyncProvider: "MYOB", externalSyncStatus: "SYNCED" }));
+    syncInvoiceToXero.mockRejectedValue(new SyncUnknownError("Xero"));
+    expect((await (await POST(request(), params)).json()).error.message).toMatch(/may or may not be there/);
+    const { externalSyncError } = invoiceClaim.mock.calls.at(-1)![0].data;
+    expect(externalSyncError).toMatch(/may or may not be there.*still in MYOB/);
+    expect(externalSyncError).not.toMatch(/not sent/);
+  });
+
+  it("gives the reason when it was refused, without blaming the connection", async () => {
+    syncInvoiceToXero.mockRejectedValue(numberTaken("Xero", "RA-1"));
+    const response = await POST(request(), params);
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.message).toMatch(/another invoice numbered RA-1/);
+    expect(invoiceClaim.mock.calls.at(-1)![0].data.externalSyncError).toMatch(/another invoice numbered RA-1/);
+    expect(integrationUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps no copy of the answer", async () => {
+    expect((await POST(request(), params)).headers.get("x-never-replayed")).toBe("true");
   });
 });
 
@@ -226,4 +384,12 @@ it("the total may be a cent out for each line with tax, and must be there to agr
   const untaxed = { totalIncGST: 11000, lineItems: [{ gstRate: 0 }] };
   expect(externalTotalProblem(untaxed, { total: 110 })).toBeNull();
   expect(externalTotalProblem(untaxed, { total: 110.01 })).toMatch(/here it is/);
+  expect(externalTotalProblem(untaxed, { total: true })).toMatch(/couldn't be read/);
+  const aud = { ...untaxed, currency: "AUD" };
+  expect(externalTotalProblem(aud, { total: 110, currency: "NZD" })).toMatch(/NZD there and AUD here/);
+  expect(externalTotalProblem(aud, { total: 110, currency: "AUD" })).toBeNull();
+  expect(externalTotalProblem(aud, { total: 110, currency: undefined })).toMatch(/couldn't be read/);
+  for (const total of ["", " ", -1, Number.POSITIVE_INFINITY, "1e9x"]) {
+    expect(externalTotalProblem({ ...untaxed, totalIncGST: 0 }, { total })).toMatch(/couldn't be read/);
+  }
 });

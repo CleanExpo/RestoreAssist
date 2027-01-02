@@ -45,6 +45,7 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findUnique: vi.fn(),
     },
+    invoicePayment: { findFirst: async () => null },
     invoiceAuditLog: { create: (...args: unknown[]) => directInvoiceAuditLogCreate(...args) },
     // Generic path wraps the payment insert in a transaction; hand the callback
     // a tx double so we can assert what would have been written.
@@ -57,7 +58,7 @@ vi.mock("@/lib/prisma", () => ({
           aggregate: async () => ({ _sum: { amount: null } }),
         },
         invoice: { update: txInvoiceUpdate, findFirst: txInvoiceFindFirst },
-        invoiceAuditLog: { create: txInvoiceAuditLogCreate },
+        invoiceAuditLog: { create: txInvoiceAuditLogCreate, findFirst: async () => null },
         $queryRaw: async () => [],
       }),
     ),
@@ -132,6 +133,7 @@ beforeEach(() => {
   // allocation recorded" so the create path runs; tests re-recording a payment
   // override this to return an existing row.
   txInvoicePaymentFindFirst.mockResolvedValue(null);
+  txInvoiceFindFirst.mockResolvedValue({ status: "SENT", amountDue: 1_000_000 });
 });
 
 describe("queued webhook provider identity boundary", () => {
@@ -216,7 +218,7 @@ describe("processWebhookEvent — XERO payment delegates to the Xero batch", () 
       totalIncGST: 110000, // $1,100 inc GST (cents)
     });
     txInvoiceFindFirst.mockResolvedValue({
-      status: "SENT", amountPaid: 0, totalIncGST: 110000, currency: "AUD", userId: "user-x",
+      status: "SENT", amountPaid: 0, amountDue: 110000, totalIncGST: 110000, lineItems: [], currency: "AUD", userId: "user-x",
     });
     txInvoicePaymentCreate.mockResolvedValue({ id: "pay-x" });
 
@@ -225,8 +227,8 @@ describe("processWebhookEvent — XERO payment delegates to the Xero batch", () 
       new Response(
         JSON.stringify(
           String(url).includes("/Payments/")
-            ? { Payments: [{ Amount: 1100, Invoice: { InvoiceID: "xero-inv-1" } }] }
-            : { Invoices: [{ InvoiceID: "xero-inv-1", Status: "PAID", AmountPaid: 1100, AmountDue: 0, AmountCredited: 0 }] },
+            ? { Payments: [{ PaymentID: "xero-pay-1", Amount: 1100, Invoice: { InvoiceID: "xero-inv-1" } }] }
+            : { Invoices: [{ InvoiceID: "xero-inv-1", Status: "PAID", Total: 1100, AmountPaid: 1100, AmountDue: 0, AmountCredited: 0, Payments: [{ PaymentID: "xero-pay-1", Amount: 1100 }] }] },
         ),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),

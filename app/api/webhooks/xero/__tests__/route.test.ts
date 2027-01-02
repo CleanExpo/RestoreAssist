@@ -176,6 +176,17 @@ describe("POST /api/webhooks/xero — freshness gate", () => {
 });
 
 
+it("asks Xero to send them again when one could not be saved, and saves the others", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  webhookEventCreate.mockRejectedValueOnce(new Error("database busy"));
+  const response = await POST(requestWithEvents([event(), { ...event(), resourceId: "second" }]));
+  expect(response.status).toBe(500);
+  expect(webhookEventCreate).toHaveBeenCalledTimes(2);
+  // Sent again: the one that was saved is a duplicate now, and that is fine.
+  webhookEventCreate.mockResolvedValueOnce({ id: "event_1" }).mockRejectedValueOnce(Object.assign(new Error("dup"), { code: "P2002" }));
+  expect((await POST(requestWithEvents([event(), { ...event(), resourceId: "second" }]))).status).toBe(200);
+});
+
 describe("POST /api/webhooks/xero — tenant and provider isolation", () => {
   it("binds each event in a mixed-tenant batch to its own integration", async () => {
     const rows = [integration(), integration({ id: "integration_2", userId: "owner_2", workspaceId: "workspace_2", tenantId: "tenant_2" })];
