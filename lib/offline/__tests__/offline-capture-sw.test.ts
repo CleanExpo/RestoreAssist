@@ -74,12 +74,12 @@ describe("service worker caches the /offline page's JavaScript on install", () =
   it("caches every static file named by the cached /offline HTML, including flight-data references", async () => {
     const sw = install(network);
     await sw.runInstall();
-    const cached = [...(sw.stores.get("nir-v2.3-static")?.keys() ?? [])].sort();
+    const cached = [...(sw.stores.get("nir-v2.4-static")?.keys() ?? [])].sort();
     expect(cached).toContain("/_next/static/chunks/app.css");
     expect(cached).toContain("/_next/static/chunks/main.js");
     expect(cached).toContain("/_next/static/chunks/offline-page.js");
     expect(cached).toContain("/_next/static/chunks/flight.js");
-    expect(sw.stores.get("nir-v2.3-app")?.has("/offline")).toBe(true);
+    expect(sw.stores.get("nir-v2.4-app")?.has("/offline")).toBe(true);
   });
 
   it("fails the install when a file the offline page needs cannot be cached, and does not cache it", async () => {
@@ -87,13 +87,13 @@ describe("service worker caches the /offline page's JavaScript on install", () =
       path === "/_next/static/chunks/offline-page.js" ? new Response("not found", { status: 404 }) : network(path),
     );
     await expect(sw.runInstall()).rejects.toThrow();
-    expect([...(sw.stores.get("nir-v2.3-static")?.keys() ?? [])]).not.toContain("/_next/static/chunks/offline-page.js");
+    expect([...(sw.stores.get("nir-v2.4-static")?.keys() ?? [])]).not.toContain("/_next/static/chunks/offline-page.js");
   });
 
   it("fails the install, and caches nothing, when an HTML gateway page is served at a chunk URL", async () => {
     const sw = install((path) => (path.endsWith("main.js") ? html("login") : network(path)));
     await expect(sw.runInstall()).rejects.toThrow();
-    expect([...(sw.stores.get("nir-v2.3-static")?.keys() ?? [])]).not.toContain("/_next/static/chunks/main.js");
+    expect([...(sw.stores.get("nir-v2.4-static")?.keys() ?? [])]).not.toContain("/_next/static/chunks/main.js");
   });
 
   it("fails the install when /offline cannot be fetched, even though an older version holds a working copy", async () => {
@@ -109,7 +109,7 @@ describe("service worker caches the /offline page's JavaScript on install", () =
       },
     );
     await expect(sw.runInstall()).rejects.toThrow();
-    expect(sw.stores.get("nir-v2.3-app")?.has("/offline") ?? false).toBe(false);
+    expect(sw.stores.get("nir-v2.4-app")?.has("/offline") ?? false).toBe(false);
     expect(sw.stores.get("nir-v2.2-app")?.has("/offline")).toBe(true);
   });
 
@@ -137,6 +137,6 @@ describe("service worker caches the /offline page's JavaScript on install", () =
   });
 
   it("uses a new cache version, so devices drop the old shell without these files", () => {
-    expect(readFileSync("public/sw.js", "utf8")).toContain('const NIR_VERSION = "nir-v2.3"');
+    expect(readFileSync("public/sw.js", "utf8")).toContain('const NIR_VERSION = "nir-v2.4"');
   });
 });

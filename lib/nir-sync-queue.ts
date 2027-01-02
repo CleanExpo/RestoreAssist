@@ -411,13 +411,26 @@ export async function queueOfflineReading(input: {
 }
 
 /** Gap 2 — how many saves for this job are waiting on this device, for the given owner only. */
-export async function countQueuedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
+export function countQueuedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
+  return countForOwner(owner, inspectionId, (entry) => entry.status !== "failed");
+}
+
+/** How many saves for this job the server would not take. They are still on this device. */
+export function countRefusedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
+  return countForOwner(owner, inspectionId, (entry) => entry.status === "failed");
+}
+
+async function countForOwner(
+  owner: OfflineOwner | null,
+  inspectionId: string,
+  counts: (entry: SyncQueueEntry) => boolean,
+): Promise<number> {
   if (!owner) return 0;
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const req = db.transaction(QUEUE_STORE, "readonly").objectStore(QUEUE_STORE).index("by-inspection").getAll(inspectionId);
     req.onsuccess = () =>
-      resolve((req.result as SyncQueueEntry[]).filter((e) => e.status !== "failed" && sameOfflineOwner(e.owner, owner)).length);
+      resolve((req.result as SyncQueueEntry[]).filter((e) => counts(e) && sameOfflineOwner(e.owner, owner)).length);
     req.onerror = () => reject(req.error);
   });
 }

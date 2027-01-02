@@ -27,6 +27,8 @@ export interface JobPackReading {
   surfaceType: string;
   moistureLevel: number;
   depth: string;
+  /** What the meter counts in. Packs kept before this was sent have none. */
+  unit?: string | null;
   recordedAt: string;
 }
 
@@ -95,23 +97,33 @@ export async function listJobPacks(owner: OfflineOwner | null, now = Date.now())
   }
 }
 
-/** At most this many jobs are kept offline (the API's own cap). */
-export const MAX_OFFLINE_JOBS = 20;
+/** The API answers for this many jobs at a time. */
+const JOBS_PER_REQUEST = 20;
 
 /**
  * Online, after the job list loads: fetch and store packs for those jobs.
  * Only for the verified owner, and dropped if the account changed meanwhile.
  */
 export async function refreshJobPacks(owner: OfflineOwner | null, jobIds: string[]): Promise<void> {
-  if (!owner || jobIds.length === 0 || !ownsOfflineEntry({ owner })) return;
-  const ids = jobIds.slice(0, MAX_OFFLINE_JOBS).map(encodeURIComponent).join(",");
+  if (!owner || !ownsOfflineEntry({ owner })) return;
+  // Every job on the list is kept: the older ones are those most often gone
+  // back to. With none on the list, the ones kept before are cleared.
+  const packs: JobPack[] = [];
+  let fetchedAt = new Date().toISOString();
   try {
-    const res = await fetchOfflineReplay(owner, `/api/field/job-packs?ids=${ids}`, { cache: "no-store" });
-    if (!res?.ok) return;
-    const body = await res.json();
-    const packs = Array.isArray(body?.data?.packs) ? (body.data.packs as JobPack[]) : [];
+    for (let from = 0; from < jobIds.length; from += JOBS_PER_REQUEST) {
+      const ids = jobIds.slice(from, from + JOBS_PER_REQUEST).map(encodeURIComponent).join(",");
+      const res = await fetchOfflineReplay(owner, `/api/field/job-packs?ids=${ids}`, { cache: "no-store" });
+      // Part of the list isn't the list: what is kept already stays.
+      if (!res?.ok) return;
+      const body = await res.json();
+      if (!Array.isArray(body?.data?.packs)) return;
+      packs.push(...(body.data.packs as JobPack[]));
+      // All of them are as old as the first answer.
+      if (from === 0 && typeof body.data.fetchedAt === "string") fetchedAt = body.data.fetchedAt;
+    }
     if (!ownsOfflineEntry({ owner })) return;
-    await saveJobPacks(owner, packs, typeof body?.data?.fetchedAt === "string" ? body.data.fetchedAt : new Date().toISOString());
+    await saveJobPacks(owner, packs, fetchedAt);
   } catch {
     // Offline packs are a convenience; the list itself already loaded.
   }
