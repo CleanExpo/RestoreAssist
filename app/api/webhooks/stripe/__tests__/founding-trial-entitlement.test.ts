@@ -16,10 +16,12 @@ import { Prisma } from "@prisma/client";
 type Row = Record<string, unknown> & { stripePriceId: string | null };
 const store = vi.hoisted(() => ({
   rows: new Map<string, Record<string, unknown>>(),
-  failNextCreate: false,
+  loseNextWrite: false,
 }));
 
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+// What Stripe holds now: a changed seat count is asked of it again.
+const retrieve = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/stripe", () => ({ stripe: { subscriptions: { retrieve } } }));
 vi.mock("@/lib/prisma", () => {
   const key = (w: { workspaceId: string; sku: string }) => `${w.workspaceId}:${w.sku}`;
   const conflict = () =>
@@ -42,12 +44,12 @@ vi.mock("@/lib/prisma", () => {
               : r.stripePriceId === c.stripePriceId;
           const matches =
             row && (!where.OR || (where.OR as Cond[]).some((c) => holds(c, row)));
-          if (row && matches && !store.failNextCreate) {
+          if (row && matches && !store.loseNextWrite) {
             Object.assign(row, update);
             return row;
           }
-          if (row || store.failNextCreate) {
-            store.failNextCreate = false;
+          if (row || store.loseNextWrite) {
+            store.loseNextWrite = false;
             throw conflict();
           }
           store.rows.set(k, { ...create });
@@ -57,7 +59,7 @@ vi.mock("@/lib/prisma", () => {
           // Evaluate the conditions the code actually sent, including SQL null rules.
           const holdsAll = (
             r: Record<string, unknown>,
-            and: { OR: Record<string, unknown>[] }[],
+            and: { OR: Record<string, unknown>[] }[] = [],
           ) =>
             and.every(({ OR }) =>
               OR.some((c) =>
@@ -70,6 +72,10 @@ vi.mock("@/lib/prisma", () => {
               ),
             );
           const row = store.rows.get(key(where));
+          if (store.loseNextWrite) {
+            store.loseNextWrite = false;
+            return { count: 0 };
+          }
           if (!row || !holdsAll(row, where.AND)) return { count: 0 };
           Object.assign(row, data);
           return { count: 1 };
@@ -88,7 +94,13 @@ vi.mock("@/lib/prisma", () => {
   };
 });
 
-import { handleRecurringAddonSubscription } from "../route";
+import { handleRecurringAddonSubscription as handle } from "../route";
+
+/** The event, while Stripe still says the same. */
+const handleRecurringAddonSubscription = (event: Stripe.Subscription) => {
+  retrieve.mockResolvedValue(event);
+  return handle(event);
+};
 
 function seatSubscription(
   status: Stripe.Subscription.Status,
@@ -113,7 +125,7 @@ const GRANT = {
 
 beforeEach(() => {
   store.rows.clear();
-  store.failNextCreate = false;
+  store.loseNextWrite = false;
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -168,7 +180,7 @@ describe("Stripe events never replace a Founding Trial grant (RA-7721)", () => {
       stripeSubscriptionId: "sub_new",
       stripePriceId: "price_seats_1",
     });
-    store.failNextCreate = true; // the first write loses a race
+    store.loseNextWrite = true; // the first write loses a race
     await handleRecurringAddonSubscription(seatSubscription("active", 3));
     expect(store.rows.get("ws_9:TECHNICIAN_SEATS")).toMatchObject({
       active: true,

@@ -8,6 +8,7 @@ import { validateCsrf } from "@/lib/csrf";
 import { sendInviteEmail } from "@/lib/email";
 import { getAppUrl } from "@/lib/app-url";
 import { apiError, fromException } from "@/lib/api-errors";
+import { retryClash } from "@/lib/pilot-tester/turns";
 import {
   assertTechnicianSeatAvailable,
   TechnicianSeatLimitReached,
@@ -385,7 +386,8 @@ export async function POST(req: NextRequest) {
     // Serializable isolation makes the "no active invite" predicate part of
     // the write contract. Without it, two concurrent requests can both see no
     // row and create duplicate live bearer tokens.
-    const invite = await prisma.$transaction(
+    // Someone else taking a seat at the same moment refuses it; it then counts again.
+    const invite = await retryClash(() => prisma.$transaction(
       async (tx) => {
         await lockEmailIdentity(tx, normalizedEmail);
         const userInsideClaim = await tx.user.findFirst({
@@ -419,7 +421,7 @@ export async function POST(req: NextRequest) {
         });
       },
       { isolationLevel: "Serializable" },
-    );
+    ));
 
     const appUrl = getAppUrl();
     const inviteLink = `${appUrl}/invite/${token}`;

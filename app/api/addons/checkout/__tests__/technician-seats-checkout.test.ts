@@ -35,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
 });
+import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
@@ -65,11 +66,18 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    user: { findUnique: vi.fn(), update: vi.fn() },
+    user: { findUnique: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
     workspace: { findMany: vi.fn(async () => [{ id: "ws_9" }]), findFirst: vi.fn() },
     featureEntitlement: { findUnique: vi.fn(), updateMany: vi.fn() },
-    // No Founding Trial grant is being checked for this workspace.
-    idempotencyRecord: { findFirst: vi.fn(async () => null), findUnique: async () => null },
+    // No Founding Trial grant is being checked for this workspace, and no other
+    // seat order is going through.
+    idempotencyRecord: {
+      findFirst: vi.fn(async () => null),
+      findUnique: async () => null,
+      createMany: vi.fn(async () => ({ count: 1 })),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      deleteMany: vi.fn(async () => ({ count: 1 })),
+    },
   },
 }));
 
@@ -88,6 +96,8 @@ vi.mock("@/lib/billing/fulfill-recurring-addon", () => ({
     examined: 0,
     granted: 0,
   })),
+  openSeatSubscription: vi.fn(async () => null),
+  applyRecurringAddonSubscription: vi.fn(async () => true),
 }));
 vi.mock("@/lib/billing/require-billing-owner", () => ({
   refuseNonOwner: vi.fn(async () => null),
@@ -95,7 +105,7 @@ vi.mock("@/lib/billing/require-billing-owner", () => ({
 vi.mock("@/lib/analytics/track", () => ({ track: vi.fn(async () => {}) }));
 vi.mock("@/lib/billing/technician-seats", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/billing/technician-seats")>()),
-  seatsNeededToBuy: vi.fn(),
+  technicianSeatUsage: vi.fn(),
 }));
 vi.mock("@/lib/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/observability")>()),
@@ -107,9 +117,12 @@ import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { ensureWorkspaceForUser } from "@/lib/workspace/provision";
-import { syncRecurringAddonsFromStripe } from "@/lib/billing/fulfill-recurring-addon";
 import {
-  seatsNeededToBuy,
+  applyRecurringAddonSubscription,
+  openSeatSubscription,
+  syncRecurringAddonsFromStripe,
+} from "@/lib/billing/fulfill-recurring-addon";
+import {
   technicianSeatUsage,
 } from "@/lib/billing/technician-seats";
 import { track } from "@/lib/analytics/track";
@@ -122,6 +135,14 @@ function makeRequest(body: unknown) {
   });
 }
 
+const ORDER_NAME = createHash("sha256").update("click-key-1").digest("hex");
+
+/** An order for one seat on top of `held`, as a page drawn from that count sends it. */
+const seatOrder = (held = 0, extra: object = {}) => {
+  vi.mocked(technicianSeatUsage).mockResolvedValue({ purchased: held, used: held, buy: 1, buyForInvite: 1 } as never);
+  return makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats: held, seatTotal: held + 1, ...extra });
+};
+
 describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6920 B6)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -133,6 +154,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       subscriptionStatus: "ACTIVE",
       stripeCustomerId: "cus_1",
       subscriptionId: "sub_base_1",
+      organizationId: "org_1",
     } as never);
     vi.mocked(prisma.workspace.findFirst).mockResolvedValue({
       id: "ws_9",
@@ -151,10 +173,9 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
   });
 
-  it("passes the buyer-supplied seat count through as the line-item quantity", async () => {
-    const res = await POST(
-      makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 5 }),
-    );
+  it("bills the number of seats the button named as the line-item quantity", async () => {
+    vi.mocked(technicianSeatUsage).mockResolvedValue({ purchased: 0, used: 5, buy: 5, buyForInvite: 6 } as never);
+    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats: 0, seatTotal: 5 }));
     expect(res.status).toBe(200);
 
     const arg = stripeMock.checkout.sessions.create.mock.calls[0][0];
@@ -173,11 +194,19 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     });
   });
 
-  it("defaults to 1 seat when no quantity is supplied", async () => {
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
-    const arg = stripeMock.checkout.sessions.create.mock.calls[0][0];
-    expect(arg.line_items[0].quantity).toBe(1);
-  });
+  // A Team tab left open over the release: with a seat spare, its one-seat order
+  // would be a charge nobody needs.
+  it.each([{}, { quantity: 1, addingTechnician: true }, { quantity: 1, expectedSeats: 2 }])(
+    "sells nothing to a page that names no total (%j)",
+    async (old) => {
+      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", ...old }));
+      expect(res.status).toBe(409);
+      expect((await res.json()).error.message).toMatch(/Nothing was charged. Refresh the page/);
+      expect(stripeMock.customers.create).not.toHaveBeenCalled();
+      expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([0, -3, 2.5, 101])(
     "rejects an out-of-range seat quantity (%s) with 400 and no Stripe call",
@@ -213,25 +242,22 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     });
     stripeMock.subscriptions.update.mockResolvedValue({ id: "sub_seats_1" });
 
-    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    const res = await POST(seatOrder(2));
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ updated: true, seats: 3 });
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
     expect(stripeMock.subscriptions.update).toHaveBeenCalledWith(
       "sub_seats_1",
-      { items: [{ id: "si_1", quantity: 3 }], proration_behavior: "create_prorations" },
-      { idempotencyKey: "addon-seats:u1:click-key-1" },
-    );
-    expect(prisma.featureEntitlement.updateMany).toHaveBeenCalledWith({
-      // RA-8029: a newer purchase that took the row meanwhile keeps its count.
-      where: {
-        workspaceId: "ws_9",
-        sku: "TECHNICIAN_SEATS",
-        stripeSubscriptionId: "sub_seats_1",
+      {
+        items: [{ id: "si_1", quantity: 3 }],
+        proration_behavior: "create_prorations",
+        metadata: { lastSeatOrder: ORDER_NAME },
       },
-      data: { seats: 3 },
-    });
+      { idempotencyKey: "addon-seats:u1:click-key-1", timeout: 20_000, maxNetworkRetries: 1 },
+    );
+    // RA-8029: the shared writer saves the count, so a newer one keeps its place.
+    expect(applyRecurringAddonSubscription).toHaveBeenCalledWith(expect.objectContaining({ id: "sub_seats_1" }));
   });
 
   // RA-8271: the buyer's page sends the seat count it last saw. A press whose
@@ -253,21 +279,23 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     });
 
     it("adds the seat when Stripe still holds the count the buyer saw", async () => {
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats: 2 }));
+      const res = await POST(seatOrder(2));
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ updated: true, seats: 3 });
       expect(stripeMock.subscriptions.update).toHaveBeenCalledTimes(1);
     });
 
     it("charges nothing and says so when the count already moved (a repeated press)", async () => {
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats: 1 }));
+      const res = await POST(seatOrder(1));
       expect(res.status).toBe(409);
       const body = await res.json();
       expect(body.error.code).toBe("CONFLICT");
       expect(body.error.message).toMatch(/already has 2 field technician seats/);
-      expect(body.error.message).toMatch(/Nothing was charged/);
+      // An earlier press may have been charged, so it never says nothing was.
+      expect(body.error.message).toMatch(/this press added none. An earlier press may already be in that number/);
+      expect(body.error.message).not.toMatch(/Nothing was charged/);
       expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
-      expect(prisma.featureEntitlement.updateMany).not.toHaveBeenCalled();
+      expect(applyRecurringAddonSubscription).not.toHaveBeenCalled();
     });
 
     it.each([[-1], [1.5], ["2"], [null]])("rejects expectedSeats %j before touching Stripe", async (bad) => {
@@ -275,6 +303,271 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       expect(res.status).toBe(400);
       expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
       expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("seatTotal: only the number on the button is ever bought", () => {
+    const needs = (purchased: number, buy: number, buyForInvite = buy + 1) =>
+      vi.mocked(technicianSeatUsage).mockResolvedValue({ purchased, buy, buyForInvite } as never);
+    const order = (expectedSeats: number, seatTotal: number, addingTechnician = false, expectedUsed?: number) =>
+      POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats, seatTotal, addingTechnician, expectedUsed }));
+    const paying = (quantity: number) => {
+      vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue({
+        active: true,
+        stripeSubscriptionId: "sub_seats_1",
+      } as never);
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: "sub_seats_1",
+        status: "active",
+        items: { data: [{ id: "si_1", quantity }] },
+      });
+      stripeMock.subscriptions.update.mockResolvedValue({ id: "sub_seats_1" });
+    };
+    const hold = vi.mocked(prisma.idempotencyRecord) as unknown as Record<"createMany" | "updateMany" | "deleteMany", ReturnType<typeof vi.fn>>;
+    const charged = () => stripeMock.subscriptions.update.mock.calls.map((c) => c[1].items[0].quantity);
+
+    beforeEach(() => {
+      vi.mocked(openSeatSubscription).mockReset().mockResolvedValue(null);
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({
+        role: "ADMIN",
+        subscriptionStatus: "ACTIVE",
+        stripeCustomerId: "cus_1",
+        subscriptionId: "sub_base_1",
+        organizationId: "org_1",
+      } as never);
+    });
+
+    it("tops a short team up to the total shown, past 100 too", async () => {
+      paying(1);
+      needs(1, 2);
+      expect((await order(1, 3)).status).toBe(200);
+      needs(1, 101);
+      expect((await order(1, 102)).status).toBe(200);
+      expect(charged()).toEqual([3, 102]);
+    });
+
+    it.each([
+      ["another tab already bought them", 3, 1, 1, 3],
+      ["a technician became a manager", 1, 1, 1, 3],
+      ["someone else joined", 1, 3, 1, 3],
+      ["the row and Stripe disagree", 2, 2, 1, 3],
+    ])("charges nothing when %s", async (_why, held, buy, expected, total) => {
+      paying(held === 2 ? 1 : held);
+      needs(held, buy);
+      const res = await order(expected, total);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error.message).toMatch(/Nothing was charged|this press added none/);
+      expect(charged()).toEqual([]);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("charges nothing for a shortage that has gone, though the number would be the same", async () => {
+      paying(1);
+      vi.mocked(technicianSeatUsage).mockResolvedValue({ purchased: 1, used: 1, buy: 1, buyForInvite: 1 } as never);
+      expect((await order(1, 2, false, 2)).status).toBe(409);
+      expect(charged()).toEqual([]);
+      expect((await order(1, 2, false, 1)).status).toBe(200);
+      expect(charged()).toEqual([2]);
+    });
+
+    it("sells nothing for an invite that already fits", async () => {
+      paying(2);
+      needs(2, 1, 0);
+      expect((await order(2, 2, true)).status).toBe(409);
+      expect(charged()).toEqual([]);
+    });
+
+    it("makes no second order while one is going through, and doesn't save that answer", async () => {
+      paying(1);
+      needs(1, 2);
+      hold.createMany.mockResolvedValueOnce({ count: 0 });
+      const res = await order(1, 3);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error.message).toMatch(/still going through/);
+      // The same key may be the order going through, so a retry must ask again.
+      expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
+      expect(syncRecurringAddonsFromStripe).not.toHaveBeenCalled();
+      expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
+      expect(charged()).toEqual([]);
+    });
+
+    it("holds a first purchase too, before a Stripe customer is made", async () => {
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({
+        role: "ADMIN", subscriptionStatus: "ACTIVE", stripeCustomerId: null, organizationId: "org_1",
+      } as never);
+      needs(0, 3);
+      hold.createMany.mockResolvedValueOnce({ count: 0 });
+      expect((await order(0, 3)).status).toBe(409);
+      expect(stripeMock.customers.create).not.toHaveBeenCalled();
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("uses the Stripe customer another order made meanwhile", async () => {
+      const buyer = { role: "ADMIN", subscriptionStatus: "ACTIVE", stripeCustomerId: null, organizationId: "org_1" };
+      vi.mocked(prisma.user.findUnique)
+        .mockResolvedValueOnce(buyer as never)
+        .mockResolvedValue({ ...buyer, stripeCustomerId: "cus_other_tab" } as never);
+      needs(0, 3);
+      expect((await order(0, 3)).status).toBe(200);
+      expect(stripeMock.customers.create).not.toHaveBeenCalled();
+      expect(stripeMock.checkout.sessions.create.mock.calls[0][0].customer).toBe("cus_other_tab");
+    });
+
+    it("opens no second checkout when the first was paid while this one was being made", async () => {
+      needs(0, 3);
+      vi.mocked(syncRecurringAddonsFromStripe)
+        .mockResolvedValueOnce({ examined: 0, granted: 0 })
+        .mockImplementationOnce(async () => {
+          // The paid session is in neither open list; its subscription is found here.
+          needs(3, 1);
+          return { examined: 1, granted: 1 };
+        });
+      // As Stripe answers once it is paid: that is not an unpaid invoice.
+      vi.mocked(openSeatSubscription).mockResolvedValue("paid");
+      expect((await order(0, 3)).status).toBe(409);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("opens no second checkout while a subscription that can still charge is unpaid", async () => {
+      needs(0, 3);
+      vi.mocked(openSeatSubscription).mockResolvedValueOnce("unpaid");
+      expect((await order(0, 3)).status).toBe(402);
+      expect(openSeatSubscription).toHaveBeenCalledWith("cus_1", "ws_9");
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("opens no checkout when the team grew while the old links were being closed", async () => {
+      needs(0, 3);
+      vi.mocked(syncRecurringAddonsFromStripe)
+        .mockResolvedValueOnce({ examined: 0, granted: 0 })
+        .mockImplementationOnce(async () => {
+          needs(0, 4);
+          return { examined: 0, granted: 0 };
+        });
+      expect((await order(0, 3)).status).toBe(409);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("never calls a paid subscription the count has missed a debt, and sells nothing beside it", async () => {
+      needs(0, 3);
+      vi.mocked(openSeatSubscription).mockResolvedValueOnce("paid");
+      expect((await order(0, 3)).status).toBe(409);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("sells seats again when Stripe no longer has the old subscription", async () => {
+      paying(1);
+      needs(0, 3);
+      stripeMock.subscriptions.retrieve.mockRejectedValueOnce(Object.assign(new Error("gone"), { code: "resource_missing" }));
+      expect((await order(0, 3)).status).toBe(200);
+      stripeMock.checkout.sessions.create.mockClear();
+      stripeMock.subscriptions.retrieve.mockRejectedValueOnce(new Error("Stripe is down"));
+      expect((await order(0, 3)).status).toBeGreaterThanOrEqual(500);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    // Only a true `true` is an order for an invite: 4 seats here, against 3 without one.
+    it.each([[true, 4], [undefined, 3], [false, 3], ["yes", 3], ["true", 3], [1, 3]])(
+      "addingTechnician %j orders %i seats",
+      async (flag, seats) => {
+        const press = (seatTotal: number) =>
+          POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats: 0, seatTotal, addingTechnician: flag }));
+        needs(0, 3, 4);
+        expect((await press(seats === 4 ? 3 : 4)).status).toBe(409);
+        expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+        expect((await press(seats)).status).toBe(200);
+        expect(stripeMock.checkout.sessions.create.mock.calls[0][0].line_items[0].quantity).toBe(seats);
+      },
+    );
+
+    it("a first order that outlived its hold closes nobody's link, and opens none", async () => {
+      needs(0, 3);
+      stripeMock.checkout.sessions.list.mockResolvedValue({
+        data: [{ id: "cs_later_order", metadata: { sku: "TECHNICIAN_SEATS" } }],
+      });
+      hold.updateMany.mockResolvedValueOnce({ count: 0 });
+      expect((await order(0, 3)).status).toBeGreaterThanOrEqual(500);
+      expect(stripeMock.checkout.sessions.expire).not.toHaveBeenCalled();
+      // And when it runs out while the old links are being closed.
+      hold.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+      expect((await order(0, 3)).status).toBeGreaterThanOrEqual(500);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it.each([[-1], [1.5], ["2"], [null], [{}]])("rejects expectedUsed %j before touching Stripe", async (bad) => {
+      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats: 1, seatTotal: 2, expectedUsed: bad }));
+      expect(res.status).toBe(400);
+      expect(syncRecurringAddonsFromStripe).not.toHaveBeenCalled();
+    });
+
+    it("charges nothing once the order has outlived its hold", async () => {
+      paying(1);
+      needs(1, 2);
+      hold.updateMany.mockResolvedValueOnce({ count: 0 });
+      expect((await order(1, 3)).status).toBeGreaterThanOrEqual(500);
+      expect(charged()).toEqual([]);
+    });
+
+    it("keeps the hold when Stripe's answer is unclear, and frees it when Stripe refused", async () => {
+      paying(1);
+      needs(1, 2);
+      stripeMock.subscriptions.update.mockRejectedValueOnce(Object.assign(new Error("timeout"), { type: "StripeConnectionError" }));
+      hold.deleteMany.mockClear();
+      expect((await order(1, 3)).status).toBeGreaterThanOrEqual(500);
+      // Only the clearing of an expired hold at the start.
+      expect(hold.deleteMany).toHaveBeenCalledTimes(1);
+      stripeMock.subscriptions.update.mockRejectedValueOnce(Object.assign(new Error("declined"), { type: "StripeCardError" }));
+      hold.deleteMany.mockClear();
+      await order(1, 3);
+      expect(hold.deleteMany).toHaveBeenCalledTimes(2);
+    });
+
+    it("tells a retry of an order that went through that it did, and charges nothing", async () => {
+      stripeMock.subscriptions.retrieve.mockResolvedValue({});
+      paying(3);
+      needs(3, 1);
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: "sub_seats_1",
+        status: "active",
+        metadata: { lastSeatOrder: ORDER_NAME },
+        // A later change made it five; that order still brought them to three.
+        items: { data: [{ id: "si_1", quantity: 5 }] },
+      });
+      const res = await order(1, 3);
+      // Marked as an earlier answer, so the page doesn't say a seat was just added.
+      expect(res.headers.get("Idempotent-Replayed")).toBe("true");
+      expect(await res.json()).toEqual({ updated: true, seats: 3 });
+      expect(charged()).toEqual([]);
+    });
+
+    it("sells no seat to an owner with no business to count technicians in", async () => {
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({
+        role: "ADMIN", subscriptionStatus: "ACTIVE", stripeCustomerId: null, organizationId: null,
+      } as never);
+      paying(1);
+      expect((await order(1, 2)).status).toBe(409);
+      expect(stripeMock.customers.create).not.toHaveBeenCalled();
+      expect(charged()).toEqual([]);
+    });
+
+    it("opens a first checkout for the total shown, the new technician included", async () => {
+      needs(0, 3);
+      expect((await order(0, 4, true)).status).toBe(200);
+      expect(stripeMock.checkout.sessions.create.mock.calls[0][0].line_items[0].quantity).toBe(4);
+    });
+
+    it("opens no checkout for an order drawn before the seats were cancelled", async () => {
+      needs(0, 3);
+      const res = await order(1, 4, true);
+      expect(res.status).toBe(409);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+      expect(stripeMock.checkout.sessions.expire).not.toHaveBeenCalled();
+    });
+
+    it.each([[0], [1.5], ["2"], [null]])("rejects seatTotal %j before touching Stripe", async (bad) => {
+      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", seatTotal: bad }));
+      expect(res.status).toBe(400);
+      expect(stripeMock.subscriptions.retrieve).not.toHaveBeenCalled();
     });
   });
 
@@ -289,7 +582,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       items: { data: [{ id: "si_old", quantity: 1 }] },
     });
 
-    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    const res = await POST(seatOrder());
 
     expect(res.status).toBe(200);
     expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
@@ -307,7 +600,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       items: { data: [{ id: "si_1", quantity: 2 }] },
     });
 
-    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    const res = await POST(seatOrder());
 
     expect(res.status).toBe(200);
     expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
@@ -328,7 +621,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
         items: { data: [{ id: "si_1", quantity: 2 }] },
       });
 
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+      const res = await POST(seatOrder());
 
       expect(res.status).toBe(402);
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
@@ -344,12 +637,12 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
         subscriptionStatus,
         stripeCustomerId: "cus_1",
       } as never);
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+      const res = await POST(seatOrder());
       expect(res.status).toBe(403);
       expect((await res.json()).upgradeRequired).toBe(true);
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
       expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
-      expect(prisma.featureEntitlement.updateMany).not.toHaveBeenCalled();
+      expect(applyRecurringAddonSubscription).not.toHaveBeenCalled();
       expect(ensureWorkspaceForUser).not.toHaveBeenCalled();
     },
   );
@@ -360,7 +653,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       subscriptionStatus: "ACTIVE",
       stripeCustomerId: "cus_1",
     } as never);
-    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    const res = await POST(seatOrder());
     expect(res.status).toBe(403);
     expect(ensureWorkspaceForUser).not.toHaveBeenCalled();
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
@@ -373,13 +666,14 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       trialEndsAt,
       stripeCustomerId: "cus_1",
       subscriptionId: null,
+      organizationId: "org_1",
     });
 
     it("sells a technician seat on a current trial", async () => {
       vi.mocked(prisma.user.findUnique).mockResolvedValue(
         trial(new Date(Date.now() + 86_400_000)) as never,
       );
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+      const res = await POST(seatOrder());
       expect(res.status).toBe(200);
       expect(stripeMock.checkout.sessions.create).toHaveBeenCalledTimes(1);
     });
@@ -388,7 +682,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       vi.mocked(prisma.user.findUnique).mockResolvedValue(
         trial(new Date(Date.now() - 86_400_000)) as never,
       );
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+      const res = await POST(seatOrder());
       expect(res.status).toBe(403);
       expect((await res.json()).upgradeRequired).toBe(true);
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
@@ -409,7 +703,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       id: "ws_other_business",
       name: "Someone else",
     });
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    await POST(seatOrder());
     expect(ensureWorkspaceForUser).toHaveBeenCalledWith("u1");
     const arg = stripeMock.checkout.sessions.create.mock.calls[0][0];
     expect(arg.subscription_data.metadata.workspaceId).toBe("ws_9");
@@ -425,9 +719,11 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
         count: vi.fn(async () => 0),
         findUnique: vi.fn(async () => null),
       },
+      foundingTrialEnrolment: { findFirst: vi.fn(async () => null) },
       userInvite: { count: vi.fn(async () => 0) },
     };
-    await technicianSeatUsage(db as never, "org1");
+    const real = await vi.importActual<typeof import("@/lib/billing/technician-seats")>("@/lib/billing/technician-seats");
+    await real.technicianSeatUsage(db as never, "org1");
     expect(db.workspace.findFirst.mock.calls[0][0]).toEqual(checkoutQuery);
   });
 
@@ -446,7 +742,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     });
     stripeMock.subscriptions.update.mockResolvedValue({ id: "sub_seats_1" });
 
-    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    const res = await POST(seatOrder(1));
 
     expect(await res.json()).toEqual({ updated: true, seats: 2 });
     expect(syncRecurringAddonsFromStripe).toHaveBeenCalledWith("cus_1");
@@ -457,7 +753,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     vi.mocked(syncRecurringAddonsFromStripe).mockRejectedValueOnce(
       new Error("stripe down"),
     );
-    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    const res = await POST(seatOrder());
     expect(res.status).toBeGreaterThanOrEqual(500);
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
   });
@@ -470,7 +766,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
         { id: "cs_plan", metadata: {} },
       ],
     });
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    await POST(seatOrder());
     expect(stripeMock.checkout.sessions.list).toHaveBeenCalledWith(
       expect.objectContaining({ customer: "cus_1", status: "open" }),
     );
@@ -478,27 +774,6 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       ["cs_seat_old"],
     ]);
     expect(stripeMock.checkout.sessions.create).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    [{ addingTechnician: true }, true],
-    [{}, false],
-    [{ addingTechnician: "yes" }, false],
-  ])("buying with %j tells the seat count addingTechnician is %s", async (extra, expected) => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue({
-      role: "ADMIN",
-      subscriptionStatus: "ACTIVE",
-      stripeCustomerId: "cus_1",
-      subscriptionId: "sub_base_1",
-      organizationId: "org_1",
-    } as never);
-    vi.mocked(seatsNeededToBuy).mockResolvedValue(2);
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", ...extra }));
-    expect(seatsNeededToBuy).toHaveBeenCalledWith(prisma, "org_1", 1, {
-      addingTechnician: expected,
-    });
-    const arg = stripeMock.checkout.sessions.create.mock.calls[0][0];
-    expect(arg.line_items[0].quantity).toBe(2);
   });
 
   describe("two clicks racing past the first list", () => {
@@ -516,7 +791,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
         .mockResolvedValueOnce({
           data: [seatSession("cs_a", 100), seatSession("cs_b", 200)],
         });
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+      const res = await POST(seatOrder());
       expect((await res.json()).url).toBe("https://stripe.test/cs_b");
       expect(stripeMock.checkout.sessions.expire.mock.calls).toEqual([["cs_a"]]);
     });
@@ -528,7 +803,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
         .mockResolvedValueOnce({
           data: [seatSession("cs_a", 100), seatSession("cs_b", 200)],
         });
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+      const res = await POST(seatOrder());
       expect(res.status).toBe(409);
       expect(JSON.stringify(await res.json())).not.toContain("https://stripe.test/");
       expect(stripeMock.checkout.sessions.expire.mock.calls).toEqual([["cs_a"]]);
@@ -546,10 +821,10 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       items: { data: [{ id: "si_1", quantity: 2 }] },
     });
     stripeMock.subscriptions.update.mockResolvedValue({ id: "sub_seats_1" });
-    vi.mocked(prisma.featureEntitlement.updateMany).mockRejectedValueOnce(
+    vi.mocked(applyRecurringAddonSubscription).mockRejectedValueOnce(
       new Error("db blip"),
     );
-    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    const res = await POST(seatOrder(2));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ updated: true, seats: 3 });
   });
@@ -565,13 +840,13 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       items: { data: [{ id: "si_1", quantity: 2 }] },
     });
     stripeMock.subscriptions.update.mockResolvedValue({ id: "sub_seats_1" });
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    await POST(seatOrder(2));
     expect(track).toHaveBeenCalledWith("u1", "seat_granted", expect.anything());
   });
 
   it("returnTo team-invite maps to the fixed paths and records the start", async () => {
     await POST(
-      makeRequest({ addonKey: "TECHNICIAN_SEATS", returnTo: "team-invite" }),
+      seatOrder(0, { returnTo: "team-invite" }),
     );
     const arg = stripeMock.checkout.sessions.create.mock.calls[0][0];
     expect(arg.success_url).toContain(
@@ -588,7 +863,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
   });
 
   it("an unset returnTo keeps today's URLs", async () => {
-    await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+    await POST(seatOrder());
     const arg = stripeMock.checkout.sessions.create.mock.calls[0][0];
     expect(arg.success_url).not.toContain("next=");
     expect(arg.cancel_url).toContain("/billing/upgrade?cancelled=1");
@@ -624,11 +899,11 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     });
 
     it("RA-8665: a seat for an owner whose only workspace is SUSPENDED answers 404 and creates no Stripe customer", async () => {
-      const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS" }));
+      const res = await POST(seatOrder());
       expect(res.status).toBe(404);
       expect(JSON.stringify(await res.json())).toContain("No workspace found for this account");
       expect(stripeMock.customers.create).not.toHaveBeenCalled();
-      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
       expect(ensureWorkspaceForUser).not.toHaveBeenCalled();
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
     });
@@ -638,7 +913,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
       const res = await POST(makeRequest({ addonKey: "FLOORPLAN_UNDERLAY" }));
       expect(res.status).toBe(404);
       expect(stripeMock.customers.create).not.toHaveBeenCalled();
-      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(prisma.user.updateMany).not.toHaveBeenCalled();
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
     });
   });

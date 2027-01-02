@@ -27,6 +27,7 @@ vi.mock("@/lib/prisma", () => ({
       upsert: vi.fn(),
       updateMany: vi.fn(async () => ({ count: 1 })),
       create: vi.fn(),
+      createMany: vi.fn(async () => ({ count: 1 })),
       findUnique: vi.fn(),
     },
     user: { update: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
@@ -50,6 +51,7 @@ vi.mock("@/lib/billing/subscription-event", () => ({
 process.env.STRIPE_WEBHOOK_SECRET = "whsec_test_secret";
 
 import { prisma } from "@/lib/prisma";
+import { stripe } from "@/lib/stripe";
 import { ADDON_SKUS } from "@/lib/entitlements/types";
 import { RECURRING_ADDONS } from "@/lib/billing/addon-registry";
 import { handleRecurringAddonSubscription } from "@/app/api/webhooks/stripe/route";
@@ -57,7 +59,7 @@ import { handleRecurringAddonSubscription } from "@/app/api/webhooks/stripe/rout
 type Mocked = { mock: { calls: unknown[][] } } & ((...a: unknown[]) => unknown);
 const fe = (
   prisma as unknown as {
-    featureEntitlement: { upsert: Mocked; updateMany: Mocked; create: Mocked };
+    featureEntitlement: { upsert: Mocked; updateMany: Mocked; create: Mocked; createMany: Mocked };
   }
 ).featureEntitlement;
 
@@ -99,7 +101,18 @@ function writes(): Array<{ sku: string; workspaceId: string; active: boolean }> 
   for (const [arg] of fe.create.mock.calls as Array<[Record<string, any>]>) {
     out.push({ sku: arg.data.sku, workspaceId: arg.data.workspaceId, active: arg.data.active });
   }
+  for (const [arg] of fe.createMany.mock.calls as Array<[Record<string, any>]>) {
+    for (const row of arg.data) out.push({ sku: row.sku, workspaceId: row.workspaceId, active: row.active });
+  }
   return out;
+}
+
+/** The event, while Stripe still says the same: seats are read from it again. */
+async function deliver(sku: string, status: Stripe.Subscription.Status) {
+  const event = subscriptionFor(sku, status);
+  vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue(event as never);
+  vi.mocked(stripe.subscriptions.list).mockResolvedValue({ data: [] } as never);
+  return handleRecurringAddonSubscription(event);
 }
 
 beforeEach(() => {
@@ -143,14 +156,14 @@ describe("every add-on SKU through the Stripe subscription webhook (RA-9086)", (
 
   it.each([...ADDON_SKUS])("grants %s, and only %s, when its subscription is active", async (sku) => {
     expect(RECURRING_ADDONS[sku], `${sku} has no registry entry`).toBeDefined();
-    const handled = await handleRecurringAddonSubscription(subscriptionFor(sku, "active"));
+    const handled = await deliver(sku, "active");
     expect(handled).toBe(true);
     expect(writes()).toEqual([{ sku, workspaceId: WORKSPACE, active: true }]);
   });
 
   it.each([...ADDON_SKUS])("revokes %s, and only %s, when its subscription is cancelled", async (sku) => {
     expect(RECURRING_ADDONS[sku], `${sku} has no registry entry`).toBeDefined();
-    const handled = await handleRecurringAddonSubscription(subscriptionFor(sku, "canceled"));
+    const handled = await deliver(sku, "canceled");
     expect(handled).toBe(true);
     expect(writes()).toEqual([{ sku, workspaceId: WORKSPACE, active: false }]);
   });

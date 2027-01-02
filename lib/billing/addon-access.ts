@@ -339,6 +339,7 @@ export function addonAccess(input: {
     if (
       perSeat &&
       viewer.role === "ADMIN" &&
+      viewer.inOrganisation &&
       planAllowsAddonPurchase(perSeat, viewer.subscriptionStatus, viewer.trialEndsAt, input.now)
         .allowed
     ) {
@@ -367,7 +368,8 @@ export function addonAccess(input: {
       reason: onTrial ? TRIAL_PACK_REASON : NO_PLAN_REASON,
     };
   }
-  if (perSeat && viewer.role !== "ADMIN") {
+  // A seat is for a business's technician, so without a business there is none to buy.
+  if (perSeat && (viewer.role !== "ADMIN" || !viewer.inOrganisation)) {
     return viewer.inOrganisation
       ? { label: "optional_paid", holding, action: "ask_owner", reason: OWNER_ONLY_REASON }
       : { label: "optional_paid", holding, action: "none", reason: NO_BUSINESS_REASON };

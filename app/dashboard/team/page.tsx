@@ -98,9 +98,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { formatInviteExpiry } from "./invite-expiry";
-import { SeatLimitPanel } from "./components/SeatLimitPanel";
+import { SeatLimitPanel, type SeatOrder } from "./components/SeatLimitPanel";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
+import type { SeatLock } from "@/lib/billing/technician-seats";
+import { SEAT_LOCK_HEADLINE } from "@/lib/billing/trial-seat-copy";
 import {
   clearInviteDraft,
   readInviteDraft,
@@ -196,6 +198,8 @@ export default function TeamPage() {
   const checkoutCancelled = searchParams?.get("checkout") === "cancelled";
   const [seatLimitHit, setSeatLimitHit] = useState(false);
   const [seatPaymentDue, setSeatPaymentDue] = useState(false);
+  const [seatLock, setSeatLock] = useState<SeatLock | null>(null);
+  const [seatOrder, setSeatOrder] = useState<SeatOrder | null>(null);
   const [focusRequest, setFocusRequest] = useState(0);
   const hasLoaded = useRef(false);
   const [members, setMembers] = useState<Member[]>([]);
@@ -211,7 +215,7 @@ export default function TeamPage() {
   // RA-8667: one place on this page sells a technician seat at a time, so the
   // owner never sees two seat purchase controls. The invite form's seat panel
   // wins while it is on screen: its seat (addingTechnician) also covers a
-  // technician whose free trial seat ended (seatsNeededToBuy), and it keeps
+  // technician whose free trial seat ended (technicianSeatUsage), and it keeps
   // the invite draft. Then the trial seat panel, then the pack offer.
   const inviteSells = seatLimitHit && showInviteForm && canInvite;
   const seatSeller: "invite" | "trial" | "offer" = inviteSells
@@ -261,6 +265,8 @@ export default function TeamPage() {
       if (mRes.ok) {
         setMembers(mJson.members || []);
         setSeatPaymentDue(mJson.seatPaymentDue === true);
+        setSeatLock(mJson.seatLock ?? null);
+        setSeatOrder(mJson.seatOrder ?? null);
       }
       else toast.error(apiErrorMessage(mJson, "Failed to load team"));
       if (iRes) {
@@ -352,6 +358,8 @@ export default function TeamPage() {
           saveInviteDraft(userId, { email: inviteEmail, role: inviteRole });
         }
         setSeatLimitHit(true);
+        // The number of seats to buy is read again: the team may have changed.
+        void load();
         return;
       }
       if (!res.ok) {
@@ -543,6 +551,8 @@ export default function TeamPage() {
         return;
       }
       toast.success(json.message || "Role updated successfully");
+      // A role change takes or frees a seat, so the seat offer changes too.
+      await load();
     } catch {
       toast.error("Failed to change role");
       await load();
@@ -649,11 +659,14 @@ export default function TeamPage() {
 
       {seatPaymentDue && (
         <SeatLimitPanel
-          headline="Your free trial seat has ended, and your technician can't work until it is paid for. Nothing has been deleted."
+          headline={SEAT_LOCK_HEADLINE[seatLock ?? "free_ended"]}
+          order={seatOrder}
+          notPaid={seatLock === "not_paid"}
           sells={seatSeller === "trial"}
           soldElsewhere="Add the seat from the invite form below. That seat covers this technician too."
           onBeforeBuy={() => undefined}
           onSeatAdded={() => void load()}
+          onRefresh={() => void load()}
         />
       )}
 
@@ -933,6 +946,7 @@ export default function TeamPage() {
                   {seatSeller === "invite" && (
                     <SeatLimitPanel
                       addingTechnician
+                      order={seatOrder}
                       onBeforeBuy={() => {
                         if (userId) saveInviteDraft(userId, inviteForm.getValues());
                       }}
@@ -941,6 +955,7 @@ export default function TeamPage() {
                         setFocusRequest((n) => n + 1);
                         void load();
                       }}
+                      onRefresh={() => void load()}
                     />
                   )}
                   {inviteForm.formState.errors.root && (

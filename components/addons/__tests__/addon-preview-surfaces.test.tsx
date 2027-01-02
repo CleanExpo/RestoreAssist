@@ -75,13 +75,13 @@ const addons = Object.values(RECURRING_ADDONS).map((a) => ({
 const previewCatalog = () => ({
   addons,
   owned: [],
-  technicianSeats: { purchased: 0, free: 0, used: 0 },
+  technicianSeats: { purchased: 0, free: 0, used: 0, buy: 1 },
   access: Object.fromEntries(addons.map((a) => [a.sku, previewAccess(a)])),
   previewSwitch: { on: true },
 });
 const ownerCatalog = () => ({
   ...withServerVerdicts({ addons, owned: [] as string[] }, OWNER_VIEWER),
-  technicianSeats: { purchased: 0, free: 0, used: 0 },
+  technicianSeats: { purchased: 0, free: 0, used: 0, buy: 1 },
 });
 
 const invoice = {
@@ -123,7 +123,7 @@ function serve(catalog: unknown) {
       if (url.startsWith("/api/properties/scrape")) {
         return reply(402, { error: "add-on required", code: "ADDON_REQUIRED" });
       }
-      if (url === "/api/team/members") return reply(200, { members: [] });
+      if (url === "/api/team/members") return reply(200, { members: [], seatOrder: { held: 0, used: 0, buy: 1, buyForInvite: 1 } });
       if (call === "POST /api/team/invites") {
         return reply(402, { error: { code: "PAYMENT_REQUIRED", message: "full" } });
       }

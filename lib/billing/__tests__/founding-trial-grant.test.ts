@@ -213,6 +213,7 @@ describe("a granted Founding Trial business can take on technicians", () => {
         }),
       },
       userInvite: { count: async () => 2 },
+      foundingTrialEnrolment: { findFirst: async () => null },
     } as never;
 
     const usage = await technicianSeatUsage(seatDb, "org_1");

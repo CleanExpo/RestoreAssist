@@ -292,6 +292,8 @@ class Real implements System {
       if (now - b.readyAt >= 2 * DAY) {
         const closed = await applyFounderDecision(prisma as PrismaClient, org, "close", at, {
           early: false,
+          ended: false,
+          seenEndsAt: new Date(b.endsAt).toISOString(),
           seenFeedbackAt: b.answersAt.length ? new Date(b.answersAt.at(-1)!).toISOString() : null,
           seenUpdatedAt: seen.toISOString(),
           seenOwnerEmail: `sim-${b.i}@sim.test`,

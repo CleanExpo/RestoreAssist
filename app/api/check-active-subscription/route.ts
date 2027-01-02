@@ -8,6 +8,7 @@ import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isLiveBaseSubscription, ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
+import { saveStripeCustomer } from "@/lib/billing/stripe-customer";
 
 function subPeriodEnd(sub: import("stripe").Stripe.Subscription): number {
   return (
@@ -96,12 +97,7 @@ export async function POST(request: NextRequest) {
         // A billing-email match never adopts a customer that names another
         // user (same explicit-owner rule as verify-subscription).
         if (customers.data.length > 0 && ownerAllows(customers.data[0], user.id)) {
-          customerId = customers.data[0].id;
-          // Update user with customer ID
-          await prisma.user.update({
-            where: { id: user.id },
-            data: { stripeCustomerId: customerId },
-          });
+          customerId = await saveStripeCustomer(user.id, customers.data[0].id);
         }
       } catch (error) {
         console.error("Error finding customer:", error);

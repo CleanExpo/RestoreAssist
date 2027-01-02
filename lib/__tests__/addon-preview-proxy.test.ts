@@ -66,12 +66,14 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
   ],
   // Closes a Checkout session it withholds, for both checkout routes.
   "lib/billing/founding-trial-checkout-guard.ts": [],
-  "lib/billing/fulfill-recurring-addon.ts": [],
+  "lib/billing/fulfill-recurring-addon.ts": ["openSeatSubscription"],
+  // Makes the buyer's one Stripe customer, for every checkout route.
+  "lib/billing/stripe-customer.ts": [],
   "lib/billing/technician-seats.ts": [
     "seatWorkspaceFor",
+    "technicianSeats",
     "technicianSeatUsage",
     "isTrialSeatLocked",
-    "seatsNeededToBuy",
   ],
   // Opens and closes the Checkout session for both invoice checkout routes.
   "lib/invoices/checkout-session.ts": [],

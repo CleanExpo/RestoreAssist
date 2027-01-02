@@ -20,6 +20,7 @@ import {
   isFinalCheckoutAnswer,
   parseCheckoutReply,
 } from "@/lib/billing/checkout-return";
+import type { SeatLock } from "@/lib/billing/technician-seats";
 import BillingGate from "@/components/capacitor/BillingGate";
 import {
   ADDON_LABEL_TEXT,
@@ -52,6 +53,10 @@ export interface SeatUse {
   used: number;
   /** On a current trial every technician fits (lib/billing/trial-full-plan.ts). */
   unlimited?: boolean;
+  /** How many seats the next order is for: what the button says and sends. */
+  buy?: number;
+  /** Why technicians can't work, when they can't. */
+  locked?: SeatLock | null;
 }
 
 /**
@@ -60,14 +65,15 @@ export interface SeatUse {
  * seats held (a trial seat that ended, or technicians from before seats were
  * enforced); then the line says how many seats are needed, never "1 of 0".
  */
-export function seatUseLine({ purchased, free = 0, used, unlimited }: SeatUse): string {
+export function seatUseLine({ purchased, free = 0, used, unlimited, locked }: SeatUse): string {
   if (unlimited) {
     return `${used} technician${used === 1 ? "" : "s"}, unlimited seats free during your trial`;
   }
   const held = purchased + free;
   const needed = used - held;
   if (held === 0 && needed > 0) {
-    return `No seats held, ${needed} seat${needed === 1 ? "" : "s"} needed`;
+    const unpaid = locked === "not_paid" ? " If your card was declined, pay the invoice in Subscription settings." : "";
+    return `No seats held, ${needed} seat${needed === 1 ? "" : "s"} needed${unpaid && "."}${unpaid}`;
   }
   const trial =
     free === 0
@@ -252,12 +258,24 @@ type PendingKey = {
    * the count of the first press, not a re-read one.
    */
   expectedSeats?: number;
+  /** How many seats the button said the business would then have. Kept as above. */
+  seatTotal?: number;
+  /** The seats in use that the page showed. Kept as above. */
+  expectedUsed?: number;
   /**
    * RA-8466: where the checkout returns. Kept with the key for the same
    * reason as the seat count: a retry must resend the first press's body.
    */
   returnTo?: AddonReturnTarget;
 };
+
+/** How many seats an order adds. One sent without a total was for one. */
+function seatsAdded({ seatTotal, expectedSeats = 0 }: PendingKey): number {
+  return seatTotal === undefined ? 1 : seatTotal - expectedSeats;
+}
+
+const SEAT_ORDER_CHANGED_MESSAGE =
+  "Your seat order changed in another tab. Check the number on the button, then press it again.";
 
 const PENDING_KEY_PREFIX = "restoreassist:addon-checkout-key:";
 // When a storage write or removal fails, memory is the authority for that slot
@@ -286,6 +304,8 @@ function readPendingKey(slot: string): PendingKey | null {
     ...(typeof e.expectedSeats === "number"
       ? { expectedSeats: e.expectedSeats }
       : {}),
+    ...(typeof e.seatTotal === "number" ? { seatTotal: e.seatTotal } : {}),
+    ...(typeof e.expectedUsed === "number" ? { expectedUsed: e.expectedUsed } : {}),
     ...(e.returnTo === "setup" || e.returnTo === "addons"
       ? { returnTo: e.returnTo }
       : {}),
@@ -427,7 +447,8 @@ function AddonCardDeckContent({
     setNotices((prev) => ({ ...prev, [sku]: notice }));
   }
 
-  async function handleAdd(sku: string) {
+  /** `shownKey`: the unsettled seat order the button named, if it named one. */
+  async function handleAdd(sku: string, shownKey?: string) {
     if (!accountId) return; // the button is disabled until the account is known
     setBuying(sku);
     setNotices((prev) => {
@@ -446,11 +467,21 @@ function AddonCardDeckContent({
     // seat only to that count: a repeated press can no longer buy twice even
     // if its key was lost (RA-8271, app/api/addons/checkout).
     const seatPack = addons.find((a) => a.sku === sku)?.perSeat === true;
-    const pending = readPendingKey(slot) ?? {
+    const stored = readPendingKey(slot);
+    // Another tab started or settled an order since this button was drawn, so it
+    // would send something other than it says.
+    if (seatPack && stored?.key !== shownKey) {
+      setNotice(sku, { text: SEAT_ORDER_CHANGED_MESSAGE });
+      loadCatalog().catch(() => {});
+      setBuying(null);
+      return;
+    }
+    const pending = stored ?? {
       key: crypto.randomUUID(),
       unresolved: false,
       attempt,
       ...(seatPack && seats ? { expectedSeats: seats.purchased } : {}),
+      ...(seatPack && seats?.buy ? { seatTotal: seats.purchased + seats.buy, expectedUsed: seats.used } : {}),
       ...(returnTo ? { returnTo } : {}),
     };
     writePendingKey(slot, { ...pending, unresolved: true, attempt });
@@ -466,14 +497,17 @@ function AddonCardDeckContent({
           ...(pending.expectedSeats !== undefined
             ? { expectedSeats: pending.expectedSeats }
             : {}),
+          ...(pending.seatTotal !== undefined ? { seatTotal: pending.seatTotal } : {}),
+          ...(pending.expectedUsed !== undefined ? { expectedUsed: pending.expectedUsed } : {}),
           ...(pending.returnTo ? { returnTo: pending.returnTo } : {}),
         }),
       });
       const json: unknown = await res.json().catch(() => null);
       const reply = parseCheckoutReply(res.status, json);
+      const replayed = res.headers?.get?.("Idempotent-Replayed") === "true";
       const final = isFinalCheckoutAnswer(res.status, json, reply, {
         unresolved: pending.unresolved,
-        replayed: res.headers?.get?.("Idempotent-Replayed") === "true",
+        replayed,
       });
       // The key belongs to this account's slot, so a final answer clears it
       // even if the deck is gone; nothing else happens for a deck that is gone.
@@ -491,16 +525,26 @@ function AddonCardDeckContent({
         case "redirect":
           window.location.href = reply.url;
           return;
-        case "updated":
-          // An extra seat on an active seat pack is added in place.
-          setSeats((prev) => ({
-            purchased: reply.seats,
-            used: prev?.used ?? 0,
-          }));
-          setNotice(sku, {
-            text: `Seat added. You now have ${reply.seats} field technician seat${reply.seats === 1 ? "" : "s"}.`,
+        case "updated": {
+          // Extra seats on an active seat pack are added in place. What the next
+          // order is for is the server's to say, so it is read again.
+          // A replay carries the count of an earlier day, so only the button waits.
+          setSeats((prev) =>
+            replayed
+              ? prev && { ...prev, buy: undefined }
+              : { purchased: reply.seats, used: prev?.used ?? 0 },
+          );
+          // A replay tells how the earlier order ended, not what is held today.
+          const count = `${reply.seats} field technician seat${reply.seats === 1 ? "" : "s"}`;
+          const text = replayed
+            ? `Your earlier order went through. It brought you to ${count}.`
+            : `${seatsAdded(pending) > 1 ? "Seats" : "Seat"} added. You now have ${count}.`;
+          setNotice(sku, { text });
+          loadCatalog().catch(() => {
+            if (stillCurrent()) setNotice(sku, { text: `${text} Refresh the page before you add more.` });
           });
           break;
+        }
         case "needsPlan":
           setNotice(sku, {
             text: PLAN_REQUIRED_MESSAGE,
@@ -595,7 +639,14 @@ function AddonCardDeckContent({
     const notice = notices[addon.sku];
     const busy = buying === addon.sku;
     const control = addonControl(cardState);
-    const addLabel = cardState.action === "add_seat" ? "Add a seat" : "Add pack";
+    // An order whose result is unknown is sent again as it was, so the button
+    // names that order until it is settled.
+    const unsettled = addon.perSeat && accountId ? readPendingKey(`${accountId}:${addon.sku}`) : null;
+    // After a purchase the next order waits for the server's new numbers.
+    const unquoted = addon.perSeat && !seats?.buy && !unsettled;
+    const count = unsettled ? seatsAdded(unsettled) : addon.perSeat ? (seats?.buy ?? 1) : 1;
+    const addLabel =
+      count > 1 ? `Add ${count} seats` : cardState.action === "add_seat" ? "Add a seat" : "Add pack";
     return (
       <>
         {control === "manage" ? (
@@ -613,8 +664,8 @@ function AddonCardDeckContent({
         ) : control === "checkout" ? (
           <button
             type="button"
-            onClick={() => handleAdd(addon.sku)}
-            disabled={busy || !accountId}
+            onClick={() => handleAdd(addon.sku, unsettled?.key)}
+            disabled={busy || !accountId || unquoted}
             className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-brand-navy px-4 text-sm font-medium text-white hover:bg-brand-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze disabled:opacity-60"
           >
             {busy ? "Please wait" : addLabel}

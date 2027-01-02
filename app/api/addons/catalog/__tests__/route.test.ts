@@ -12,7 +12,7 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 vi.mock("@/lib/billing/technician-seats", () => ({
-  technicianSeatUsage: vi.fn().mockResolvedValue({ purchased: 2, used: 1 }),
+  technicianSeats: vi.fn(async () => ({ usage: { purchased: 2, used: 1 }, holding: null })),
 }));
 vi.mock("@/lib/workspace/provider-connections", () => ({
   getWorkspaceForUser: vi.fn(),
@@ -38,6 +38,7 @@ vi.mock("@/lib/organization-credits", () => ({
 }));
 
 import { GET } from "../route";
+import { technicianSeats } from "@/lib/billing/technician-seats";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
@@ -147,6 +148,37 @@ describe("GET /api/addons/catalog", () => {
     );
   });
 
+  it("says the seats are not free once the seat count says the trial is over", async () => {
+    mockSession.mockResolvedValue({ user: { id: "u1" } });
+    mockGetWorkspace.mockResolvedValue({ id: "ws1" });
+    mockFindMany.mockResolvedValue([]);
+    mockWorkspaceOwner.mockResolvedValueOnce(ownerPlan("TRIAL", new Date(Date.now() + 86_400_000)));
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ organizationId: "org-1" } as never);
+    vi.mocked(technicianSeats).mockResolvedValueOnce({
+      usage: { purchased: 0, used: 3, unlimited: false, locked: "free_ended" },
+      holding: null,
+    } as never);
+    const json = await (await GET(req())).json();
+    expect(json.owned).toContain("BOOKKEEPING");
+    expect(json.owned).not.toContain("TECHNICIAN_SEATS");
+    expect(json.access.TECHNICIAN_SEATS.holding).toBe("none");
+  });
+
+  it("shows the seats paid for on another of the owner's workspaces, as checkout does", async () => {
+    mockSession.mockResolvedValue({ user: { id: "u1" } });
+    mockGetWorkspace.mockResolvedValue({ id: "ws-old", name: "Old" });
+    mockFindMany.mockResolvedValue([{ sku: "VOICE" }]);
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ organizationId: "org-1" } as never);
+    vi.mocked(technicianSeats).mockResolvedValueOnce({
+      usage: { purchased: 2, used: 1 },
+      holding: { stripePriceId: "price_x", stripeSubscriptionId: "sub_x" },
+    } as never);
+    const json = await (await GET(req())).json();
+    expect(json.owned).toEqual(["VOICE", "TECHNICIAN_SEATS"]);
+    expect(json.access.TECHNICIAN_SEATS.holding).toBe("paid");
+    expect(JSON.stringify(json.technicianSeats)).toBe('{"purchased":2,"used":1}');
+  });
+
   describe("RA-8466: per-card label and action", () => {
     const mockOwner = getOrganizationOwner as ReturnType<typeof vi.fn>;
     const mockUser = prisma.user.findUnique as ReturnType<typeof vi.fn>;
@@ -168,6 +200,10 @@ describe("GET /api/addons/catalog", () => {
       mockWorkspaceOwner.mockResolvedValue(ownerPlan("TRIAL", inTenDays));
       mockOwner.mockResolvedValue("owner-1");
 
+      vi.mocked(technicianSeats).mockResolvedValueOnce({
+        usage: { purchased: 0, used: 1, unlimited: true },
+        holding: null,
+      } as never);
       const json = await (await GET(req())).json();
       expect(json).not.toHaveProperty("audience");
       expect(json).not.toHaveProperty("canManageBilling");
@@ -214,6 +250,10 @@ describe("GET /api/addons/catalog", () => {
     });
 
     it("Founding Trial owner: every held pack is a complimentary pilot with no button", async () => {
+      vi.mocked(technicianSeats).mockResolvedValueOnce({
+        usage: { purchased: 999, used: 1 },
+        holding: { stripePriceId: COMPLIMENTARY_PRICE_ID, stripeSubscriptionId: null },
+      } as never);
       mockSession.mockResolvedValue({ user: { id: "owner-1", role: "ADMIN" } });
       mockGetWorkspace.mockResolvedValue({ id: "ws1" });
       mockFindMany.mockResolvedValue(

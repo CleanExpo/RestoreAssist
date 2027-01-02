@@ -31,7 +31,7 @@ const stripeMock = vi.hoisted(() => ({
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
+  prisma: { user: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() } },
 }));
 
 import { POST } from "../route";
@@ -158,6 +158,23 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     const res = await POST(makeRequest());
     expect(res.status).toBe(404);
     expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it("never replaces a Stripe customer that a purchase saved meanwhile", async () => {
+    vi.mocked(prisma.user.findUnique)
+      .mockResolvedValueOnce(baseUser({ stripeCustomerId: null, subscriptionStatus: "TRIAL", subscriptionId: null }) as never)
+      .mockResolvedValue({ stripeCustomerId: "cus_purchase" } as never);
+    vi.mocked(prisma.user.updateMany).mockResolvedValue({ count: 0 } as never);
+    stripeMock.customers.list.mockResolvedValue({ data: [{ id: "cus_email", metadata: {} }] });
+    stripeMock.subscriptions.list.mockResolvedValue({ data: [] });
+
+    await POST(makeRequest());
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: { id: "u1", stripeCustomerId: null },
+      data: { stripeCustomerId: "cus_email" },
+    });
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(stripeMock.subscriptions.list).toHaveBeenCalledWith(expect.objectContaining({ customer: "cus_purchase" }));
   });
 
   it("ignores a subscription that names another user even on the caller's own customer", async () => {

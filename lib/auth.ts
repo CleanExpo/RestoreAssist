@@ -626,24 +626,27 @@ export const authOptions: NextAuthOptions = {
             : notTheirWizard
               ? new Date(0).toISOString()
               : null;
-          // Read on every refresh, so paying unlocks without a new sign-in. A
-          // database blip keeps the last answer rather than locking or freeing.
+          // Read on every refresh, so paying unlocks without a new sign-in. One
+          // failed read is tried again. After two the answer is unknown, not the last
+          // one, and proxy.ts asks for itself before it lets work through.
           if (token.role === "USER" && userWithOrg?.organizationId) {
+            const organizationId = userWithOrg.organizationId;
+            const readLock = () => isTrialSeatLocked(prisma, organizationId);
             try {
-              (token as any).seatLocked = await isTrialSeatLocked(
-                prisma,
-                userWithOrg.organizationId,
-              );
+              (token as any).seatLocked = await readLock().catch(readLock);
+              delete (token as any).seatUnknown;
             } catch {
-              (token as any).seatLocked = (token as any).seatLocked ?? false;
+              (token as any).seatUnknown = true;
             }
           } else {
             (token as any).seatLocked = false;
+            delete (token as any).seatUnknown;
           }
         } catch {
           // Preserve sign-in during a transient DB error, but do not render
           // cached workspace resources under an unverified organisation.
           token.organizationScopeVerified = false;
+          if (token.role === "USER") (token as any).seatUnknown = true;
           if (!("setupCompletedAt" in token)) {
             (token as any).setupCompletedAt = null;
           }

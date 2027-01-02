@@ -49,6 +49,13 @@ describe("seatUseLine", () => {
     );
   });
 
+  it("says where to pay a declined card", () => {
+    expect(seatUseLine({ purchased: 0, free: 0, used: 3, locked: "free_ended" })).toBe("No seats held, 3 seats needed");
+    expect(seatUseLine({ purchased: 0, free: 0, used: 3, locked: "not_paid" })).toBe(
+      "No seats held, 3 seats needed. If your card was declined, pay the invoice in Subscription settings.",
+    );
+  });
+
   it("says how many seats are needed when use passes the seats held", () => {
     // Day 15 onward: the trial seat has ended and its technician is still there.
     expect(seatUseLine({ purchased: 0, free: 0, used: 1 })).toBe(

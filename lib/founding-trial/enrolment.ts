@@ -1,5 +1,9 @@
-import { AddonSku, Prisma, type PrismaClient } from "@prisma/client";
-import { COMPLIMENTARY_PRICE_ID, FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/billing/complimentary";
+import { Prisma, type PrismaClient } from "@prisma/client";
+import {
+  COMPLIMENTARY_PRICE_ID,
+  FOUNDING_TRIAL_ADDONS_GRANTED_EVENT,
+  FOUNDING_TRIAL_GRANTED_EVENT,
+} from "@/lib/billing/complimentary";
 import {
   ownerHasFoundingTrial,
   type FoundingTrialBasePlanResult,
@@ -9,13 +13,16 @@ import { ASKED_BY, type AskedBy } from "./answers";
 import { addressMark } from "./feedback-link";
 import { finalWeekEnd } from "./policy";
 import {
+  type ClosedPrior,
   awaitingDecision,
   grantIsFor,
   lockBusiness,
   mayGiveExtraWeek,
   onTrial,
   saveEmailChoice,
+  trialIsOver,
   trialRecords,
+  wasOverWhenClosed,
 } from "./records";
 
 /** Putting a business on the programme, and the founder's decisions about it. */
@@ -96,19 +103,28 @@ export const FOUNDER_DECISIONS: readonly FounderDecision[] = [
   "reopen",
 ];
 
-export type DecisionResult = { ok: true; enrolmentId: string } | { ok: false; reason: string };
-
-interface ClosedPrior {
+/** Exactly which close was made, so the email about it is never about another one. */
+export interface ClosedTrial {
   ownerId: string;
-  trialEndsAt: string;
-  creditsRemaining: number | null;
-  addons: Array<{ workspaceId: string; sku: AddonSku }>;
+  startedAt: Date;
+  closedAt: Date;
+  /** The owner's trial end as the close left it. */
+  trialEndsAt: Date;
+  reason: "silent" | "early" | "ended";
 }
+
+export type DecisionResult =
+  | { ok: true; enrolmentId: string; closed?: ClosedTrial }
+  | { ok: false; reason: string };
 
 /** What the founder was looking at when they pressed a button. */
 export interface StaffView {
   /** Close only: they were told the business has not had every reminder, and chose to go on. */
   early: boolean;
+  /** Close only: the trial had already run out on their screen. */
+  ended: boolean;
+  /** Close only: when the trial ends, or ended, on their screen. */
+  seenEndsAt: string | null;
   /** Close only: the latest feedback on their screen, null for none. */
   seenFeedbackAt: string | null;
   /** When the row on their screen last changed, so an old page cannot act on
@@ -132,10 +148,12 @@ export async function applyFounderDecision(
   db: PrismaClient,
   organizationId: string,
   decision: FounderDecision,
-  now: Date = new Date(),
+  /** Read once the locks are held, so time spent waiting for them counts. */
+  clock: Date | (() => Date) = () => new Date(),
   seen?: StaffView,
   by?: DecidedBy,
 ): Promise<DecisionResult> {
+  let now: Date;
   return db.$transaction(async (tx) => {
     const result = await decide(tx);
     // In the same transaction: nothing is changed that is not on record.
@@ -152,7 +170,7 @@ export async function applyFounderDecision(
             ...(decision === "emails_on"
               ? { askedBy: by?.askedBy, sentTo: addressMark(seen?.seenOwnerEmail ?? "") }
               : {}),
-            ...(decision === "close" ? { early: !!seen?.early } : {}),
+            ...(decision === "close" ? { early: result.closed?.reason === "early", ended: result.closed?.reason === "ended" } : {}),
           }),
         },
         select: { id: true },
@@ -162,6 +180,22 @@ export async function applyFounderDecision(
   });
 
   async function decide(tx: Prisma.TransactionClient): Promise<DecisionResult> {
+    /**
+     * The owner's workspaces and those their grants named. Locked after the business
+     * and the owner, in the order the grant takes them, so a grant to a workspace's
+     * new owner is wholly before this or after it.
+     */
+    async function lockTrialWorkspaces(ownerId: string): Promise<string[]> {
+      const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT w."id" FROM "Workspace" w
+        WHERE w."ownerId" = ${ownerId} OR w."id" IN (
+          SELECT e."payload"->>'workspaceId' FROM "SubscriptionEvent" e
+          WHERE e."userId" = ${ownerId} AND e."eventType" = ${FOUNDING_TRIAL_GRANTED_EVENT}
+        )
+        ORDER BY w."id" FOR UPDATE OF w`);
+      return rows.map((w) => w.id);
+    }
+
     // One decision at a time per business, so two clicks cannot interleave.
     await lockBusiness(tx, organizationId);
     // The trial is the owner's, so they are locked too, before anything is read:
@@ -169,6 +203,8 @@ export async function applyFounderDecision(
     const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT u."id" FROM "User" u JOIN "Organization" o ON o."ownerId" = u."id"
       WHERE o."id" = ${organizationId} FOR UPDATE OF u`);
+    const workspaceIds = decision === "close" && locked[0] ? await lockTrialWorkspaces(locked[0].id) : [];
+    now = typeof clock === "function" ? clock() : clock;
     const org = await tx.organization.findUnique({
       where: { id: organizationId },
       select: {
@@ -185,7 +221,7 @@ export async function applyFounderDecision(
         },
         foundingTrial: {
           select: {
-            id: true, updatedAt: true, closedAt: true, closedPrior: true, feedbackPausedAt: true, emailsStoppedAt: true,
+            id: true, startedAt: true, updatedAt: true, closedAt: true, closedPrior: true, feedbackPausedAt: true, emailsStoppedAt: true,
           },
         },
       },
@@ -195,37 +231,29 @@ export async function applyFounderDecision(
     const { owner, foundingTrial: enrolment } = org;
 
     /**
-     * The add-ons this trial holds free: the owner's, and those in the workspace
-     * the grant named even if it has changed hands, unless its new owner is on a
-     * Founding Trial of their own.
+     * The add-ons this trial holds free. A workspace's belong to whoever was granted
+     * them last, even if it has changed hands since. Grants from before that was
+     * written down belong to whoever owns the workspace.
      */
-    async function freeAddons(): Promise<Prisma.FeatureEntitlementWhereInput> {
-      const grants = await tx.subscriptionEvent.findMany({
-        where: { userId: org!.ownerId, eventType: FOUNDING_TRIAL_GRANTED_EVENT },
-        select: { payload: true },
-        take: 50,
+    async function freeAddons() {
+      if (workspaceIds.length === 0) return [];
+      const granted = await tx.$queryRaw<Array<{ workspaceId: string; userId: string }>>(Prisma.sql`
+        SELECT DISTINCT ON (e."payload"->>'workspaceId') e."payload"->>'workspaceId' AS "workspaceId", e."userId"
+        FROM "SubscriptionEvent" e
+        WHERE e."eventType" IN (${FOUNDING_TRIAL_GRANTED_EVENT}, ${FOUNDING_TRIAL_ADDONS_GRANTED_EVENT})
+          AND e."payload"->>'workspaceId' IN (${Prisma.join(workspaceIds)})
+        ORDER BY e."payload"->>'workspaceId', e."createdAt" DESC, e."id" DESC`);
+      const grantedTo = new Map(granted.map((g) => [g.workspaceId, g.userId]));
+      // Every one, with no limit: a close happens once, so none can be left for later.
+      const rows = await tx.featureEntitlement.findMany({
+        where: {
+          workspaceId: { in: workspaceIds },
+          stripePriceId: COMPLIMENTARY_PRICE_ID,
+          stripeSubscriptionId: null,
+        },
+        select: { id: true, workspaceId: true, sku: true, active: true, workspace: { select: { ownerId: true } } },
       });
-      const named = grants
-        .map(({ payload }) => (payload as { workspaceId?: unknown } | null)?.workspaceId)
-        .filter((id): id is string => typeof id === "string");
-      return {
-        stripePriceId: COMPLIMENTARY_PRICE_ID,
-        stripeSubscriptionId: null,
-        OR: [
-          { workspace: { ownerId: org!.ownerId } },
-          {
-            workspaceId: { in: named },
-            workspace: {
-              owner: {
-                NOT: {
-                  subscriptionStatus: "TRIAL",
-                  subscriptionEvents: { some: { eventType: FOUNDING_TRIAL_GRANTED_EVENT } },
-                },
-              },
-            },
-          },
-        ],
-      };
+      return rows.filter((r) => (grantedTo.get(r.workspaceId) ?? r.workspace.ownerId) === org!.ownerId);
     }
 
     /** Two of an owner's businesses cannot both run the one trial. */
@@ -273,7 +301,9 @@ export async function applyFounderDecision(
 
     if (decision === "reopen") return reopen();
     if (enrolment.closedAt) return refuse("This trial is closed.");
-    if (!onTrial(owner, now)) {
+    // Once the trial has run out there is only closing it, for its free add-ons.
+    const over = trialIsOver(owner, now);
+    if (!onTrial(owner, now) && !(decision === "close" && over)) {
       return refuse("This business is paying, or its trial has already ended. Nothing was changed.");
     }
     // A new address does not change the trial's row, so it is compared by itself.
@@ -311,26 +341,35 @@ export async function applyFounderDecision(
       if (heard !== (seen?.seenFeedbackAt ?? null)) {
         return refuse("This business has given feedback since you opened the page. Read it before you close the trial.");
       }
-      if (!seen?.early && !(record && awaitingDecision(record, now))) {
+      const trialEnd = owner.trialEndsAt!;
+      if (!!seen?.ended !== over || seen?.seenEndsAt !== trialEnd.toISOString()) {
+        return refuse("This trial has ended or been extended since you opened the page. Check it, then try again.");
+      }
+      if (!over && !seen?.early && !(record && awaitingDecision(record, now))) {
         return refuse("This business has not had every reminder and the extra week. Check it again before you close the trial.");
       }
-      const addons = await tx.featureEntitlement.findMany({
-        where: { ...(await freeAddons()), active: true },
-        select: { id: true, workspaceId: true, sku: true },
-        take: 200,
-      });
+      const addons = await freeAddons();
       // Conditional on the row still being this unpaid trial, so a payment that
       // lands first wins and nothing is closed.
       const ended = await tx.user.updateMany({
         where: {
           id: org!.ownerId,
-          subscriptionStatus: "TRIAL",
-          subscriptionId: null,
+          subscriptionStatus: owner.subscriptionStatus,
+          // None, as checked above. An old row may hold it as empty text.
+          subscriptionId: owner.subscriptionId,
           OR: [{ lifetimeAccess: null }, { lifetimeAccess: false }],
           trialEndsAt: owner.trialEndsAt,
           creditsRemaining: owner.creditsRemaining,
         },
-        data: { subscriptionStatus: "EXPIRED", trialEndsAt: now, creditsRemaining: 0 },
+        data: {
+          subscriptionStatus: "EXPIRED",
+          // Empty text would stop a reopen or a new grant, which look for none.
+          subscriptionId: null,
+          // A trial that ran out keeps the end it had, so there is nothing to reopen.
+          ...(over ? {} : { trialEndsAt: now }),
+          // Once EXPIRED, the trial's credits are gone and any left came later.
+          ...(owner.subscriptionStatus === "TRIAL" ? { creditsRemaining: 0 } : {}),
+        },
       });
       if (ended.count !== 1) return refuse("The account changed a moment ago. Refresh and try again.");
       // The free marker goes too, or the add-on shop would refuse to sell these
@@ -341,16 +380,30 @@ export async function applyFounderDecision(
       });
       const prior: ClosedPrior = {
         ownerId: org!.ownerId,
-        trialEndsAt: owner.trialEndsAt!.toISOString(),
+        trialEndsAt: trialEnd.toISOString(),
         creditsRemaining: owner.creditsRemaining,
-        addons: addons.map(({ workspaceId, sku }) => ({ workspaceId, sku })),
+        addons: addons.filter((a) => a.active).map(({ workspaceId, sku }) => ({ workspaceId, sku })),
       };
-      return update({ closedAt: now, closedPrior: prior as unknown as Prisma.InputJsonValue });
+      await update({ closedAt: now, closedPrior: prior as unknown as Prisma.InputJsonValue });
+      return {
+        ok: true,
+        enrolmentId: enrolment!.id,
+        closed: {
+          ownerId: org!.ownerId,
+          startedAt: enrolment!.startedAt,
+          closedAt: now,
+          trialEndsAt: over ? trialEnd : now,
+          reason: over ? "ended" : seen?.early ? "early" : "silent",
+        },
+      };
     }
 
     async function reopen(): Promise<DecisionResult> {
       const prior = enrolment!.closedPrior as unknown as ClosedPrior | null;
       if (!enrolment!.closedAt || !prior) return refuse("This trial cannot be reopened.");
+      if (wasOverWhenClosed(enrolment!)) {
+        return refuse("This trial had already ended when it was closed. Grant a new trial instead.");
+      }
       if (prior.ownerId !== org!.ownerId) {
         return refuse("This business has a new owner since the trial was closed. Grant a new trial instead.");
       }

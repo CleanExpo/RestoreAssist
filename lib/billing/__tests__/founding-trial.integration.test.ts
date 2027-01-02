@@ -20,7 +20,15 @@ import {
   FOUNDING_TRIAL_SEATS,
   grantFoundingTrial,
 } from "../founding-trial-grant";
-import { applyRecurringAddonSubscription } from "../fulfill-recurring-addon";
+import { applyRecurringAddonSubscription as apply } from "../fulfill-recurring-addon";
+
+const retrieve = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/stripe", () => ({ stripe: { subscriptions: { retrieve, list: async () => ({ data: [] }) } } }));
+/** The event, while Stripe still says the same. */
+const applyRecurringAddonSubscription = (event: Stripe.Subscription) => {
+  retrieve.mockResolvedValue(event);
+  return apply(event);
+};
 
 if (process.env.RELEASE_DB_PROFILE === "1" && !process.env.DATABASE_URL) {
   throw new Error("RELEASE_DB_PROFILE requires DATABASE_URL; founding trial may not skip");

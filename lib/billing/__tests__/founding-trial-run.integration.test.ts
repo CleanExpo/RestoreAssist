@@ -653,6 +653,11 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     const out = await grant(b.organizationId);
     expect(out).toMatchObject({ status: "granted", basePlan: { outcome: "skipped_paying" } });
     expect(await ownerRow(b.ownerId)).toEqual(before);
+    // On record as theirs all the same, so an earlier owner's trial cannot end them.
+    const events = await prisma.subscriptionEvent.findMany({ where: { userId: b.ownerId } });
+    expect(events.map((e) => [e.eventType, e.payload])).toEqual([
+      ["FOUNDING_TRIAL_ADDONS_GRANTED", { organizationId: b.organizationId, workspaceId: b.workspaceId }],
+    ]);
   });
   it("current state, ABN unconfirmed: a founder-override grant reads as in place before the ABN check", async () => {
     const b = await business();

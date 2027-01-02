@@ -17,7 +17,7 @@
  */
 
 import type Stripe from "stripe";
-import { Prisma } from "@prisma/client";
+import { Prisma, type AddonSku } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
 import {
@@ -41,6 +41,10 @@ export interface RecurringAddonFulfillResult extends FulfillResult {
 const isRunningAddon = (sub: Pick<Stripe.Subscription, "status">): boolean =>
   sub.status === "active" || sub.status === "trialing";
 
+/** A subscription that can never charge again. */
+const isOver = (sub: Pick<Stripe.Subscription, "status">): boolean =>
+  sub.status === "canceled" || sub.status === "incomplete_expired";
+
 /** How often one event may find that its row changed before it gives up. */
 const MAX_WRITE_ATTEMPTS = 3;
 
@@ -60,6 +64,8 @@ const entitlementValues = (sub: Stripe.Subscription, perSeat?: boolean) => ({
  * - `kept`: the row was left as it was.
  */
 type WriteOutcome = "not-an-addon" | "written" | "kept";
+/** `running`: whether the subscription is paid for, as last read. */
+type WriteResult = { outcome: WriteOutcome; running: boolean };
 
 /**
  * Upsert FeatureEntitlement from a Stripe Subscription's metadata.
@@ -83,8 +89,8 @@ export async function applyRecurringAddonSubscription(
 async function applyAndHandOver(
   subscription: Stripe.Subscription,
 ): Promise<WriteOutcome> {
-  const outcome = await writeAddonEntitlement(subscription);
-  if (outcome === "written" && !isRunningAddon(subscription))
+  const { outcome, running } = await writeAddonEntitlement(subscription);
+  if (outcome === "written" && !running)
     await handOverToRunningAddon(subscription);
   return outcome;
 }
@@ -117,11 +123,16 @@ async function handOverToRunningAddon(
     .filter(
       (sub) =>
         isRunningAddon(sub) &&
+        sub.id !== ended.id &&
         sub.metadata?.type === ended.metadata?.type &&
         sub.metadata?.workspaceId === workspaceId,
     )
     .sort((a, b) => b.created - a.created);
   if (!newest) return;
+  if (descriptor.perSeat) {
+    await writeSeatRow(newest, workspaceId, descriptor.sku);
+    return;
+  }
 
   await prisma.featureEntitlement.updateMany({
     where: {
@@ -134,15 +145,128 @@ async function handOverToRunningAddon(
   });
 }
 
+/**
+ * The one way a seat subscription reaches its row, on or off. Events and lists can be
+ * older than the row, so they only say which subscription to ask about: Stripe is asked
+ * what it is now, and the write needs the row unchanged since before that. Otherwise a
+ * late one undoes a payment and locks technicians, or brings cancelled seats back.
+ */
+async function writeSeatRow(
+  subscription: Stripe.Subscription,
+  workspaceId: string,
+  sku: AddonSku,
+): Promise<WriteResult> {
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const row = await prisma.featureEntitlement.findUnique({
+      where: { workspaceId_sku: { workspaceId, sku } },
+      select: { active: true, stripePriceId: true, stripeSubscriptionId: true, updatedAt: true },
+    });
+    const now = await stripe.subscriptions.retrieve(subscription.id).catch((error) => {
+      // One Stripe no longer has is over.
+      if ((error as { code?: string }).code !== "resource_missing") throw error;
+      return { ...subscription, status: "canceled" as const };
+    });
+    const running = isRunningAddon(now);
+    const facts = {
+      workspaceId,
+      sku,
+      subscriptionId: subscription.id,
+      customerId: typeof now.customer === "string" ? now.customer : (now.customer?.id ?? null),
+      status: now.status,
+    };
+    const kept = { outcome: "kept" as const, running };
+    const data = entitlementValues(now, true);
+
+    if (!row) {
+      const { count } = await prisma.featureEntitlement.createMany({
+        data: [{ workspaceId, sku, ...data }],
+        skipDuplicates: true,
+      });
+      if (count === 1) return { outcome: "written", running };
+      continue;
+    }
+    if (isComplimentaryEntitlement(row)) {
+      // RA-7721 — free stays free. Whether to cancel and refund is the owner's
+      // decision (RULES.md #32), so it is surfaced, not actioned.
+      if (running)
+        console.error(
+          "[recurring-addon] PAID SUBSCRIPTION ON A FREE FOUNDING TRIAL ADD-ON — needs owner review (cancel/refund)",
+          facts,
+        );
+      return kept;
+    }
+    // D-029 — an abandoned or declined checkout must not lift the day 15 lock.
+    if (!running && row.stripePriceId === TRIAL_SEAT_PRICE_ID) return kept;
+    const other = row.stripeSubscriptionId !== subscription.id ? row.stripeSubscriptionId : null;
+    // One that is over never replaces another, which may be unpaid and still charge.
+    if (other && isOver(now)) return kept;
+    const held = row.active ? other : null;
+    if (held) {
+      // RA-8029 — another running subscription holds it.
+      const take =
+        running &&
+        (
+          await maySubscriptionTakeAccount(
+            { subscriptionId: held, subscriptionStatus: null },
+            now,
+            true,
+            (id) => stripe.subscriptions.retrieve(id),
+            isRunningAddon,
+          )
+        ).take;
+      if (!take) {
+        console.warn("[recurring-addon] another subscription holds the seats; not applied", {
+          ...facts,
+          heldSubscriptionId: held,
+        });
+        return kept;
+      }
+    }
+    const { count } = await prisma.featureEntitlement.updateMany({
+      where: { workspaceId, sku, updatedAt: row.updatedAt },
+      data,
+    });
+    if (count === 1) return { outcome: "written", running };
+  }
+  throw new Error("the seat row kept changing while Stripe was being read; retry the delivery");
+}
+
+/**
+ * The business's seat subscription that can still charge, if it has one: `paid`, or
+ * `unpaid`. The row can't say: an unpaid one is not written over a free trial seat.
+ */
+export async function openSeatSubscription(
+  customerId: string,
+  workspaceId: string,
+): Promise<"paid" | "unpaid" | null> {
+  let found: "paid" | null = null;
+  for (let after: string | undefined; ; ) {
+    const page = await stripe.subscriptions.list({
+      customer: customerId,
+      status: "all",
+      limit: 100,
+      ...(after ? { starting_after: after } : {}),
+    });
+    for (const sub of page.data) {
+      if (isOver(sub) || sub.metadata?.workspaceId !== workspaceId) continue;
+      if (!getRecurringAddonBySubscriptionType(sub.metadata?.type ?? "")?.perSeat) continue;
+      if (!isRunningAddon(sub)) return "unpaid";
+      found = "paid";
+    }
+    after = page.data.at(-1)?.id;
+    if (!page.has_more || !after) return found;
+  }
+}
+
 /** The guarded write. The sync calls it directly: it applies running ones last. */
 async function writeAddonEntitlement(
   subscription: Stripe.Subscription,
-): Promise<WriteOutcome> {
+): Promise<WriteResult> {
   const subscriptionType = subscription.metadata?.type;
-  if (!subscriptionType) return "not-an-addon";
+  if (!subscriptionType) return { outcome: "not-an-addon", running: false };
 
   const descriptor = getRecurringAddonBySubscriptionType(subscriptionType);
-  if (!descriptor) return "not-an-addon";
+  if (!descriptor) return { outcome: "not-an-addon", running: false };
 
   const workspaceId = subscription.metadata?.workspaceId;
   if (!workspaceId) {
@@ -153,8 +277,10 @@ async function writeAddonEntitlement(
       "[recurring-addon] subscription missing workspaceId metadata",
       subscription.id,
     );
-    return "kept";
+    return { outcome: "kept", running: false };
   }
+
+  if (descriptor.perSeat) return writeSeatRow(subscription, workspaceId, descriptor.sku);
 
   const active = isRunningAddon(subscription);
   const values = entitlementValues(subscription, descriptor.perSeat);
@@ -217,23 +343,23 @@ async function writeAddonEntitlement(
       },
       data: values,
     });
-    if ((await writeIfCurrent()).count > 0) return "written";
+    if ((await writeIfCurrent()).count > 0) return { outcome: "written", running: active };
     try {
       await prisma.featureEntitlement.create({
         data: { workspaceId, sku: descriptor.sku, ...values },
       });
     } catch (e) {
       if (!isUniqueConflict(e)) throw e;
-      if ((await writeIfCurrent()).count > 0) return "written";
+      if ((await writeIfCurrent()).count > 0) return { outcome: "written", running: active };
       console.warn(
         isComplimentaryEntitlement(await readRow())
           ? "[recurring-addon] complimentary entitlement kept; subscription event not applied"
           : "[recurring-addon] entitlement is not held by this subscription; its ending was not applied",
         facts,
       );
-      return "kept";
+      return { outcome: "kept", running: active };
     }
-    return "written";
+    return { outcome: "written", running: active };
   }
 
   // RA-7721 — a Founding Trial grant is free and stays free: never overwrite a
@@ -269,7 +395,7 @@ async function writeAddonEntitlement(
         create: { workspaceId, sku: descriptor.sku, ...values },
         update: values,
       });
-      return "written";
+      return { outcome: "written", running: active };
     } catch (e) {
       if (!isUniqueConflict(e)) throw e;
     }
@@ -284,7 +410,7 @@ async function writeAddonEntitlement(
         "[recurring-addon] PAID SUBSCRIPTION ON A FREE FOUNDING TRIAL ADD-ON — needs owner review (cancel/refund)",
         facts,
       );
-      return "kept";
+      return { outcome: "kept", running: active };
     }
 
     replaceable = null;
@@ -302,7 +428,7 @@ async function writeAddonEntitlement(
         "[recurring-addon] a newer subscription holds this entitlement; event not applied",
         { ...facts, heldSubscriptionId: held },
       );
-      return "kept";
+      return { outcome: "kept", running: active };
     }
     replaceable = { stripeSubscriptionId: held, updatedAt: current.updatedAt };
   }
@@ -423,8 +549,11 @@ export async function syncRecurringAddonsFromStripe(
     const type = sub.metadata?.type;
     if (!type || !getRecurringAddonBySubscriptionType(type)) continue;
     examined += 1;
-    const outcome = await writeAddonEntitlement(sub);
-    if (outcome === "written" && isRunningAddon(sub)) granted += 1;
+    const { outcome, running } = await writeAddonEntitlement(sub);
+    if (outcome !== "written") continue;
+    if (running) granted += 1;
+    // It ended after the list was read, so one listed before it may have been passed over.
+    else if (isRunningAddon(sub)) await handOverToRunningAddon(sub);
   }
 
   return { examined, granted };

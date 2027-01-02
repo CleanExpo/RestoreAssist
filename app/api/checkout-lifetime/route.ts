@@ -1,3 +1,4 @@
+import { stripeCustomerFor } from "@/lib/billing/stripe-customer";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -66,15 +67,9 @@ export async function POST(request: NextRequest) {
 
       let customerId = user?.stripeCustomerId;
       if (!customerId) {
-        const stripeCustomer = await stripe.customers.create({
+        customerId = await stripeCustomerFor(userId, {
           email: session.user.email,
           name: session.user.name || undefined,
-          metadata: { userId: userId },
-        });
-        customerId = stripeCustomer.id;
-        await prisma.user.update({
-          where: { id: userId },
-          data: { stripeCustomerId: customerId },
         });
       }
 

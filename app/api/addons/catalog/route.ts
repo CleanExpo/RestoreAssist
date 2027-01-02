@@ -29,7 +29,8 @@ import {
   ADDON_PREVIEW_COOKIE,
   ADDON_PREVIEW_MAX_AGE_SECONDS,
 } from "@/lib/billing/addon-preview-guard";
-import { technicianSeatUsage } from "@/lib/billing/technician-seats";
+import { technicianSeats } from "@/lib/billing/technician-seats";
+import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
 import { getOrganizationOwner } from "@/lib/organization-credits";
 import { addonCheckoutHasWorkspace } from "@/lib/billing/addon-checkout-workspace";
 import { canOpenDashboardPage } from "@/lib/auth/dashboard-page-access";
@@ -92,26 +93,6 @@ export async function GET(req: NextRequest) {
     const trialFullPlan = workspace
       ? await workspaceHasTrialFullPlan(workspace.id)
       : false;
-    if (workspace) {
-      const skus = addons.map((a) => a.sku);
-      const entitlements = await prisma.featureEntitlement.findMany({
-        where: { workspaceId: workspace.id, active: true, sku: { in: skus } },
-        select: { sku: true, stripePriceId: true, stripeSubscriptionId: true },
-        take: 100,
-      });
-      for (const e of entitlements) rows.set(e.sku, e);
-      // The trial adds every pack that works today; a switched-off one is not
-      // drawn as owned unless the business holds a row for it.
-      owned = trialFullPlan
-        ? skus.filter((sku) => rows.has(sku) || addonFeatureLive(sku))
-        : entitlements.map((e) => e.sku);
-    }
-    const holding = (sku: string): AddonHolding => {
-      const row = rows.get(sku);
-      if (row) return holdingFor(row);
-      return trialFullPlan ? "trial" : "none";
-    };
-
     // J-09: seats in use vs purchased, so the seat card can say how many are
     // left and offer another seat once the pack is active.
     const caller = await prisma.user.findUnique({
@@ -123,9 +104,35 @@ export async function GET(req: NextRequest) {
         trialEndsAt: true,
       },
     });
-    const technicianSeats = caller?.organizationId
-      ? await technicianSeatUsage(prisma, caller.organizationId)
+    const seats = caller?.organizationId
+      ? await technicianSeats(prisma, caller.organizationId)
       : null;
+    // The seat card's trial comes from the same read as its numbers.
+    const onTrial = (sku: string) =>
+      sku === TECHNICIAN_SEATS_SKU && seats ? seats.usage.unlimited : trialFullPlan;
+    if (workspace) {
+      const skus = addons.map((a) => a.sku);
+      const entitlements = await prisma.featureEntitlement.findMany({
+        where: { workspaceId: workspace.id, active: true, sku: { in: skus } },
+        select: { sku: true, stripePriceId: true, stripeSubscriptionId: true },
+        take: 100,
+      });
+      for (const e of entitlements) rows.set(e.sku, e);
+      // The seat card is drawn from the one seat count checkout uses, which can be
+      // paid for on another of the owner's workspaces.
+      if (seats) {
+        rows.delete(TECHNICIAN_SEATS_SKU);
+        if (seats.holding) rows.set(TECHNICIAN_SEATS_SKU, seats.holding);
+      }
+      // The trial adds every pack that works today; a switched-off one is not
+      // drawn as owned unless the business holds a row for it.
+      owned = skus.filter((sku) => rows.has(sku) || (onTrial(sku) && addonFeatureLive(sku)));
+    }
+    const holding = (sku: string): AddonHolding => {
+      const row = rows.get(sku);
+      if (row) return holdingFor(row);
+      return onTrial(sku) ? "trial" : "none";
+    };
 
     // RA-8466: the label and the one action each card may offer, decided by
     // the same rules checkout applies (lib/billing/addon-access.ts).
@@ -165,7 +172,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       addons,
       owned,
-      technicianSeats,
+      technicianSeats: seats?.usage ?? null,
       access,
       // Only platform support staff get this field, so only they can be shown
       // the switch.

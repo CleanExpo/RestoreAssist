@@ -19,33 +19,16 @@ const db = vi.hoisted(() => ({
       trialEndsAt: new Date("2026-11-15T00:00:00Z"),
       createdAt: new Date("2026-11-01T00:00:00Z"),
     })),
+    count: vi.fn(async () => 1),
   },
+  userInvite: { count: vi.fn(async () => 0) },
+  foundingTrialEnrolment: { findFirst: vi.fn(async () => null) },
   featureEntitlement: {
     findUnique: vi.fn(async () => db.row),
     updateMany: vi.fn(
-      async ({
-        where,
-        data,
-      }: {
-        where: { AND: { OR: Record<string, unknown>[] }[] };
-        data: Record<string, unknown>;
-      }) => {
-          // Evaluate the conditions the code actually sent, including SQL null rules.
-          const holdsAll = (
-            r: Record<string, unknown>,
-            and: { OR: Record<string, unknown>[] }[],
-          ) =>
-            and.every(({ OR }) =>
-              OR.some((c) =>
-                Object.entries(c).every(([col, want]) =>
-                  want && typeof want === "object" && "notIn" in want
-                    ? r[col] != null &&
-                      !(want.notIn as unknown[]).includes(r[col])
-                    : r[col] === want,
-                ),
-              ),
-            );
-        if (!db.row || !holdsAll(db.row, where.AND)) return { count: 0 };
+      async ({ where, data }: { where: { updatedAt: unknown }; data: Record<string, unknown> }) => {
+        // Only the row as it was read.
+        if (!db.row || db.row.updatedAt !== where.updatedAt) return { count: 0 };
         db.row = { ...db.row, ...data };
         return { count: 1 };
       },
@@ -75,10 +58,11 @@ const db = vi.hoisted(() => ({
     ),
   },
 }));
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+const retrieve = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/stripe", () => ({ stripe: { subscriptions: { retrieve, list: async () => ({ data: [] }) } } }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 
-import { handleRecurringAddonSubscription } from "@/app/api/webhooks/stripe/route";
+import { handleRecurringAddonSubscription as handle } from "@/app/api/webhooks/stripe/route";
 import { prisma } from "@/lib/prisma";
 import { TRIAL_SEAT_PRICE_ID, isTrialSeatLocked } from "../technician-seats";
 
@@ -89,6 +73,12 @@ const seatSubscription = (status: Stripe.Subscription.Status) =>
     metadata: { type: "technician_seats_addon", workspaceId: "ws", userId: "owner" },
     items: { data: [{ price: { id: "price_seat" }, quantity: 1 }] },
   }) as unknown as Stripe.Subscription;
+
+/** The event, while Stripe still says the same. */
+const handleRecurringAddonSubscription = (event: Stripe.Subscription) => {
+  retrieve.mockResolvedValue(event);
+  return handle(event);
+};
 
 describe("paying after the lock", () => {
   beforeEach(() => {

@@ -351,6 +351,14 @@ describe("RA-8665: an account in no business is not sent to a business owner", (
     });
     expect(got).toMatchObject({ action: "none", reason: NO_BUSINESS_REASON });
   });
+
+  it("offers no seat to an owner with no business, where checkout could not count technicians", () => {
+    const seat = (holding: "paid" | "none") =>
+      addonAccess({ perSeat: true, holding, viewer: owner({ inOrganisation: false }), now: NOW });
+    expect(seat("none")).toMatchObject({ action: "none", reason: NO_BUSINESS_REASON });
+    // Seats already paid for can still be cancelled.
+    expect(seat("paid").action).toBe("manage");
+  });
 });
 
 describe("RA-8665: a card never sends anyone to a billing page that turns them away", () => {

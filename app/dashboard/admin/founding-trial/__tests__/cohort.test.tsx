@@ -22,7 +22,9 @@ const row = (over: Partial<CohortRow>): CohortRow => ({
   endsAt: "2027-03-29T15:00:00.000Z",
   lastFeedbackAt: "2027-01-20T02:00:00.000Z",
   feedbackPaused: false,
+  emailsOff: false,
   mayGiveExtraWeek: false,
+  canClose: true,
   canReopen: false,
   founderOwed: false,
   lastChanceInDoubt: false,
@@ -60,11 +62,69 @@ describe("Businesses on trial", () => {
       organizationId: "o1",
       action: "close",
       early: true,
+      ended: false,
+      seenEndsAt: "2027-03-29T15:00:00.000Z",
       seenFeedbackAt: "2027-01-20T02:00:00.000Z",
       seenOwnerEmail: "sam@example.test",
       seenUpdatedAt: "2027-01-01T00:00:00.000Z",
     });
     expect(await screen.findByText("Trial closed and the business was emailed.")).toBeInTheDocument();
+  });
+
+  it("closes a trial that has run out, without calling it early or offering to reopen it", async () => {
+    serve([row({ state: "ended", emailsOff: true })]);
+    render(<Cohort refreshKey={0} />);
+    const button = await screen.findByRole("button", { name: "Close trial" });
+    expect(screen.queryByRole("button", { name: "Pause feedback emails" })).toBeNull();
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(/turns off any free add-ons/);
+    expect(dialog).toHaveTextContent(/They turned our emails off/);
+    expect(dialog).not.toHaveTextContent(/not due to be closed|you can reopen/);
+    const yes = within(dialog).getByRole("button", { name: "Close trial" });
+    expect(await sentBy(() => fireEvent.click(yes))).toEqual({
+      organizationId: "o1",
+      action: "close",
+      early: false,
+      ended: true,
+      seenEndsAt: "2027-03-29T15:00:00.000Z",
+      seenFeedbackAt: "2027-01-20T02:00:00.000Z",
+      seenOwnerEmail: "sam@example.test",
+      seenUpdatedAt: "2027-01-01T00:00:00.000Z",
+    });
+  });
+
+  it.each([
+    ["they took a plan", { state: "subscribed", canClose: false }],
+    ["the trial ran out", { state: "ended" }],
+    ["it can no longer be closed", { canClose: false }],
+    ["the trial was extended", { endsAt: "2027-04-29T15:00:00.000Z" }],
+  ] as const)("shuts an open close box when %s", async (_why, change) => {
+    serve([row({})]);
+    const { rerender } = render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close trial" }));
+    await screen.findByRole("alertdialog");
+    serve([row(change)]);
+    rerender(<Cohort refreshKey={1} />);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(screen.getByText(/This trial changed while the box was open/)).toBeInTheDocument();
+  });
+
+  it("says that no email went when their account changed first", async () => {
+    serve([row({})]);
+    render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close trial" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fetchMock.mockResolvedValueOnce(Response.json({ data: { ok: true, email: "changed" } }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close trial and email them" }));
+    expect(await screen.findByText(/their account has changed since, so no email was sent/)).toBeInTheDocument();
+  });
+
+  it("offers no close for a business that cannot be closed", async () => {
+    serve([row({ state: "ended", canClose: false })]);
+    render(<Cohort refreshKey={0} />);
+    expect(await screen.findByText("Made-up Restoration")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close trial" })).toBeNull();
   });
 
   it("offers the extra week when it may be given, whatever the state", async () => {

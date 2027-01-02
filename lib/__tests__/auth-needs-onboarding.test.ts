@@ -121,11 +121,34 @@ describe("RA-1259 — JWT needsOnboarding refresh while the gate is closed", () 
       expect((paid as { seatLocked?: boolean }).seatLocked).toBe(false);
     });
 
-    it("a database blip keeps the last answer", async () => {
+    it("one failed read does not leave a paid technician locked, or a closed trial open", async () => {
       mockPrisma.user.findUnique.mockResolvedValue(technician);
-      seatLock.mockRejectedValue(new Error("db down"));
-      const held = await invokeJwt(settledToken({ role: "USER", seatLocked: true }));
-      expect((held as { seatLocked?: boolean }).seatLocked).toBe(true);
+      for (const now of [false, true]) {
+        seatLock.mockRejectedValueOnce(new Error("timed out")).mockResolvedValueOnce(now);
+        const token = await invokeJwt(settledToken({ role: "USER", seatLocked: !now }));
+        expect((token as { seatLocked?: boolean }).seatLocked).toBe(now);
+      }
+    });
+
+    it("says the answer is unknown when the seats can't be read, until they can", async () => {
+      for (const last of [undefined, true, false]) {
+        mockPrisma.user.findUnique.mockResolvedValue(technician);
+        seatLock.mockReset().mockRejectedValue(new Error("db down"));
+        const unread = await invokeJwt(settledToken({ role: "USER", ...(last === undefined ? {} : { seatLocked: last }) }));
+        expect(unread).toMatchObject({ seatUnknown: true });
+        expect((unread as { seatLocked?: boolean }).seatLocked).toBe(last);
+
+        seatLock.mockReset().mockResolvedValue(!last);
+        const read = await invokeJwt(unread as Record<string, unknown>);
+        expect((read as { seatLocked?: boolean }).seatLocked).toBe(!last);
+        expect(read).not.toHaveProperty("seatUnknown");
+      }
+    });
+
+    it("is unknown too when the technician can't be looked up", async () => {
+      mockPrisma.user.findUnique.mockRejectedValue(new Error("db down"));
+      expect(await invokeJwt(settledToken({ role: "USER", seatLocked: false }))).toMatchObject({ seatUnknown: true });
+      expect(await invokeJwt(settledToken())).not.toHaveProperty("seatUnknown");
     });
 
     it("never locks an owner", async () => {

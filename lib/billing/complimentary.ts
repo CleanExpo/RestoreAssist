@@ -18,3 +18,10 @@ export function isComplimentaryEntitlement(
  * add-on keeps its own rows, so the grant leaves no complimentary one.
  */
 export const FOUNDING_TRIAL_GRANTED_EVENT = "FOUNDING_TRIAL_GRANTED";
+
+/**
+ * Written instead when the owner already pays or has lifetime access: they get the
+ * free add-ons and no trial. It says whose grant a workspace's add-ons came from,
+ * so closing an earlier owner's trial leaves them on.
+ */
+export const FOUNDING_TRIAL_ADDONS_GRANTED_EVENT = "FOUNDING_TRIAL_ADDONS_GRANTED";

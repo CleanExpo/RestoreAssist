@@ -29,7 +29,6 @@ const SEAT_REQUEST = {
   url: "/api/addons/checkout",
   body: {
     addonKey: TECHNICIAN_SEATS_ADDON.sku,
-    quantity: 1,
     returnTo: "team-invite",
   },
 };
@@ -37,6 +36,8 @@ const PLAN_REQUEST = {
   url: "/api/create-checkout-session",
   body: { plan: "monthly", returnTo: "team-invite" },
 };
+
+export type SeatOrder = { held: number; used: number; buy: number; buyForInvite: number };
 
 type Props = {
   headline?: string;
@@ -50,10 +51,20 @@ type Props = {
   soldElsewhere?: string;
   /** Buying to invite one more, not only to unlock the technician already here. */
   addingTechnician?: boolean;
+  /**
+   * What the server says the next order is for. The button names that number and
+   * sends it back, and checkout refuses it if the business has changed since. With
+   * none, nothing is sold.
+   */
+  order: SeatOrder | null;
+  /** Seats bought here are off: the card was declined, or they were cancelled. */
+  notPaid?: boolean;
   /** Runs before the page can leave for Stripe, so the entry survives the trip. */
   onBeforeBuy: () => void;
   /** A seat was added without leaving the page. */
   onSeatAdded: () => void;
+  /** Read the order again: it is missing, or checkout said it has changed. */
+  onRefresh: () => void;
 };
 
 /**
@@ -72,7 +83,7 @@ type Props = {
  * checkout reply that outlives it changes nothing (account-scope.tsx).
  */
 export function SeatLimitPanel({
-  headline = "All your technician seats are in use. Your entry is saved.",
+  headline,
   sells = true,
   soldElsewhere,
   ...offer
@@ -83,7 +94,12 @@ export function SeatLimitPanel({
       aria-label="Technician seat needed"
       className="mt-4 space-y-3 rounded-lg border border-neutral-300 bg-white p-4 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-50"
     >
-      <p>{headline}</p>
+      <p>
+        {headline ??
+          (offer.addingTechnician && offer.order?.buyForInvite === 0
+            ? "Your entry is saved."
+            : "All your technician seats are in use. Your entry is saved.")}
+      </p>
       {/* Everything but the headline is billing, so all of it sits in one
           BillingGate: the iOS app shows the headline only. */}
       <BillingGate fallback={null}>
@@ -101,8 +117,11 @@ export function SeatLimitPanel({
 
 function SeatOffer({
   addingTechnician = false,
+  order,
+  notPaid = false,
   onBeforeBuy,
   onSeatAdded,
+  onRefresh,
 }: Omit<Props, "headline" | "sells" | "soldElsewhere">) {
   const verdict = useAddonVerdict(TECHNICIAN_SEATS_ADDON.sku);
   const control = addonControl(verdict);
@@ -111,8 +130,10 @@ function SeatOffer({
   const [portal, setPortal] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
   // One key per click. A lost or unclear response keeps it, so the retry
-  // replays the same purchase instead of buying a second seat.
-  const lostKeys = useRef(new Map<string, string>());
+  // replays the same order: the key only stands for the body first sent with it.
+  const lostKeys = useRef(new Map<string, { key: string; body: string }>());
+  // How many seats that order is for, which the button names until it is settled.
+  const [unsettled, setUnsettled] = useState<number | null>(null);
   // False once this offer is gone (account changed or page left).
   const stillCurrent = useStillCurrent();
 
@@ -125,19 +146,29 @@ function SeatOffer({
     return () => window.removeEventListener("pageshow", onPageShow);
   }, []);
 
+  const needed = order ? (addingTechnician ? order.buyForInvite : order.buy) : 1;
+  const seats = unsettled ?? needed;
+  const buyLabel = seats === 1 ? "Buy a seat" : `Buy ${seats} seats`;
   const seatRequest = {
     url: SEAT_REQUEST.url,
-    body: { ...SEAT_REQUEST.body, addingTechnician },
+    body: {
+      ...SEAT_REQUEST.body,
+      addingTechnician,
+      ...(order ? { expectedSeats: order.held, expectedUsed: order.used, seatTotal: order.held + needed } : {}),
+    },
   };
 
   async function send(request: typeof seatRequest | typeof PLAN_REQUEST) {
     const kept = lostKeys.current.get(request.url);
-    const key = kept ?? globalThis.crypto.randomUUID();
-    lostKeys.current.set(request.url, key);
+    const sent = kept ?? {
+      key: globalThis.crypto.randomUUID(),
+      body: JSON.stringify(request.body),
+    };
+    lostKeys.current.set(request.url, sent);
     const res = await fetch(request.url, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
-      body: JSON.stringify(request.body),
+      headers: { "Content-Type": "application/json", "Idempotency-Key": sent.key },
+      body: sent.body,
     });
     const json: unknown = await res.json().catch(() => null);
     const reply = parseCheckoutReply(res.status, json);
@@ -178,6 +209,7 @@ function SeatOffer({
         return false;
       case "refused":
         setMessage(reply.message);
+        onRefresh();
         return false;
     }
   }
@@ -185,6 +217,7 @@ function SeatOffer({
   async function buySeat() {
     setBuying(true);
     setMessage(null);
+    setUnsettled(seats);
     onBeforeBuy();
     let leaving = false;
     try {
@@ -210,7 +243,10 @@ function SeatOffer({
     } catch {
       if (stillCurrent()) setMessage(NETWORK_MESSAGE);
     } finally {
-      if (!leaving && stillCurrent()) setBuying(false);
+      if (!leaving && stillCurrent()) {
+        setBuying(false);
+        if (!lostKeys.current.has(SEAT_REQUEST.url)) setUnsettled(null);
+      }
     }
   }
 
@@ -219,18 +255,40 @@ function SeatOffer({
       {verdict?.action === "ask_owner" && (
         <p>Ask your business owner to add a technician seat, then send this again.</p>
       )}
-      {(control === "checkout" || control === "preview") && !blocked && (
+      {notPaid && verdict?.action !== "ask_owner" && (
+        <p>
+          If your card was declined, pay the invoice in{" "}
+          <Link href={PLAN_PAGE_HREF} className="underline">
+            Subscription settings
+          </Link>
+          . If you cancelled the seats, add them again here.
+        </p>
+      )}
+      {(control === "checkout" || control === "preview") && !blocked && !order && (
+        <>
+          <p>We couldn&apos;t check how many seats you need.</p>
+          <Button type="button" variant="outline" onClick={onRefresh}>
+            Check again
+          </Button>
+        </>
+      )}
+      {(control === "checkout" || control === "preview") && !blocked && order && seats === 0 && (
+        <p>A seat is available now, and there is nothing to buy. Send the invitation again.</p>
+      )}
+      {(control === "checkout" || control === "preview") && !blocked && order && seats > 0 && (
         <>
           <p>
             Add a seat for ${TECHNICIAN_SEATS_ADDON.amount} per month (
             {addonTermsLine(TECHNICIAN_SEATS_ADDON.currency)}). If a technician
             is on your free trial seat, this replaces it, so Stripe shows one
             seat for each technician.
+            {seats > 1 &&
+              ` ${seats} seats are needed, which adds $${seats * TECHNICIAN_SEATS_ADDON.amount} per month.`}
           </p>
           <p className="text-neutral-600 dark:text-neutral-300">{ADDON_PRICE_TERMS}</p>
           {control === "checkout" ? (
             <Button type="button" onClick={buySeat} disabled={buying}>
-              Buy a seat
+              {buyLabel}
             </Button>
           ) : (
             <>
@@ -238,7 +296,7 @@ function SeatOffer({
                 type="button"
                 onClick={() => setMessage(PREVIEW_CONTROL_NOTICE)}
               >
-                Buy a seat
+                {buyLabel}
               </Button>
               <p className="font-medium">{PREVIEW_CONTROL_LABEL}</p>
             </>
