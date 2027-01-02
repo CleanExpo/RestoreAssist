@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 import { paymentAmountToDollars } from "@/lib/invoices/payment-amount";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -49,7 +50,7 @@ function formatCurrency(amount: number): string {
 
 function formatDate(dateStr: string): string {
   if (!dateStr) return "—";
-  const d = new Date(dateStr);
+  const d = writtenDay(dateStr);
   if (isNaN(d.getTime())) return dateStr;
   const dd = String(d.getDate()).padStart(2, "0");
   const mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -97,6 +98,7 @@ const PAGE_SIZE = 25;
 
 export default function PaymentRegisterPage() {
   const [allPayments, setAllPayments] = useState<Payment[]>([]);
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
@@ -157,6 +159,7 @@ export default function PaymentRegisterPage() {
       );
 
       setAllPayments(normalised);
+      setTruncated(data.truncated === true);
     } catch (err) {
       setAllPayments([]);
       setFetchError(
@@ -203,7 +206,7 @@ export default function PaymentRegisterPage() {
   const now = new Date();
   const mtdPayments = allPayments.filter((p) => {
     if (!p.paymentDate) return false;
-    const d = new Date(p.paymentDate);
+    const d = writtenDay(p.paymentDate);
     return (
       d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()
     );
@@ -669,6 +672,11 @@ export default function PaymentRegisterPage() {
         </div>
 
         {/* Pagination */}
+        {!loading && truncated && (
+          <p role="status" className="px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
+            Only the newest 200 payments are shown, and the figures on this page cover only those. Narrow the dates to see older ones.
+          </p>
+        )}
         {!loading && filtered.length > PAGE_SIZE && (
           <div className="flex items-center justify-between px-4 py-3 border-t">
             <p className="text-sm text-muted-foreground">

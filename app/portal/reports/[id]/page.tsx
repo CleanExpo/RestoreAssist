@@ -45,7 +45,8 @@ interface Report {
   hazardType: string;
   createdAt: string;
   updatedAt: string;
-  completionDate: string | null;
+  createdOn: string;
+  completedOn: string | null;
   scopeOfWorksDocument: string | null;
   costEstimationDocument: string | null;
   client: {
@@ -352,16 +353,12 @@ export default function PortalReportDetail({
                     Report Created
                   </p>
                   <p className="text-slate-400">
-                    {new Date(report.createdAt).toLocaleDateString("en-AU", {
-                      year: "numeric",
-                      month: "long",
-                      day: "numeric",
-                    })}
+                    {report.createdOn}
                   </p>
                 </div>
               </div>
 
-              {report.completionDate && (
+              {report.completedOn && (
                 <div className="flex items-start gap-3">
                   <CheckCircle className="mt-1 text-brand-harbour-400/80" size={20} />
                   <div>
@@ -369,14 +366,7 @@ export default function PortalReportDetail({
                       Completion Date
                     </p>
                     <p className="text-slate-400">
-                      {new Date(report.completionDate).toLocaleDateString(
-                        "en-AU",
-                        {
-                          year: "numeric",
-                          month: "long",
-                          day: "numeric",
-                        },
-                      )}
+                      {report.completedOn}
                     </p>
                   </div>
                 </div>

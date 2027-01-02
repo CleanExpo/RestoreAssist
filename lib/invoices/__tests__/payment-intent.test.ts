@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { oneTabAtATime } from "@/lib/one-tab-at-a-time";
+import { oneTabAtATime, TURN_WAIT_MS } from "@/lib/one-tab-at-a-time";
 import {
   choosePaymentIntent,
   clearPaymentIntent,
@@ -78,6 +78,10 @@ it("waits for another tab that is still choosing, then uses its key", async () =
 
 it.each([true, false])("gives two tries at once one key (Web Locks: %s)", async (locks) => {
   if (locks) stubLocks();
+  else {
+    stubIndexedDB();
+    vi.stubGlobal("navigator", {});
+  }
   const pay = () => choosePaymentIntent(INV_1, { amount: 3000 }, 11000);
   const [first, second] = await Promise.all([pay(), pay()]);
   expect(first).toHaveProperty("intent.key");
@@ -125,16 +129,106 @@ it("takes turns between tabs in a browser without Web Locks", async () => {
     seen.push(readPaymentIntents(INV_1).length);
     savePaymentIntent(INV_1, sent(String(seen.length)));
   };
-  const first = oneTabAtATime("pay", work);
-  const second = oneTabAtATime("pay", work);
+  const first = oneTabAtATime("pay", work, () => {});
+  const second = oneTabAtATime("pay", work, () => {});
   expect(seen).toEqual([]);
   await Promise.all([first, second]);
   expect(seen).toEqual([0, 1]);
-  await expect(oneTabAtATime("pay", () => { throw new Error("no"); })).rejects.toThrow("no");
+  await expect(oneTabAtATime("pay", () => { throw new Error("no"); }, () => {})).rejects.toThrow("no");
 });
 
-it("still does the work when the browser has neither", async () => {
+it("sends nothing when the browser has no way to take turns", async () => {
   vi.stubGlobal("navigator", {});
   vi.stubGlobal("indexedDB", { open: () => { throw new Error("blocked"); } });
-  expect(await oneTabAtATime("pay", () => 1)).toBe(1);
+  const work = vi.fn(() => "sent");
+  expect(await oneTabAtATime("pay", work, () => "not-kept")).toBe("not-kept");
+  expect(work).not.toHaveBeenCalled();
+  expect(await choosePaymentIntent(INV_1, { amount: 100 }, 100)).toEqual({ refused: "not-kept" });
+});
+
+it("says nothing was kept when the browser refuses a turn", async () => {
+  vi.stubGlobal("navigator", { locks: { request: async () => { throw new DOMException("no", "SecurityError"); } } });
+  expect(await choosePaymentIntent(INV_1, { amount: 3000 }, 11000)).toEqual({ refused: "not-kept" });
+
+  vi.stubGlobal("navigator", {});
+  const database = { close: vi.fn(), transaction: () => { throw new Error("unavailable"); } };
+  vi.stubGlobal("indexedDB", {
+    open: () => {
+      const request = { result: database, onsuccess: () => {} };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  });
+  expect(await choosePaymentIntent(INV_1, { amount: 3000 }, 11000)).toEqual({ refused: "not-kept" });
+  expect(database.close).toHaveBeenCalled();
+});
+
+it("passes on what the work itself threw, and doesn't do it again", async () => {
+  stubLocks();
+  const work = vi.fn(() => { throw new Error("mine"); });
+  await expect(oneTabAtATime("x", work, () => "none")).rejects.toThrow("mine");
+  expect(work).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["never answers", () => {}],
+  ["says another tab is in the way", (request: { onblocked?: () => void }) => request.onblocked?.()],
+])("does nothing when the browser's storage %s, then or later", async (_name, answer) => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal("navigator", {});
+    const close = vi.fn();
+    const request: { onsuccess?: () => void; onblocked?: () => void; result: object } = { result: { close } };
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        queueMicrotask(() => answer(request));
+        return request;
+      },
+    });
+    const work = vi.fn(() => "sent");
+    const turn = oneTabAtATime("pay", work, () => "not-kept");
+    await vi.advanceTimersByTimeAsync(TURN_WAIT_MS);
+    expect(await turn).toBe("not-kept");
+    request.onsuccess?.();
+    expect(close).toHaveBeenCalled();
+    expect(work).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("gives up a turn that never comes, and doesn't do the work later", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal("navigator", {});
+    const put: { onsuccess?: () => void } = {};
+    const turn: { onabort?: () => void; abort: () => void; objectStore: () => object } = {
+      abort: () => turn.onabort?.(),
+      objectStore: () => ({ put: () => put }),
+    };
+    const request: { onsuccess?: () => void; result: object } = { result: { close: () => {}, transaction: () => turn } };
+    vi.stubGlobal("indexedDB", {
+      open: () => {
+        queueMicrotask(() => request.onsuccess?.());
+        return request;
+      },
+    });
+    const work = vi.fn(() => "sent");
+    const answer = oneTabAtATime("pay", work, () => "not-kept");
+    await vi.advanceTimersByTimeAsync(TURN_WAIT_MS);
+    expect(await answer).toBe("not-kept");
+    expect(work).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("takes turns another way when the browser won't even say if it has Web Locks", async () => {
+  stubIndexedDB();
+  vi.stubGlobal("navigator", {
+    get locks() {
+      throw new DOMException("no", "SecurityError");
+    },
+  });
+  expect(await oneTabAtATime("pay", () => "sent", () => "not-kept")).toBe("sent");
 });

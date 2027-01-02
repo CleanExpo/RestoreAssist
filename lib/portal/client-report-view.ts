@@ -18,6 +18,7 @@
  */
 import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import type { Prisma } from "@prisma/client";
+import { shownCompletionDate } from "@/lib/analytics/report-period";
 import { prisma } from "@/lib/prisma";
 import {
   moistureRowGoal,
@@ -69,6 +70,7 @@ export const CLIENT_REPORT_SELECT = {
   incidentDate: true,
   completionDate: true,
   createdAt: true,
+  lastEditedAt: true,
   technicianName: true,
   waterCategory: true,
   waterClass: true,
@@ -241,6 +243,7 @@ export interface ClientReportView {
   buildingAge: number | null;
   inspectionDate: Date | null;
   incidentDate: Date | null;
+  /** When it was finished, or while that is still to come, when it is due. */
   completionDate: Date | null;
   createdAt: Date | null;
   technicianName: string | null;
@@ -319,6 +322,15 @@ function date(...values: unknown[]): Date | null {
     if (!Number.isNaN(d.getTime())) return d;
   }
   return null;
+}
+
+/** The report's date as its PDF prints it: none once it is reopened. */
+function completion(r: Rec): Date | null {
+  const completionDate = date(r.completionDate);
+  const createdAt = date(r.createdAt);
+  const status = str(r.status);
+  if (!completionDate || completionDate > new Date() || !createdAt || !status) return completionDate;
+  return shownCompletionDate({ status, completionDate, createdAt, lastEditedAt: date(r.lastEditedAt) });
 }
 
 const dateText = (...values: unknown[]): string | null =>
@@ -586,7 +598,7 @@ export function toClientReportView(source: unknown): ClientReportView {
     buildingAge: num(r.buildingAge),
     inspectionDate: date(r.inspectionDate),
     incidentDate: date(r.incidentDate),
-    completionDate: date(r.completionDate),
+    completionDate: completion(r),
     createdAt: date(r.createdAt),
     technicianName: str(r.technicianName),
     user: {

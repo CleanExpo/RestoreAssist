@@ -40,10 +40,12 @@ describe("claimTypeChangeRefusal", () => {
 const TAKES_CLAIM_TYPE =
   /\b(?:body|data|input|parsed|payload|values|updates?)\??\.hazardType\b|:\s*["']hazardType["']/;
 
-/** Routes that only create a report, never update one, each with its reason. */
-const CREATE_ONLY: Record<string, string> = {
+/** Routes that create or read reports and never update one, each with its reason. */
+const NEVER_UPDATES: Record<string, string> = {
   "app/api/reports/route.ts":
     "POST creates a new report; the claim type is chosen there, not changed",
+  "app/api/analytics/export/route.ts":
+    "POST reads reports into a file; the claim type is which ones to include",
 };
 
 function routeFiles(dir: string): string[] {
@@ -69,16 +71,16 @@ describe("every route that takes a claim type from a request keeps it fixed", ()
     expect(takers).toContain("app/api/reports/[id]/sections/route.ts");
   });
 
-  it("each one calls claimTypeChangeRefusal() or is a named create-only route", () => {
+  it("each one calls claimTypeChangeRefusal() or is named as never updating a report", () => {
     const unguarded = takers.filter((f) => {
-      if (CREATE_ONLY[f]) return false;
+      if (NEVER_UPDATES[f]) return false;
       return !readFileSync(join(ROOT, f), "utf8").includes("claimTypeChangeRefusal(");
     });
     expect(unguarded).toEqual([]);
   });
 
-  it("the create-only routes update no report", () => {
-    for (const f of Object.keys(CREATE_ONLY)) {
+  it("the routes named as never updating a report don't", () => {
+    for (const f of Object.keys(NEVER_UPDATES)) {
       const src = readFileSync(join(ROOT, f), "utf8");
       expect(src, f).not.toMatch(/\.report\.(update|updateMany|upsert)\(/);
     }

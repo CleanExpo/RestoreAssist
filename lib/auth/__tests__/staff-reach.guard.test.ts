@@ -16,7 +16,21 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/prisma", async () => ({
-  prisma: (await import("./helpers/fake-tenant-db")).fakePrisma,
+  prisma: {
+    ...(await import("./helpers/fake-tenant-db")).fakePrisma,
+    // Who owns each business, and when its members joined: before every row below.
+    organization: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        ownerId: where.id === "org-a" ? "admin-a" : "admin-b",
+      }),
+    },
+    userInvite: {
+      findFirst: async () => ({
+        usedAt: new Date("2026-01-01"), createdAt: new Date("2025-12-31"),
+        acceptedUserId: "member", acceptanceProvider: null, organization: null,
+      }),
+    },
+  },
 }));
 
 import * as tenancy from "@/lib/auth/assert-tenancy";
@@ -36,9 +50,9 @@ describe("every shared list filter holds staff to their own business", () => {
 
   /** admin-a's own row, a colleague's, and one in the other business. */
   const rows = [
-    { id: "own", userId: "admin-a", workspaceId: null },
-    { id: "colleague", userId: "tech-a", workspaceId: null },
-    { id: "other-business", userId: "admin-b", workspaceId: null },
+    { id: "own", userId: "admin-a", workspaceId: null, createdAt: new Date("2026-06-01") },
+    { id: "colleague", userId: "tech-a", workspaceId: null, createdAt: new Date("2026-06-01") },
+    { id: "other-business", userId: "admin-b", workspaceId: null, createdAt: new Date("2026-06-01") },
   ];
 
   beforeEach(() => {

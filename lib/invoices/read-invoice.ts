@@ -37,10 +37,31 @@ export function readText(value: unknown, field: string): string | null | undefin
 export function readEmail(value: string, field: string): string {
   const email = value.trim();
   const label = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?`;
-  if (new RegExp(`^[^\\s@<>,;"]+@${label}(?:\\.${label})+$`, "u").test(email)) return email;
+  // The signs a mail system takes in a name that isn't quoted. A dot can't be at
+  // either end of it, or next to another.
+  const part = String.raw`[\p{L}\p{N}\p{M}!#$%&'*+/=?^_\x60{|}~-]+`;
+  const name = `${part}(?:\\.${part})*`;
+  if (new RegExp(`^${name}@${label}(?:\\.${label})+$`, "u").test(email) && fitsMail(email)) return email;
   throw new InvoiceInputError("Customer email must be an email address", {
     [field]: "Must be an email address",
   });
+}
+
+/** As long as a mail system allows, counted the way it is sent. */
+function fitsMail(email: string): boolean {
+  const at = email.lastIndexOf("@");
+  const local = new TextEncoder().encode(email.slice(0, at)).length;
+  let domain: string;
+  try {
+    domain = new URL(`http://${email.slice(at + 1)}`).hostname;
+  } catch {
+    return false;
+  }
+  return (
+    local <= 64 &&
+    domain.split(".").every((part) => part.length <= 63) &&
+    local + 1 + domain.length <= 254
+  );
 }
 
 /** An id, or null when the field was left blank. Undefined when it was not sent. */
@@ -53,12 +74,15 @@ export function readId(value: unknown, field: string): string | null | undefined
 export function readDate(value: unknown, field: string): Date | undefined {
   if (isBlank(value)) return undefined;
   const parts =
-    typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})(?:T.+)?$/.exec(value) : null;
+    // 24:00 would be the next day.
+    typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})(?:T(?!24).+)?$/.exec(value) : null;
   if (parts) {
     const [year, month, day] = parts.slice(1).map(Number);
     const onCalendar = new Date(Date.UTC(year, month - 1, day));
     const date = new Date(value as string);
     if (
+      // A year typed short, such as 0026, is a slip.
+      year >= 1900 &&
       onCalendar.getUTCMonth() === month - 1 &&
       onCalendar.getUTCDate() === day &&
       !Number.isNaN(date.getTime())
@@ -69,6 +93,14 @@ export function readDate(value: unknown, field: string): Date | undefined {
   throw new InvoiceInputError(`${field} must be a date, such as 2026-12-31`, {
     [field]: "Must be a date",
   });
+}
+
+/**
+ * The day an invoice is dated or due, kept as its first moment in UTC. It is the
+ * day that was written down: a time and a time zone after it don't move it.
+ */
+export function readDay(value: unknown, field: string): Date | undefined {
+  return readDate(value, field) && new Date(`${(value as string).slice(0, 10)}T00:00:00Z`);
 }
 
 /** An invoice keeps the currency its business bills in. */
@@ -232,4 +264,13 @@ export async function checkEstimateLines(
       lineItems: "estimateLineItemId must be on this invoice's estimate",
     });
   }
+}
+
+/** An invoice can't be due before its own date. Older ones were kept with a time. */
+export function checkDueDate(invoiceDate: Date, dueDate: Date) {
+  const day = (date: Date) => date.toISOString().slice(0, 10);
+  if (day(dueDate) >= day(invoiceDate)) return;
+  throw new InvoiceInputError("The due date is before the invoice date", {
+    dueDate: "Must be the invoice date or later",
+  });
 }

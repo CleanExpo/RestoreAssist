@@ -15,13 +15,13 @@ const DASH = "—";
 /** Prices are stored in cents across the codebase. Convert + format. */
 export function formatCurrencyCents(
   cents: number | null | undefined,
-  { withSymbol = true }: { withSymbol?: boolean } = {},
+  { withSymbol = true, currency = "AUD" }: { withSymbol?: boolean; currency?: string } = {},
 ): string {
   if (cents == null || Number.isNaN(cents)) return DASH;
   const dollars = cents / 100;
   const formatter = new Intl.NumberFormat("en-AU", {
     style: withSymbol ? "currency" : "decimal",
-    currency: "AUD",
+    currency,
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });

@@ -21,6 +21,7 @@ import {
 } from "@/lib/admin-auth";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 const EVENTS = [
   "inspection_submitted",
@@ -178,7 +179,7 @@ export async function POST(req: NextRequest) {
           address: invoice.customerAddress ?? "N/A",
           totalIncGST: invoice.totalIncGST ?? 0,
           dueDate: invoice.dueDate
-            ? new Date(invoice.dueDate).toLocaleDateString("en-AU")
+            ? writtenDay(invoice.dueDate).toLocaleDateString("en-AU")
             : "N/A",
         });
       } else {

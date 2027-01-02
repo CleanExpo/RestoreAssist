@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { OfflineCapture } from "./OfflineCapture";
+import { OfflineJobs } from "./OfflineJobs";
 
 /**
  * /offline — the service worker's offline fallback (public/sw.js).
@@ -41,6 +42,7 @@ export default function OfflinePage() {
         >
           Try again
         </Link>
+        <OfflineJobs />
         <OfflineCapture />
       </div>
     </div>

@@ -205,6 +205,15 @@ describe("whsClearedGuard", () => {
     expect(res.passed).toBe(false);
     expect(res.reason).toContain("remain unresolved");
   });
+
+  it("counts incidents under review or escalated, not only open ones", async () => {
+    let where: unknown;
+    await whsClearedGuard(
+      { wHSIncident: { findMany: async (q: { where: unknown }) => ((where = q.where), []) } },
+      baseCtx(),
+    );
+    expect(where).toMatchObject({ status: { not: "CLOSED" } });
+  });
 });
 
 describe("stabilisation guards — query bounds (rule 3)", () => {

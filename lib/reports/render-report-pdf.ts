@@ -1,4 +1,5 @@
 import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
+import { timeZoneReader } from "@/lib/reports/report-time-zone";
 import { isStructuredReportDocument } from "@/lib/reports/render-text-document";
 import { prisma } from "@/lib/prisma";
 import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
@@ -77,6 +78,8 @@ export async function renderReportPdf(
           businessName: true,
           businessAddress: true,
           businessABN: true,
+          organizationLeftAt: true,
+          organizationLeftId: true,
           // RA-7727: the header names the workspace owner's business.
           role: WORKSPACE_OWNER_SELECT.role,
           // Firm branding (setup BrandCard) → drives the report's logo + accent.
@@ -85,6 +88,7 @@ export async function renderReportPdf(
               country: true,
               logoUrl: true,
               primaryColor: true,
+              timezone: true,
               ...WORKSPACE_OWNER_SELECT.organization.select,
             },
           },
@@ -307,6 +311,7 @@ export async function renderReportPdf(
     options.theme ?? resolveOrgBrandTheme(report.user?.organization);
   let pdfBytes = await generateIICRCReportPDF(reportData as any, {
     theme,
+    timeZone: await timeZoneReader()(report),
     showAiDraftWatermark: isAiDraftPending(report),
   });
 

@@ -30,7 +30,7 @@ import { Badge } from "@/components/ui/badge";
 import { HelpCircle, Loader2, ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Question } from "@/lib/interview";
-import { answerProblem } from "@/lib/interview/answer-value";
+import { answerProblem, answerText, isBlank } from "@/lib/interview/answer-value";
 
 /** What is on a card and not saved, and why it was not. */
 export interface AnswerDraft {
@@ -42,6 +42,8 @@ interface QuestionCardProps {
   question: Question;
   /** What the card opens with: something left unsaved, or the saved answer. */
   initial?: AnswerDraft;
+  /** The answer that is saved, which clearing the card does not remove. */
+  saved?: unknown;
   /** Told of every change, so that leaving the card loses nothing. */
   onDraft?: (draft: AnswerDraft) => void;
   /** Rejects, with why, when the answer was not saved. */
@@ -58,6 +60,7 @@ interface QuestionCardProps {
 export function QuestionCard({
   question,
   initial,
+  saved,
   onDraft,
   onAnswer,
   questionNumber = 1,
@@ -69,6 +72,11 @@ export function QuestionCard({
   const [problem, setProblem] = useState<string | null>(initial?.problem ?? null);
   const [selectedItems, setSelectedItems] = useState<Set<string>>(
     new Set(Array.isArray(initial?.answer) ? initial.answer : []),
+  );
+
+  // A question with no choices of its own to offer is answered in words.
+  const [lines, setLines] = useState(
+    Array.isArray(initial?.answer) ? initial.answer.join("\n") : "",
   );
 
   // Nothing changes while an answer is being saved: what is on the card is
@@ -126,6 +134,13 @@ export function QuestionCard({
     [isSubmitting, selectedItems, setAnswer],
   );
 
+  /** Put the saved answer back on a card that was cleared. */
+  const keepSaved = () => {
+    setSelectedItems(new Set(Array.isArray(saved) ? saved : []));
+    setLines(Array.isArray(saved) ? saved.join("\n") : "");
+    setAnswer(saved);
+  };
+
   /**
    * Render appropriate input based on question type
    */
@@ -158,6 +173,16 @@ export function QuestionCard({
         );
 
       case "multiple_choice":
+        if (!question.options?.length) {
+          return (
+            <Input
+              aria-label={question.text}
+              placeholder="Enter your answer..."
+              value={answer || ""}
+              onChange={(e) => setAnswer(e.target.value)}
+            />
+          );
+        }
         return (
           <RadioGroup value={chosen} onValueChange={setAnswer}>
             <div className="space-y-3">
@@ -203,6 +228,22 @@ export function QuestionCard({
         );
 
       case "multiselect":
+        if (!question.options?.length) {
+          return (
+            <Textarea
+              aria-label={question.text}
+              placeholder="Enter each answer on its own line..."
+              value={lines}
+              onChange={(e) => {
+                if (isSubmitting) return;
+                setLines(e.target.value);
+                const given = e.target.value.split("\n").map((line) => line.trim());
+                setAnswer([...new Set(given.filter(Boolean))]);
+              }}
+              rows={4}
+            />
+          );
+        }
         return (
           <div className="space-y-3">
             {question.options?.map((option) => (
@@ -388,6 +429,17 @@ export function QuestionCard({
             {renderInput()}
           </fieldset>
         </div>
+
+        {isBlank(answer) && !isBlank(saved) && (
+          <p role="status" className="text-sm text-muted-foreground">
+            This answer is still saved: {answerText(question.id, saved)}. Enter
+            another to replace it, or{" "}
+            <button type="button" className="underline" onClick={keepSaved} disabled={isSubmitting}>
+              keep the saved answer
+            </button>
+            .
+          </p>
+        )}
 
         {problem && (
           <p role="alert" className="text-sm font-medium text-destructive">

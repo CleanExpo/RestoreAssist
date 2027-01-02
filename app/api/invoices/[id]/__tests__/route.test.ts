@@ -423,7 +423,7 @@ describe("PUT /api/invoices/[id] from a copy opened earlier", () => {
 
   it("takes the public link off when the invoice goes to someone else", async () => {
     txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
-    await put({ customerEmail: "next@example.com" });
+    await put({ customerEmail: "next@example.com", customerConfirmed: true });
     expect(txInvoiceUpdate.mock.calls[0][0].data).toMatchObject({
       publicToken: null,
       publicTokenExpiresAt: null,

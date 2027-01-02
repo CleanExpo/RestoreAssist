@@ -1,10 +1,20 @@
 import fs from "fs";
 import path from "path";
 
+export interface ResourceTable {
+  caption: string;
+  columns: string[];
+  rows: string[][];
+}
+
 export interface ResourceArticle {
   slug: string;
   title: string;
+  /** Browser and search title, without the site name. See getResourceSeoTitle(). */
+  seoTitle?: string;
   uploadDate: string; // ISO 8601 with AEST timezone
+  /** Set when the text itself was revised. Same format as uploadDate. */
+  updatedDate?: string;
   duration: string; // ISO 8601 duration e.g. "PT14M22S"
   embedUrl: string; // https://www.youtube.com/embed/VIDEO_ID
   thumbnailUrl: string[]; // [1x1, 4x3, 16x9]
@@ -12,6 +22,21 @@ export interface ResourceArticle {
   keywords: string[];
   author: string; // "Phill McGurk | RestoreAssist"
   transcript: string; // Full article body in markdown
+  /** Shown where the transcript has a line reading {{table:1}}, {{table:2}}... */
+  tables?: ResourceTable[];
+  /** Where the article's facts come from, listed at its foot. */
+  sources?: { label: string; url: string }[];
+}
+
+/**
+ * The page title. Headings run to 90 characters or more, which search results
+ * cut short, so an article without its own seoTitle uses the part before the
+ * dash. The page adds the site name.
+ */
+export function getResourceSeoTitle(
+  resource: Pick<ResourceArticle, "title" | "seoTitle">,
+): string {
+  return resource.seoTitle ?? resource.title.split(" — ")[0];
 }
 
 const CONTENT_DIR = path.join(process.cwd(), "data", "content", "resources");

@@ -39,6 +39,8 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 }));
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: "user-1" } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// This database has no businesses in it.
+vi.mock("@/lib/invoices/billing-day", () => ({ billingTimeZone: async () => "Australia/Brisbane" }));
 vi.mock("@/lib/auth/redact-money", () => ({ assertMoneyViewer: async () => ({ ok: true }) }));
 vi.mock("@/lib/auth/assert-tenancy", async (original) => ({
   ...(await original<object>()),
@@ -69,7 +71,7 @@ const SQL_TYPES: Record<string, string> = {
   DateTime: "timestamp(3)",
   Json: "jsonb",
 };
-const MODELS = ["Invoice", "InvoicePayment", "InvoiceAuditLog", "WebhookEvent", "Integration", "Workspace"];
+const MODELS = ["Report", "Invoice", "InvoicePayment", "InvoiceAuditLog", "WebhookEvent", "Integration", "Workspace"];
 
 function schemaSql(): string {
   const enums = new Set<string>();

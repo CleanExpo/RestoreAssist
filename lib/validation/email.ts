@@ -10,6 +10,7 @@
  * top-level part.
  */
 
+import { sanitizeForPostgresText } from "@/lib/sanitize";
 import { z } from "zod";
 
 /** RFC 5321 caps a forward path at 254 characters. */
@@ -23,4 +24,16 @@ export function parseEmail(value: unknown): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
   return emailSchema.safeParse(trimmed).success ? trimmed : null;
+}
+
+/** Saving this address would cut or alter it, which could make it someone else's. */
+export const emailWouldChange = (email: string) =>
+  email.length > 320 || sanitizeForPostgresText(email) !== email;
+
+/**
+ * Trimmed, with only A-Z lowercased. toLowerCase() also turns some foreign
+ * letters into plain ones, which would name somebody else's mailbox.
+ */
+export function lowerPlainEmail(email: string): string {
+  return email.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }

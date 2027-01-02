@@ -55,8 +55,9 @@ beforeEach(() => {
     createdAt: new Date(),
     propertyAddress: "12 Test St",
     inspectionNumber: "INSP-1",
-    client: { id: "c_1", email: "client@restoreassist.com.au", name: "Sam" },
-    report: null,
+    client: null,
+    // The portal opens on the report's client.
+    report: { client: { id: "c_1", email: "client@restoreassist.com.au", name: "Sam" } },
   });
   p.clientPortalAccount.findFirst.mockResolvedValue({ id: "acc_1", token: "SECRET_TOKEN" });
 });

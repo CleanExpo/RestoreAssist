@@ -1,94 +1,51 @@
+import { reportState } from "@/lib/report-state";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
+import {
+  calendarDay,
+  calendarDaysIn,
+  cents,
+  changeText,
+  clientNamer,
+  dayKey,
+  daysInPeriod,
+  hazardName,
+  reportPeriod,
+  reportRevenue,
+  fullMoney,
+  shortMoney,
+  shownHours,
+  reportCompletedAt,
+  turnaroundHours,
+  totalRevenue as revenueOf,
+  type ReportPeriod,
+} from "@/lib/analytics/report-period";
+import { askedFilters, figuresFor, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
-// Helper function to get date range filter
-function getDateFilter(dateRange: string) {
-  const now = new Date();
-  let startDate: Date;
-
-  switch (dateRange) {
-    case "7days":
-      startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      break;
-    case "30days":
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      break;
-    case "90days":
-      startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-      break;
-    case "ytd":
-      startDate = new Date(now.getFullYear(), 0, 1);
-      break;
-    default:
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  }
-
-  return {
-    createdAt: {
-      gte: startDate,
-    },
-  };
-}
-
-// Helper function to extract state from address
-function extractState(address: string | null): string | null {
-  if (!address) return null;
-
-  const statePatterns = [
-    /NSW|New South Wales/i,
-    /VIC|Victoria/i,
-    /QLD|Queensland/i,
-    /WA|Western Australia/i,
-    /SA|South Australia/i,
-    /TAS|Tasmania/i,
-    /NT|Northern Territory/i,
-    /ACT|Australian Capital Territory/i,
-  ];
-
-  const stateMap: { [key: string]: string } = {
-    NSW: "NSW",
-    "NEW SOUTH WALES": "NSW",
-    VIC: "VIC",
-    VICTORIA: "VIC",
-    QLD: "QLD",
-    QUEENSLAND: "QLD",
-    WA: "WA",
-    "WESTERN AUSTRALIA": "WA",
-    SA: "SA",
-    "SOUTH AUSTRALIA": "SA",
-    TAS: "TAS",
-    TASMANIA: "TAS",
-    NT: "NT",
-    "NORTHERN TERRITORY": "NT",
-    ACT: "ACT",
-    "AUSTRALIAN CAPITAL TERRITORY": "ACT",
-  };
-
-  for (const pattern of statePatterns) {
-    const match = address.match(pattern);
-    if (match) {
-      const matched = match[0].toUpperCase();
-      return stateMap[matched] || matched;
+/**
+ * The point of the chart a day belongs to: the day itself for up to a month, or
+ * else its week of the month. Points are kept apart by their year, whatever the
+ * label says. The label names the year once the period, by the reader's
+ * calendar, touches more than one.
+ */
+function chartPoint(period: ReportPeriod, dayOf: (at: Date) => Date) {
+  const byDay = calendarDaysIn(period, dayOf) <= 31;
+  const oneYear = dayOf(period.start).getFullYear() === dayOf(period.end).getFullYear();
+  const year = oneYear ? {} : ({ year: "numeric" } as const);
+  return (day: Date): { key: string; label: string } => {
+    if (byDay) {
+      return { key: dayKey(day), label: day.toLocaleDateString("en-AU", { month: "short", day: "numeric", ...year }) };
     }
-  }
-
-  return null;
-}
-
-// Helper function to format date for grouping
-function formatDateForGrouping(date: Date, dateRange: string): string {
-  const d = new Date(date);
-
-  if (dateRange === "7days" || dateRange === "30days") {
-    return d.toLocaleDateString("en-AU", { month: "short", day: "numeric" });
-  } else {
-    const weekNumber = Math.ceil(d.getDate() / 7);
-    return `${d.toLocaleDateString("en-AU", { month: "short" })} Week ${weekNumber}`;
-  }
+    const week = Math.ceil(day.getDate() / 7);
+    const label = `${day.toLocaleDateString("en-AU", { month: "short" })} Week ${week}`;
+    return {
+      key: `${day.getFullYear()}-${day.getMonth()}-${week}`,
+      label: oneYear ? label : `${label} ${day.getFullYear()}`,
+    };
+  };
 }
 
 export async function GET(request: NextRequest) {
@@ -105,217 +62,74 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const dateRange = searchParams.get("dateRange") || "30days";
-    const userIdParam = searchParams.get("userId");
 
-    // If userId is provided, validate that the user belongs to the same organization
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      // Re-validate the caller's role from the DB, not the JWT claim (CLAUDE.md
-      // rule 1: the session role is stale). A demoted admin/manager must lose
-      // cross-user access immediately, not at JWT expiry.
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true, role: true },
-      });
-
-      const isAdmin = currentUser?.role === "ADMIN";
-      const isManager = currentUser?.role === "MANAGER";
-
-      // Only Admins and Managers can view other users' analytics
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-
-      // Verify the target user is in the same organization
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: {
-          id: true,
-          organizationId: true,
-          role: true,
-          managedById: true,
-        },
-      });
-
-      if (!targetUser) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "User not found",
-          status: 404,
-        });
-      }
-
-      if (targetUser.organizationId !== currentUser.organizationId) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User is not in your organization",
-          status: 403,
-        });
-      }
-
-      // Admin: Can view Managers and Technicians (not other Admins)
-      if (isAdmin) {
-        if (targetUser.role === "ADMIN" && targetUser.id !== session.user.id) {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Cannot view other Admin accounts",
-            status: 403,
-          });
-        }
-      }
-
-      // Manager: Can only view Technicians (all Technicians in the organization)
-      if (isManager) {
-        if (targetUser.role !== "USER") {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Managers can only view Technicians' analytics",
-            status: 403,
-          });
-        }
-        // Managers can view any Technician in their organization (not just the ones they manage)
-        // This allows them to see analytics for all Technicians, similar to how Admins see all team members
-      }
-
-      targetUserId = userIdParam;
-    }
-
-    const dateFilter = getDateFilter(dateRange);
-    const where = {
-      userId: targetUserId,
-      ...dateFilter,
-    };
-
-    // RA-1322 — switch to an explicit select so we transfer ~500 bytes
-    // per row instead of ~20 KB. The default `include` path pulled every
-    // column including @db.Text bodies (technicianFieldReport, moisture
-    // readings JSON, etc.) — 5000 rows × 20 KB = 100 MB resident per
-    // request, and this runs twice (current + previous period) for a
-    // 200 MB footprint. Vercel fn default is 1 GB.
-    // Only the fields actually consumed downstream are selected.
-    const reports = await prisma.report.findMany({
-      where,
-      take: 5000, // CLAUDE.md rule 4
-      select: {
-        id: true,
-        createdAt: true,
-        updatedAt: true,
-        completionDate: true,
-        totalCost: true,
-        propertyAddress: true,
-        hazardType: true,
-        insuranceType: true,
-        clientName: true,
-        status: true,
-        estimates: {
-          take: 1,
-          orderBy: { createdAt: "desc" },
-          select: { totalIncGST: true },
-        },
-        client: {
-          select: { name: true, company: true },
-        },
-      },
-      orderBy: { createdAt: "asc" },
+    const period = reportPeriod({
+      dateRange,
+      from: searchParams.get("from"),
+      to: searchParams.get("to"),
+      timeZone: searchParams.get("timeZone"),
     });
+    const filters = askedFilters(searchParams);
+    if (!period || !filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: filters
+          ? "Choose a listed date range, or a start date on or before the end date"
+          : "Choose a listed status, and give each filter once, with a value",
+        status: 400,
+      });
+    }
+    const dayOf = calendarDay(searchParams.get("timeZone"));
+    const own = targetReports(session.user.id, searchParams.get("userId"));
+    const {
+      read: { reports, previous: previousReports, version },
+      asOf,
+    } = await readAsOf(own, () => figuresFor(own, filters, period));
+    reports.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
     // Process reports data
     const reportsWithCost = reports.map((report) => ({
       ...report,
-      cost: report.estimates?.[0]?.totalIncGST || report.totalCost || 0,
-      state: extractState(report.propertyAddress),
+      cost: reportRevenue(report),
+      state: reportState({ ...report, country: report.user?.organization?.country }),
     }));
 
     // Calculate KPIs
     const totalReports = reports.length;
-    const totalRevenue = reportsWithCost.reduce(
-      (sum, r) => sum + (r.cost || 0),
-      0,
-    );
+    const totalRevenue = revenueOf(reports);
     const avgReportValue = totalReports > 0 ? totalRevenue / totalReports : 0;
 
-    // Handle empty data case
-    if (totalReports === 0) {
-      return NextResponse.json(await moneySafe(session, {
-        kpis: {
-          totalReports: {
-            value: 0,
-            change: "0%",
-          },
-          totalRevenue: {
-            value: 0,
-            formatted: "$0K",
-            change: "0%",
-          },
-          avgReportValue: {
-            value: 0,
-            formatted: "$0",
-            change: "0%",
-          },
-          avgCompletion: {
-            value: "0.0",
-            formatted: "0.0 hrs",
-            change: "0%",
-          },
-        },
-        reportTrendData: [],
-        hazardDistribution: [],
-        insuranceTypeData: [],
-        statePerformance: [],
-        turnaroundTime: [],
-        topClients: [],
-        statusDistribution: [],
-        byDayOfWeek: [],
-        periodComparison: null,
-      }));
-    }
-
-    // Calculate average turnaround time (hours between createdAt and updatedAt/completionDate)
+    // Average turnaround (creation to completion) of the finished reports
     const turnaroundTimes = reportsWithCost
-      .map((report) => {
-        const completionDate = report.completionDate || report.updatedAt;
-        const hours =
-          (completionDate.getTime() - report.createdAt.getTime()) /
-          (1000 * 60 * 60);
-        return hours > 0 && hours < 720 ? hours : null; // Filter out invalid times (0 or >30 days)
-      })
-      .filter((hours) => hours !== null) as number[];
+      .map(turnaroundHours)
+      .filter((hours) => hours !== null);
 
-    const avgCompletionTime =
-      turnaroundTimes.length > 0
-        ? turnaroundTimes.reduce((sum, h) => sum + h, 0) /
-          turnaroundTimes.length
-        : 0;
+    // One dated no later than it began is finished too, in no known time.
+    const finished = reportsWithCost.filter(reportCompletedAt).length;
+    // With none timed there is no average, which isn't an average of nothing.
+    const averageOf = (hours: number[]) =>
+      hours.length > 0 ? hours.reduce((sum, h) => sum + h, 0) / hours.length : null;
+    const avgCompletionTime = averageOf(turnaroundTimes);
 
     // Report trends over time
     const trendMap = new Map<
       string,
-      { reports: number; revenue: number; date: Date }
+      { label: string; reports: number; revenue: number; date: Date }
     >();
+    const pointOf = chartPoint(period, dayOf);
     reportsWithCost.forEach((report) => {
-      const dateKey = formatDateForGrouping(report.createdAt, dateRange);
-      const existing = trendMap.get(dateKey);
+      const { key, label } = pointOf(dayOf(report.createdAt));
+      const existing = trendMap.get(key);
       if (existing) {
-        trendMap.set(dateKey, {
+        trendMap.set(key, {
+          label,
           reports: existing.reports + 1,
           revenue: existing.revenue + (report.cost || 0),
           date: existing.date, // keep earliest date for sorting
         });
       } else {
-        trendMap.set(dateKey, {
+        trendMap.set(key, {
+          label,
           reports: 1,
           revenue: report.cost || 0,
           date: report.createdAt,
@@ -324,20 +138,39 @@ export async function GET(request: NextRequest) {
     });
 
     // Sort trend data by original date
-    const reportTrendData = Array.from(trendMap.entries())
-      .map(([dateKey, data]) => ({
-        date: dateKey,
+    const reportTrendData = Array.from(trendMap.values())
+      .map((data) => ({
+        date: data.label,
         reports: data.reports,
-        revenue: Math.round(data.revenue),
+        revenue: cents(data.revenue),
         sortDate: data.date,
       }))
       .sort((a, b) => a.sortDate.getTime() - b.sortDate.getTime())
       .map(({ sortDate: _sortDate, ...rest }) => rest);
 
+    // By calendar day, whatever the chart groups by. Every day of the period
+    // counts towards the average, with or without a report.
+    const revenueByDay = new Map<string, number>();
+    reportsWithCost.forEach((report) => {
+      const day = dayKey(dayOf(report.createdAt));
+      revenueByDay.set(day, (revenueByDay.get(day) ?? 0) + report.cost);
+    });
+    // A day with no report took nothing. If every day had one, the highest may
+    // still be below zero.
+    const everyDayHasOne = revenueByDay.size >= calendarDaysIn(period, dayOf);
+    const highestDay = [...revenueByDay.values()].reduce(
+      (highest, revenue) => Math.max(highest, revenue),
+      everyDayHasOne ? -Infinity : 0,
+    );
+    const daily = {
+      average: { revenue: cents(totalRevenue / daysInPeriod(dateRange, period, dayOf)) },
+      highest: { revenue: cents(highestDay) },
+    };
+
     // Hazard distribution
     const hazardCounts = new Map<string, number>();
     reportsWithCost.forEach((report) => {
-      const hazard = report.hazardType || "Other";
+      const hazard = hazardName(report.hazardType);
       hazardCounts.set(hazard, (hazardCounts.get(hazard) || 0) + 1);
     });
 
@@ -372,33 +205,27 @@ export async function GET(request: NextRequest) {
       .sort((a, b) => b.count - a.count);
 
     // State performance
-    const stateRevenue = new Map<string, number>();
+    const byState = new Map<string, { reports: number; revenue: number }>();
     reportsWithCost.forEach((report) => {
       if (report.state) {
-        stateRevenue.set(
-          report.state,
-          (stateRevenue.get(report.state) || 0) + (report.cost || 0),
-        );
+        const existing = byState.get(report.state) ?? { reports: 0, revenue: 0 };
+        byState.set(report.state, {
+          reports: existing.reports + 1,
+          revenue: existing.revenue + report.cost,
+        });
       }
     });
 
-    const statePerformance = Array.from(stateRevenue.entries())
-      .map(([state, value]) => ({
-        state,
-        value: Math.round(value),
-      }))
-      .sort((a, b) => b.value - a.value);
+    const statePerformance = Array.from(byState.entries())
+      .map(([state, { reports, revenue }]) => ({ state, reports, value: cents(revenue) }))
+      .sort((a, b) => b.value - a.value || (a.state < b.state ? -1 : 1));
 
     // Turnaround time by hazard type
     const hazardTurnaround = new Map<string, number[]>();
     reportsWithCost.forEach((report) => {
-      const hazard = report.hazardType || "Other";
-      const completionDate = report.completionDate || report.updatedAt;
-      const hours =
-        (completionDate.getTime() - report.createdAt.getTime()) /
-        (1000 * 60 * 60);
-
-      if (hours > 0 && hours < 720) {
+      const hazard = hazardName(report.hazardType);
+      const hours = turnaroundHours(report);
+      if (hours !== null) {
         const existing = hazardTurnaround.get(hazard) || [];
         existing.push(hours);
         hazardTurnaround.set(hazard, existing);
@@ -409,16 +236,20 @@ export async function GET(request: NextRequest) {
       .map(([hazard, hours]) => ({
         hazard,
         hours: hours.reduce((sum, h) => sum + h, 0) / hours.length,
+        count: hours.length,
       }))
       .sort((a, b) => b.hours - a.hours);
 
-    // Top clients by revenue
+    // Top clients by revenue. Who is listed, and in what order, gives away who
+    // brings in more, so a reader who may not see prices gets them by reports.
+    const mayPrice = await canSeeMoney(session);
     const clientRevenue = new Map<
       string,
       { name: string; revenue: number; reports: number }
     >();
+    const clientOf = clientNamer([...reports, ...previousReports]);
     reportsWithCost.forEach((report) => {
-      const clientName = report.client?.name || report.clientName || "Unknown";
+      const clientName = clientOf(report);
       const existing = clientRevenue.get(clientName) || {
         name: clientName,
         revenue: 0,
@@ -431,14 +262,15 @@ export async function GET(request: NextRequest) {
       });
     });
 
+    // To the cent before they are compared: what is left over from adding
+    // decimals would decide which of two level clients comes first.
     const topClients = Array.from(clientRevenue.values())
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 5)
-      .map((client) => ({
-        name: client.name,
-        reports: client.reports,
-        revenue: `$${Math.round(client.revenue).toLocaleString()}`,
-      }));
+      .map((client) => ({ name: client.name, reports: client.reports, revenue: cents(client.revenue) }))
+      .sort(
+        (a, b) =>
+          (mayPrice ? b.revenue - a.revenue : 0) || b.reports - a.reports || (a.name < b.name ? -1 : 1),
+      )
+      .slice(0, 5);
 
     // Status distribution (report pipeline)
     const statusOrder = [
@@ -461,7 +293,7 @@ export async function GET(request: NextRequest) {
     const statusDistribution = statusOrder
       .map((status) => {
         const data = statusCounts.get(status)!;
-        return { status, count: data.count, revenue: Math.round(data.revenue) };
+        return { status, count: data.count, revenue: cents(data.revenue) };
       })
       .filter((d) => d.count > 0);
 
@@ -470,7 +302,7 @@ export async function GET(request: NextRequest) {
     const byDayMap = new Map<number, { reports: number; revenue: number }>();
     for (let i = 0; i < 7; i++) byDayMap.set(i, { reports: 0, revenue: 0 });
     reportsWithCost.forEach((report) => {
-      const day = report.createdAt.getDay();
+      const day = dayOf(report.createdAt).getDay();
       const existing = byDayMap.get(day)!;
       byDayMap.set(day, {
         reports: existing.reports + 1,
@@ -483,82 +315,31 @@ export async function GET(request: NextRequest) {
         day,
         dayNumber: i,
         reports: data.reports,
-        revenue: Math.round(data.revenue),
+        revenue: cents(data.revenue),
       };
     });
 
     // Calculate change percentages (compared to previous period)
-    // Previous period is the same duration but before the current period
-    const currentStartDate = getDateFilter(dateRange).createdAt.gte;
-    const periodDuration = new Date().getTime() - currentStartDate.getTime();
-    const previousStartDate = new Date(
-      currentStartDate.getTime() - periodDuration,
-    );
-
-    const previousPeriodFilter = {
-      userId: targetUserId,
-      createdAt: {
-        gte: previousStartDate,
-        lt: currentStartDate,
-      },
-    };
-
-    // RA-1322 — same explicit-select treatment as the primary query.
-    // Previous-period aggregation only uses dates + first-estimate value.
-    const previousReports = await prisma.report.findMany({
-      where: previousPeriodFilter,
-      take: 5000, // CLAUDE.md rule 4
-      select: {
-        createdAt: true,
-        updatedAt: true,
-        completionDate: true,
-        totalCost: true,
-        estimates: {
-          take: 1,
-          orderBy: { createdAt: "desc" },
-          select: { totalIncGST: true },
-        },
-      },
-    });
-
     const prevTotalReports = previousReports.length;
-    const prevTotalRevenue = previousReports.reduce(
-      (sum, r) => sum + (r.estimates?.[0]?.totalIncGST || r.totalCost || 0),
-      0,
-    );
+    const prevTotalRevenue = revenueOf(previousReports);
     const prevAvgReportValue =
       prevTotalReports > 0 ? prevTotalRevenue / prevTotalReports : 0;
 
     const prevTurnaroundTimes = previousReports
-      .map((r) => {
-        const completionDate = r.completionDate || r.updatedAt;
-        const hours =
-          (completionDate.getTime() - r.createdAt.getTime()) / (1000 * 60 * 60);
-        return hours > 0 && hours < 720 ? hours : null;
-      })
-      .filter((h) => h !== null) as number[];
+      .map(turnaroundHours)
+      .filter((hours) => hours !== null);
 
-    const prevAvgCompletion =
-      prevTurnaroundTimes.length > 0
-        ? prevTurnaroundTimes.reduce((sum, h) => sum + h, 0) /
-          prevTurnaroundTimes.length
-        : 0;
-
-    const calculateChange = (current: number, previous: number) => {
-      if (previous === 0) return current > 0 ? "+100%" : "0%";
-      const change = ((current - previous) / previous) * 100;
-      return `${change >= 0 ? "+" : ""}${change.toFixed(0)}%`;
-    };
+    const prevAvgCompletion = averageOf(prevTurnaroundTimes);
 
     const periodComparison = {
-      current: { reports: totalReports, revenue: Math.round(totalRevenue) },
+      current: { reports: totalReports, revenue: totalRevenue },
       previous: {
         reports: prevTotalReports,
-        revenue: Math.round(prevTotalRevenue),
+        revenue: prevTotalRevenue,
       },
       changes: {
-        reports: calculateChange(totalReports, prevTotalReports),
-        revenue: calculateChange(totalRevenue, prevTotalRevenue),
+        reports: changeText(totalReports, prevTotalReports),
+        revenue: changeText(totalRevenue, prevTotalRevenue),
       },
     };
 
@@ -566,31 +347,51 @@ export async function GET(request: NextRequest) {
       kpis: {
         totalReports: {
           value: totalReports,
-          change: calculateChange(totalReports, prevTotalReports),
+          change: changeText(totalReports, prevTotalReports),
         },
         totalRevenue: {
-          value: Math.round(totalRevenue),
-          formatted: `$${(totalRevenue / 1000).toFixed(2)}K`,
-          change: calculateChange(totalRevenue, prevTotalRevenue),
+          value: totalRevenue,
+          formatted: shortMoney(totalRevenue),
+          change: changeText(totalRevenue, prevTotalRevenue),
         },
         avgReportValue: {
-          value: Math.round(avgReportValue),
-          formatted: `$${Math.round(avgReportValue).toLocaleString()}`,
-          change: calculateChange(avgReportValue, prevAvgReportValue),
+          value: cents(avgReportValue),
+          formatted: fullMoney(avgReportValue),
+          change: changeText(cents(avgReportValue), cents(prevAvgReportValue)),
         },
         avgCompletion: {
-          value: avgCompletionTime.toFixed(1),
-          formatted: `${avgCompletionTime.toFixed(1)} hrs`,
-          change: calculateChange(avgCompletionTime, prevAvgCompletion),
+          value: avgCompletionTime,
+          formatted: avgCompletionTime !== null
+            ? `${shownHours(avgCompletionTime)} hrs`
+            : finished > 0 ? "No time on record" : "None finished",
+          change:
+            avgCompletionTime === null || prevAvgCompletion === null
+              ? "—"
+              : changeText(avgCompletionTime, prevAvgCompletion),
+          /** Why there is no change to show, when there isn't. */
+          ...(avgCompletionTime === null
+            ? { note: "No times in this period to compare" }
+            : prevAvgCompletion === null && { note: "No times before to compare with" }),
+          /** How many reports are finished, and how many of those the average is over. */
+          finished,
+          count: turnaroundTimes.length,
         },
       },
+      // The export asks for exactly this period, and for these same figures.
+      period: { from: period.start.toISOString(), to: period.end.toISOString() },
+      ...(mayPrice && { version }),
+      asOf,
+      daily,
       reportTrendData,
       hazardDistribution,
       insuranceTypeData,
-      // RA-8494: each state's figure is revenue; a technician gets the states only.
-      statePerformance: (await canSeeMoney(session))
+      // RA-8494: each state's value is revenue; a technician gets the counts, most first.
+      statePerformance: mayPrice
         ? statePerformance
-        : statePerformance.map(({ state }) => ({ state })),
+        : statePerformance
+            .map(({ state, reports }) => ({ state, reports }))
+            // States level on reports go by name: their order would say which brought in more.
+            .sort((a, b) => b.reports - a.reports || (a.state < b.state ? -1 : 1)),
       turnaroundTime,
       topClients,
       statusDistribution,
@@ -598,6 +399,7 @@ export async function GET(request: NextRequest) {
       periodComparison,
     }));
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }

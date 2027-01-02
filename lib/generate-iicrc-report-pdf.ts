@@ -47,6 +47,8 @@ import {
   verificationHandoffRows,
 } from "@/lib/reports/independent-verification-handoff";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { shownCompletionDate } from "@/lib/analytics/report-period";
+import { zoneOfDate } from "@/lib/locale/format";
 import {
   hexToRgb,
   RA_DEFAULT_PRIMARY_COLOR,
@@ -100,6 +102,10 @@ export interface IICRCReportData {
   propertyPostcode?: string | null;
   inspectionDate?: Date | string | null;
   completionDate?: Date | string | null;
+  /** With these, a reopened report prints no completion date. */
+  status?: string | null;
+  createdAt?: Date | string | null;
+  lastEditedAt?: Date | string | null;
   waterCategory?: string | null;
   waterClass?: string | null;
   sourceOfWater?: string | null;
@@ -405,13 +411,15 @@ export function sanitise(s: any): string {
     .trim();
 }
 
-export function fmtDate(d: Date | string | null | undefined): string {
+/** A date as the report prints it: the day it was where the business is. */
+export function fmtDate(d: Date | string | null | undefined, timeZone?: string | null): string {
   if (!d) return "—";
   try {
     return new Date(d).toLocaleDateString("en-AU", {
       day: "2-digit",
       month: "long",
       year: "numeric",
+      timeZone: zoneOfDate(d, timeZone),
     });
   } catch {
     return "—";
@@ -523,6 +531,8 @@ function drawPageFooter(
  */
 export interface GenerateIICRCReportOptions {
   theme?: ClientBrandTheme;
+  /** The business's time zone, whose days the report's dates are. */
+  timeZone?: string | null;
   /** When true, stamp AI-draft ownership watermark on every page. */
   showAiDraftWatermark?: boolean;
 }
@@ -558,6 +568,8 @@ export async function generateIICRCReportPDF(
   // unreachable or unusable logo falls back to the text-only header so a
   // broken brand asset never blocks a handover.
   const clientLogoImage = await loadAndEmbedLogo(doc, options.theme?.logoUrl);
+
+  const day = (at: Date | string | null | undefined) => fmtDate(at, options.timeZone);
 
   const w = new PDFWriter(doc, bold, regular);
   w.newPage();
@@ -631,9 +643,16 @@ export async function generateIICRCReportPDF(
     "Insurer Claim No.:",
     data.insurerClaimNumber ?? "(To be completed by insurer)",
   );
-  w.kv("Date of Inspection:", fmtDate(data.inspectionDate));
-  if (data.completionDate)
-    w.kv("Completion Date:", fmtDate(data.completionDate));
+  w.kv("Date of Inspection:", day(data.inspectionDate));
+  const { completionDate, status, createdAt, lastEditedAt = null } = data;
+  if (completionDate && new Date(completionDate) > new Date()) {
+    w.kv("Expected Completion:", day(completionDate));
+  } else if (
+    completionDate &&
+    (!status || !createdAt || shownCompletionDate({ status, completionDate, createdAt, lastEditedAt }))
+  ) {
+    w.kv("Completion Date:", day(completionDate));
+  }
   w.kv("Hazard Type:", data.hazardType ?? claimProfile.shortLabel);
   w.gap(6);
   w.rule();
@@ -815,9 +834,9 @@ export async function generateIICRCReportPDF(
           threshold,
           verdict,
           r.date
-            ? fmtDate(r.date)
+            ? day(r.date)
             : r.readingDate
-              ? fmtDate(r.readingDate)
+              ? day(r.readingDate)
               : "—",
         ],
         mWidths,
@@ -860,7 +879,7 @@ export async function generateIICRCReportPDF(
           row.brandModel ?? "—",
           row.serial ?? "—",
           row.location ?? "—",
-          row.date ? fmtDate(row.date) : "—",
+          row.date ? day(row.date) : "—",
         ],
         eWidths,
         false,
@@ -896,7 +915,7 @@ export async function generateIICRCReportPDF(
           r.relativeHumidity ?? r.rh ?? r.humidity ?? "—",
           r.gramsPerPound ?? r.gpp ?? "—",
           r.dewPoint ?? r.dew ?? "—",
-          r.date ? fmtDate(r.date) : "—",
+          r.date ? day(r.date) : "—",
         ],
         pWidths,
         false,

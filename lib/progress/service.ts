@@ -39,6 +39,7 @@ import {
 } from "@/lib/telemetry/progress";
 import type { GuardContext, GuardResult } from "./guards/types";
 import { classifyGaps } from "./gate-policy";
+import { isCloseConflict, lockCloseEvidence } from "./lock-close-evidence";
 import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
 import { holdDryingReadings } from "@/lib/drying-goal/evidence";
 import {
@@ -61,6 +62,7 @@ export type ServiceResult<T> =
         | "ALREADY_EXISTS"
         | "INTERNAL";
       message: string;
+      financial?: boolean;
     };
 
 export interface InitArgs {
@@ -298,25 +300,56 @@ export async function transition(
 
   // Run guard (M-21 v1 ships a minimal guard; M-2 Stage×Evidence contract
   // fleshes this out in a follow-up PR — see .claude/board-2026-04-18/00-board-minutes.md §5.2)
+  // An older claim may name only its report. Closing it and clearing a WHS hold
+  // read the job's records, so find that job and check this person can open it.
+  // Both are also checked again below, with those records locked.
+  const readsJob = args.key === "close_claim" || args.key === "whs_cleared";
+  let inspectionId = cp.inspectionId;
+  if (readsJob) {
+    inspectionId ??= (
+      await prisma.inspection.findFirst({
+        where: { reportId: cp.reportId },
+        select: { id: true },
+      })
+    )?.id ?? null;
+    if (inspectionId && !(await assertInspectionTenancy({ user: { id: args.actorUserId } }, inspectionId)).ok) {
+      void recordTransitionBlocked({
+        claimProgressId: cp.id,
+        transitionKey: args.key,
+        userId: args.actorUserId,
+        payload: { code: "FORBIDDEN", reason: "job_access" },
+      });
+      return {
+        ok: false,
+        code: "FORBIDDEN",
+        message: "You don't have access to this claim's job. Ask a manager to do this step.",
+      };
+    }
+  }
   const guardContext = {
     claimProgressId: cp.id,
     reportId: cp.reportId,
-    inspectionId: cp.inspectionId,
+    inspectionId,
     fromState: cp.currentState,
     toState,
     key: args.key,
   };
-  const guardRefused = (reason: string | undefined) => {
+  const guardFailure = (guard: GuardResult): ServiceResult<ProgressTransition> => {
+    const financial = guard.financial || args.key === "issue_invoice" || args.key === "record_payment";
     void recordTransitionBlocked({
       claimProgressId: cp.id,
       transitionKey: args.key,
       userId: args.actorUserId,
-      payload: { code: "GUARD_FAILED", reason: reason ?? null },
+      payload: {
+        code: "GUARD_FAILED",
+        reason: financial ? null : guard.reason ?? null,
+      },
     });
     return {
-      ok: false as const,
-      code: "GUARD_FAILED" as const,
-      message: reason ?? "Guard function rejected transition",
+      ok: false,
+      code: "GUARD_FAILED",
+      message: guard.reason ?? "Guard function rejected transition",
+      ...(financial && { financial: true }),
     };
   };
   let firstCheck: GuardResult;
@@ -337,35 +370,75 @@ export async function transition(
       message: "The checks for this step could not be completed; try again",
     };
   }
-  if (!firstCheck.passed) return guardRefused(firstCheck.reason);
+  if (!firstCheck.passed) return guardFailure(firstCheck);
 
   // Optimistic-locked write (CLAUDE.md rule 9 analogue — never read-then-write).
   const expectedVersion = args.expectedVersion ?? cp.version;
   try {
     const result = await prisma.$transaction(async (tx) => {
+      let guardSnapshot = firstCheck;
+      let linkInspectionId: string | null = null;
+      if (readsJob) {
+        // Incident writes take this lock before their rows, so it comes first.
+        await lockInspectionIncidents(tx, inspectionId);
+        const locked = await lockCloseEvidence(tx, guardContext);
+        if (!locked) throw new StaleVersionError();
+        if (locked.wrongReport) {
+          return {
+            failed: {
+              passed: false,
+              reason: "The claim's job is linked to a different report. Check the report link first.",
+              snapshot: { gate: "report_link" },
+            } satisfies GuardResult,
+          };
+        }
+        guardSnapshot = await runGuard(tx, { ...guardContext, inspectionId: locked.inspectionId });
+        if (!guardSnapshot.passed) return { failed: guardSnapshot };
+        // The steps after a cleared hold read the claim's own job link, so an
+        // older claim that names only its report is linked to its job here.
+        if (args.key === "whs_cleared" && !cp.inspectionId && locked.inspectionId) {
+          const other = await tx.claimProgress.findFirst({
+            where: { inspectionId: locked.inspectionId, id: { not: cp.id } },
+            select: { id: true },
+          });
+          if (other) {
+            return {
+              failed: {
+                passed: false,
+                reason: "This job is already linked to a different claim. Check the report link first.",
+                snapshot: { gate: "report_link" },
+              } satisfies GuardResult,
+            };
+          }
+          linkInspectionId = locked.inspectionId;
+        }
+      }
       // RA-8808: an incident saved since the first check must still hold the
       // claim, so steps that depend on incidents are checked again here, in
       // the transaction that moves the claim and with incident writes queued.
-      let guardSnapshot = firstCheck;
-      if (cp.inspectionId && INCIDENT_CHECKED_STEPS.has(args.key)) {
+      if (!readsJob && cp.inspectionId && INCIDENT_CHECKED_STEPS.has(args.key)) {
         await lockInspectionIncidents(tx, cp.inspectionId);
         guardSnapshot = await runGuard(tx, guardContext);
-        if (!guardSnapshot.passed) throw new GuardRefusedError(guardSnapshot.reason);
+        if (!guardSnapshot.passed) return { failed: guardSnapshot };
       }
       // RA-8804: the same for drying. A wet reading saved since the first
       // check still holds the claim.
       if (cp.inspectionId && DRYING_CHECKED_STEPS.has(args.key)) {
         await holdDryingReadings(tx, cp.inspectionId);
         guardSnapshot = await runGuard(tx, guardContext);
-        if (!guardSnapshot.passed) throw new GuardRefusedError(guardSnapshot.reason);
+        if (!guardSnapshot.passed) return { failed: guardSnapshot };
       }
 
       const updated = await tx.claimProgress.updateMany({
-        where: { id: cp.id, version: expectedVersion },
+        where: {
+          id: cp.id, version: expectedVersion,
+          ...(readsJob && { inspectionId: cp.inspectionId, reportId: cp.reportId }),
+        },
         data: {
           currentState: toState,
           previousState: cp.currentState,
           version: { increment: 1 },
+          ...(linkInspectionId && { inspectionId: linkInspectionId }),
           ...(toState === "CLOSED" || toState === "WITHDRAWN"
             ? { closedAt: new Date() }
             : {}),
@@ -425,6 +498,7 @@ export async function transition(
 
       return { trans, buckets };
     });
+    if (result.failed) return guardFailure(result.failed);
 
     // M-17: success event — fire-and-forget, must not block return.
     void recordTransitionSuccess({
@@ -469,8 +543,7 @@ export async function transition(
 
     return { ok: true, data: result.trans };
   } catch (err) {
-    if (err instanceof GuardRefusedError) return guardRefused(err.reason);
-    if (err instanceof StaleVersionError) {
+    if (err instanceof StaleVersionError || (readsJob && isCloseConflict(err))) {
       void recordTransitionBlocked({
         claimProgressId: cp.id,
         transitionKey: args.key,
@@ -602,12 +675,6 @@ export const INCIDENT_CHECKED_STEPS: ReadonlySet<TransitionKey> = new Set<Transi
   "initiate_closeout",
   "close_claim",
 ]);
-
-class GuardRefusedError extends Error {
-  constructor(readonly reason: string | undefined) {
-    super("guard_refused");
-  }
-}
 
 async function runGuard(
   db: typeof prisma | Prisma.TransactionClient,
