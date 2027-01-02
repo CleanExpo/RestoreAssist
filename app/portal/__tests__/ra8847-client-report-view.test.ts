@@ -934,6 +934,20 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     }
   });
 
+  it("a date that can't be read is left out of the PDF, as it is on the page", async () => {
+    const row = reportRow({
+      moistureReadings: JSON.stringify([
+        { location: "Hall", material: "timber", moistureLevel: 15, date: "unknown" },
+        { location: "Study", material: "timber", moistureLevel: 12, date: "2026-11-30" },
+      ]),
+    });
+    (row.inspection as Record<string, unknown>).moistureReadings = [];
+    h.report = row;
+    const { text } = await pdf(`?token=${token}`);
+    expect(text).toContain("Hall");
+    expect(text).not.toContain("Invalid Date");
+  });
+
   it("an older report's reference saved as text still sets the goal (RA-9363)", async () => {
     const row = reportRow({
       moistureReadings: JSON.stringify([

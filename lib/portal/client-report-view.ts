@@ -533,12 +533,17 @@ export function toClientReportView(source: unknown): ClientReportView {
     .map(photo)
     .filter((p): p is InspectionPhotoRow => p !== null);
   const counts = rec(inspection?._count);
-  const moistureTable = moisture(
+  const goals = moisture(
     inspection?.moistureReadings,
     r.moistureReadings,
     structured,
     (num(counts.moistureReadings) ?? 0) > 0,
   );
+  // A date that can't be read is none, on the page and in the PDF alike.
+  const moistureTable = {
+    ...goals,
+    rows: goals.rows.map((row) => ({ ...row, date: dateText(row.date) })),
+  };
   const roomObservations = observations(inspection?.roomObservations);
   const inspectionId = str(inspection?.id);
 
@@ -581,7 +586,7 @@ export function toClientReportView(source: unknown): ClientReportView {
     sourceOfWater: str(r.sourceOfWater, incident.waterSource),
     affectedArea: num(r.affectedArea),
     rooms: rooms(r.scopeAreas, structured),
-    moistureReadings: moistureTable.rows.map((row) => ({ ...row, date: dateText(row.date) })),
+    moistureReadings: moistureTable.rows,
     moistureTable,
     psychrometricReadings: psychrometric(
       r.psychrometricReadings,
