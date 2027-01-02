@@ -527,6 +527,17 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
       expect(await read()).toMatchObject({ address: null, customerName: null });
     });
 
+    it("keeps the mobile of a lead who gave no other number", async () => {
+      const client = await zoho();
+      vi.spyOn(client, "fetchJobs").mockResolvedValue([
+        { externalId: "lead:4", title: "T", rawData: { Full_Name: "Lee", Mobile: "0400 000 000" } },
+      ]);
+      await client.syncJobs();
+      expect(
+        await prisma.externalClient.findFirstOrThrow({ where: { externalId: "lead:4", integration: { userId: ids.user } } }),
+      ).toMatchObject({ phone: "0400 000 000" });
+    });
+
     it("takes a lost customer off the list without touching the leads", async () => {
       const client = await zoho();
       vi.spyOn(client, "fetchJobs").mockResolvedValue([

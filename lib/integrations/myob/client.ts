@@ -282,8 +282,9 @@ export class MYOBClient extends BaseIntegrationClient {
         contact.CompanyName ||
         `${contact.FirstName || ""} ${contact.LastName || ""}`.trim() ||
         contact.DisplayID,
-      email: contact.Addresses?.[0]?.Email || undefined,
-      phone: contact.Addresses?.[0]?.Phone1 || undefined,
+      // The first that is filled in: a customer can have five addresses.
+      email: contact.Addresses?.find(({ Email }) => Email)?.Email || undefined,
+      phone: contact.Addresses?.find(({ Phone1 }) => Phone1)?.Phone1 || undefined,
       address: this.formatAddress(contact),
       rawData: contact as unknown as Record<string, unknown>,
     }));
@@ -366,17 +367,11 @@ export class MYOBClient extends BaseIntegrationClient {
   }
 
   private formatAddress(contact: MYOBContact): string | undefined {
-    const address = contact.Addresses?.[0];
-    if (!address) return undefined;
-
-    const parts = [
-      address.Street,
-      address.City,
-      address.State,
-      address.PostCode,
-    ].filter(Boolean);
-
-    return parts.length > 0 ? parts.join(", ") : undefined;
+    for (const { Street, City, State, PostCode } of contact.Addresses ?? []) {
+      const parts = [Street, City, State, PostCode].filter(Boolean);
+      if (parts.length > 0) return parts.join(", ");
+    }
+    return undefined;
   }
 
   private mapJobStatus(job: MYOBJob): string {

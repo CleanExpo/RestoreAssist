@@ -288,3 +288,51 @@ describe("Xero", () => {
     await expect(client.fetchClients()).rejects.toThrow("2 of 3");
   });
 });
+
+/** Each system lists the kinds of detail that are empty too. */
+describe("how a customer can be reached", () => {
+  const xero = async (contact: object) => {
+    const { client } = answering(new XeroClient("i"), () => ({
+      Contacts: [{ ContactID: "a", Name: "A", IsCustomer: true, ...contact }],
+    }));
+    return (await client.fetchClients())[0];
+  };
+  const blank = (PhoneType: string) => ({ PhoneType, PhoneNumber: "", PhoneAreaCode: "", PhoneCountryCode: "" });
+
+  it.each([
+    ["the mobile when the usual number is empty", [blank("DDI"), blank("DEFAULT"), blank("FAX"), { PhoneType: "MOBILE", PhoneNumber: "0400 000 000" }], "0400 000 000"],
+    ["the area code with the number", [{ PhoneType: "DEFAULT", PhoneAreaCode: "02", PhoneNumber: "5550 0000" }], "02 5550 0000"],
+    ["the country code too", [{ PhoneType: "DEFAULT", PhoneCountryCode: "61", PhoneAreaCode: "02", PhoneNumber: "5550 0000" }], "+61 2 5550 0000"],
+    ["none when all are empty", [blank("DEFAULT"), blank("MOBILE")], undefined],
+    ["no fax", [{ PhoneType: "FAX", PhoneNumber: "1" }], undefined],
+  ])("takes from Xero %s", async (_, Phones, phone) => {
+    expect((await xero({ Phones })).phone).toBe(phone);
+  });
+
+  it("takes from Xero the street when the postal address is empty", async () => {
+    const Addresses = [
+      { AddressType: "POBOX", AddressLine1: "", City: "" },
+      { AddressType: "STREET", AddressLine1: "1 Test Street", City: "Testville" },
+    ];
+    expect((await xero({ Addresses })).address).toBe("1 Test Street, Testville");
+  });
+
+  it("takes from MYOB the first of each that is filled in", async () => {
+    const { client } = answering(new MYOBClient("i"), () => ({
+      Items: [{ UID: "a", CompanyName: "A", Addresses: [{ Location: 1, Email: "a@example.test" }, { Location: 2, Phone1: "1", Street: "1 Test Street" }] }],
+    }));
+    expect((await client.fetchClients())[0]).toMatchObject({ email: "a@example.test", phone: "1", address: "1 Test Street" });
+  });
+
+  it("takes from QuickBooks the mobile when there is no other number", async () => {
+    const { client } = answering(new QuickBooksClient("i"), () => ({
+      QueryResponse: { Customer: [{ Id: "1", GivenName: "Sam", Mobile: { FreeFormNumber: "2" } }] },
+    }));
+    expect((await client.fetchClients())[0]).toMatchObject({ name: "Sam", phone: "2" });
+  });
+
+  it("puts no word for nothing in a ServiceM8 name", async () => {
+    const { client } = answering(new ServiceM8Client("i"), () => [{ uuid: "a", last: "Test" }]);
+    expect((await client.fetchClients())[0].name).toBe("Test");
+  });
+});

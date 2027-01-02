@@ -92,6 +92,8 @@ interface XeroContact {
   Phones?: Array<{
     PhoneType: string;
     PhoneNumber?: string;
+    PhoneAreaCode?: string;
+    PhoneCountryCode?: string;
   }>;
   Addresses?: Array<{
     AddressType: string;
@@ -710,27 +712,32 @@ export class XeroClient extends BaseIntegrationClient {
   }
 
   private getPhoneNumber(contact: XeroContact): string | undefined {
+    // Xero lists every kind, the empty ones too.
     const phone = contact.Phones?.find(
-      (p) => p.PhoneType === "DEFAULT" || p.PhoneType === "MOBILE",
+      (p) => (p.PhoneType === "DEFAULT" || p.PhoneType === "MOBILE") && p.PhoneNumber?.trim(),
     );
-    return phone?.PhoneNumber || undefined;
+    if (!phone) return undefined;
+    // It keeps the codes apart from the number, which is no use without them.
+    const country = phone.PhoneCountryCode?.replace(/\D/g, "");
+    const area = phone.PhoneAreaCode?.trim();
+    return [country && `+${country}`, country ? area?.replace(/^0/, "") : area, phone.PhoneNumber?.trim()]
+      .filter(Boolean)
+      .join(" ");
   }
 
   private formatAddress(contact: XeroContact): string | undefined {
-    const address = contact.Addresses?.find(
-      (a) => a.AddressType === "POBOX" || a.AddressType === "STREET",
-    );
-    if (!address) return undefined;
-
-    const parts = [
-      address.AddressLine1,
-      address.AddressLine2,
-      address.City,
-      address.Region,
-      address.PostalCode,
-    ].filter(Boolean);
-
-    return parts.length > 0 ? parts.join(", ") : undefined;
+    for (const address of contact.Addresses ?? []) {
+      if (address.AddressType !== "POBOX" && address.AddressType !== "STREET") continue;
+      const parts = [
+        address.AddressLine1,
+        address.AddressLine2,
+        address.City,
+        address.Region,
+        address.PostalCode,
+      ].filter((part) => part?.trim());
+      if (parts.length > 0) return parts.join(", ");
+    }
+    return undefined;
   }
 
   private mapInvoiceStatus(status: string): string {

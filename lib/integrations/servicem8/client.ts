@@ -144,7 +144,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
     );
     return this.each(clients, "clients").map((client) => ({
       externalId: client.uuid,
-      name: client.company_name || `${client.first} ${client.last}`.trim(),
+      name: client.company_name || [client.first, client.last].filter(Boolean).join(" "),
       email: client.email || undefined,
       phone: client.phone || client.mobile || undefined,
       address: this.formatAddress(client),

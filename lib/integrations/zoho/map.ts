@@ -357,5 +357,5 @@ export const ZOHO_MODULE_FIELDS: Record<ZohoModule, string> = {
     "id,Account_Name,Phone,Billing_Street,Billing_City,Billing_State,Billing_Code,Billing_Country",
   Deals: "id,Deal_Name,Stage,Description,Account_Name,Contact_Name",
   Leads:
-    "id,First_Name,Last_Name,Full_Name,Company,Email,Phone,Lead_Status,Street,City,State,Zip_Code,Country,Description",
+    "id,First_Name,Last_Name,Full_Name,Company,Email,Phone,Mobile,Lead_Status,Street,City,State,Zip_Code,Country,Description",
 };

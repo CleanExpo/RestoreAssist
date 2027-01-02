@@ -105,7 +105,7 @@ function leadCustomer(job: ExternalJobData): ExternalClientData | null {
     externalId: job.externalId,
     name: leadName(job.rawData) ?? email ?? job.title,
     email,
-    phone: text(job.rawData?.Phone),
+    phone: text(job.rawData?.Phone) ?? text(job.rawData?.Mobile),
     address: job.address,
     rawData: job.rawData,
   };

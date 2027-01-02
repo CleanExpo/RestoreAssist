@@ -31,6 +31,9 @@ interface QuickBooksCustomer {
   PrimaryPhone?: {
     FreeFormNumber: string;
   };
+  Mobile?: {
+    FreeFormNumber: string;
+  };
   BillAddr?: {
     Line1?: string;
     Line2?: string;
@@ -240,9 +243,10 @@ export class QuickBooksClient extends BaseIntegrationClient {
       name:
         customer.DisplayName ||
         customer.CompanyName ||
-        `${customer.GivenName} ${customer.FamilyName}`.trim(),
+        [customer.GivenName, customer.FamilyName].filter(Boolean).join(" "),
       email: customer.PrimaryEmailAddr?.Address || undefined,
-      phone: customer.PrimaryPhone?.FreeFormNumber || undefined,
+      phone:
+        customer.PrimaryPhone?.FreeFormNumber || customer.Mobile?.FreeFormNumber || undefined,
       address: this.formatAddress(customer),
       rawData: customer as unknown as Record<string, unknown>,
     }));
