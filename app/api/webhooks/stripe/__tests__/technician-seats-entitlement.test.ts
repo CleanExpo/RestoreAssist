@@ -11,10 +11,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type Stripe from "stripe";
 
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+// Stripe still says what the event said.
+const retrieve = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/stripe", () => ({ stripe: { subscriptions: { retrieve } } }));
 vi.mock("@/lib/prisma", () => ({
   // No row yet: a first purchase.
-  prisma: { featureEntitlement: { upsert: vi.fn(), findUnique: async () => null } },
+  prisma: { featureEntitlement: { upsert: vi.fn(), createMany: vi.fn(async () => ({ count: 1 })), findUnique: async () => null } },
 }));
 
 import { prisma } from "@/lib/prisma";
@@ -25,6 +27,10 @@ const mockUpsert = (
     featureEntitlement: { upsert: ReturnType<typeof vi.fn> };
   }
 ).featureEntitlement.upsert;
+
+const mockCreateMany = (
+  prisma as unknown as { featureEntitlement: { createMany: ReturnType<typeof vi.fn> } }
+).featureEntitlement.createMany;
 
 function makeSubscription(
   subscriptionType: string,
@@ -53,27 +59,19 @@ beforeEach(() => {
 
 describe("handleRecurringAddonSubscription — TECHNICIAN_SEATS seat count (RA-6920 B6)", () => {
   it("persists the purchased seat count on the entitlement", async () => {
-    const handled = await handleRecurringAddonSubscription(
-      makeSubscription("technician_seats_addon", 5),
-    );
-
-    expect(handled).toBe(true);
-    const arg = mockUpsert.mock.calls[0][0];
-    expect(arg.where.workspaceId_sku).toEqual({
-      workspaceId: "ws_9",
-      sku: "TECHNICIAN_SEATS",
-    });
-    expect(arg.create.seats).toBe(5);
-    expect(arg.update.seats).toBe(5);
-    expect(arg.create.active).toBe(true);
+    const event = makeSubscription("technician_seats_addon", 5);
+    retrieve.mockResolvedValue(event);
+    expect(await handleRecurringAddonSubscription(event)).toBe(true);
+    expect(mockCreateMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ workspaceId: "ws_9", sku: "TECHNICIAN_SEATS", seats: 5, active: true }),
+    ]);
   });
 
   it("defaults seats to 1 when the subscription item omits a quantity", async () => {
-    await handleRecurringAddonSubscription(
-      makeSubscription("technician_seats_addon", undefined),
-    );
-    const arg = mockUpsert.mock.calls[0][0];
-    expect(arg.update.seats).toBe(1);
+    const event = makeSubscription("technician_seats_addon", undefined);
+    retrieve.mockResolvedValue(event);
+    await handleRecurringAddonSubscription(event);
+    expect(mockCreateMany.mock.calls[0][0].data[0].seats).toBe(1);
   });
 
   it("leaves seats undefined for a flat add-on (FLOORPLAN_UNDERLAY)", async () => {

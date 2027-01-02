@@ -54,6 +54,7 @@ vi.mock("@/lib/workspace/provision", () => ({
 vi.mock("@/lib/billing/fulfill-recurring-addon", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   syncRecurringAddonsFromStripe: vi.fn(async () => undefined),
+  hasOpenSeatSubscription: async () => false,
 }));
 
 vi.mock("@/lib/billing/technician-seats", async (importOriginal) => ({

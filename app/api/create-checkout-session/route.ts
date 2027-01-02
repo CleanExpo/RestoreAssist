@@ -1,3 +1,4 @@
+import { stripeCustomerFor } from "@/lib/billing/stripe-customer";
 import { refuseNonOwner } from "@/lib/billing/require-billing-owner";
 import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
 import {
@@ -254,21 +255,11 @@ export async function POST(request: NextRequest) {
       // If no Stripe customer ID exists, create one
       if (!customerId) {
         try {
-          const stripeCustomer = await stripe.customers.create({
+          customerId = await stripeCustomerFor(userId, {
             email: session.user.email!,
             name: session.user.name || undefined,
             preferred_locales: [preferredLocale],
             address: { country: billingCountry },
-            metadata: {
-              userId: userId,
-            },
-          });
-          customerId = stripeCustomer.id;
-
-          // Update user with Stripe customer ID
-          await prisma.user.update({
-            where: { id: userId },
-            data: { stripeCustomerId: customerId },
           });
         } catch (stripeError) {
           return apiError(request, {

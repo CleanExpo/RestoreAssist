@@ -11,6 +11,7 @@ import TrialFeedbackPage from "@/app/trial-feedback/page";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 import { applyRecurringAddonSubscription } from "@/lib/billing/fulfill-recurring-addon";
+import { stripeCustomerFor } from "@/lib/billing/stripe-customer";
 import { oneSeatOrderAtATime } from "@/lib/billing/seat-order-hold";
 import {
   TechnicianSeatLimitReached,
@@ -37,7 +38,9 @@ import { lockBusiness, lockUser, trialKey, trialRecords } from "../records";
 /** The ordinary trial reminder, kept here instead of being sent. */
 const ordinary = vi.hoisted(() => vi.fn());
 // No seat subscription but the one a test sends. It needs no Stripe key.
-vi.mock("@/lib/stripe", () => ({ stripe: { subscriptions: { list: async () => ({ data: [] }) } } }));
+const retrieve = vi.hoisted(() => vi.fn());
+const createCustomer = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/stripe", () => ({ stripe: { customers: { create: createCustomer }, subscriptions: { retrieve, list: async () => ({ data: [] }) } } }));
 vi.mock("@/lib/email", async (original) => ({
   ...(await original<typeof import("@/lib/email")>()),
   sendTrialExpiringEmail: ordinary,
@@ -1862,14 +1865,17 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await closeNow(b)).toMatchObject({ ok: true });
     await takesPlan(b.owner.id);
     if (!row) await prisma.featureEntitlement.deleteMany({ where: { workspaceId: b.workspace.id } });
-    const event = (status: string) =>
-      ({
+    const event = (status: string) => {
+      const now = {
         id: `sub_try_${b.owner.id}`,
         status,
         customer: "cus_x",
         metadata: { type: "technician_seats_addon", workspaceId: b.workspace.id },
         items: { data: [{ price: { id: "price_x" }, quantity: 1 }] },
-      }) as unknown as Stripe.Subscription;
+      } as unknown as Stripe.Subscription;
+      retrieve.mockResolvedValue(now);
+      return now;
+    };
     for (const status of ["incomplete", "past_due", "unpaid", "incomplete_expired"]) {
       await applyRecurringAddonSubscription(event(status));
       await owes(b.org.id, 1);
@@ -2085,6 +2091,32 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       })));
     expect(answers).toEqual(owners.map(() => 1));
   }, 30_000);
+
+  it("asks for no seat when the invite already fits, free or paid", async () => {
+    const trial = await business({ endsIn: 20 });
+    // Seats they pay for stay on the row while a trial gives them every seat.
+    await prisma.featureEntitlement.updateMany({
+      where: { workspaceId: trial.workspace.id, sku: AddonSku.TECHNICIAN_SEATS },
+      data: { active: true, seats: 1, stripePriceId: "price_x", stripeSubscriptionId: `sub_f_${trial.owner.id}` },
+    });
+    await technicians(trial.org.id, 1);
+    expect(await technicianSeatUsage(prisma, trial.org.id)).toMatchObject({ unlimited: true, used: 1, purchased: 1, buyForInvite: 0 });
+  });
+
+  it("gives one buyer one Stripe customer, however many purchases start at once", async () => {
+    const b = await business({ endsIn: -1 });
+    await prisma.user.update({ where: { id: b.owner.id }, data: { stripeCustomerId: null } });
+    let made = 0;
+    createCustomer.mockImplementation(async () => {
+      const id = `cus_${S}_${(made += 1)}`;
+      await new Promise((resolve) => setTimeout(resolve, 50)); // all have looked by now
+      return { id };
+    });
+    const used = await Promise.all([1, 2, 3].map(() => stripeCustomerFor(b.owner.id, { email: "x@test.local" })));
+    expect(made).toBeGreaterThan(1);
+    expect(new Set(used).size).toBe(1);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).stripeCustomerId).toBe(used[0]);
+  });
 
   it("does not sell one seat twice to an owner of two businesses, even at the same moment", async () => {
     const b = await business({ endsIn: -1 });

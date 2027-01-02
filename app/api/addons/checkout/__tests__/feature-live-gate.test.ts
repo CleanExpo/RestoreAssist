@@ -38,7 +38,7 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    user: { findUnique: vi.fn(), update: vi.fn() },
+    user: { findUnique: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
     featureEntitlement: { findUnique: vi.fn(async () => null) },
     // No Founding Trial grant is being checked for this workspace.
     workspace: { findMany: async () => [] },
@@ -102,7 +102,7 @@ describe("POST /api/addons/checkout — a pack that cannot work is not sold (RA-
     expect(body.error?.code).toBe("FEATURE_UNAVAILABLE");
     expect(stripeMock.customers.create).not.toHaveBeenCalled();
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("still sells a pack whose feature is live", async () => {

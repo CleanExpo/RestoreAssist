@@ -41,8 +41,13 @@ import {
   CHECKOUT_NO_WORKSPACE_MESSAGE,
   addonCheckoutHasWorkspace,
 } from "@/lib/billing/addon-checkout-workspace";
-import { syncRecurringAddonsFromStripe } from "@/lib/billing/fulfill-recurring-addon";
+import {
+  applyRecurringAddonSubscription,
+  hasOpenSeatSubscription,
+  syncRecurringAddonsFromStripe,
+} from "@/lib/billing/fulfill-recurring-addon";
 import { ensureWorkspaceForUser } from "@/lib/workspace/provision";
+import { stripeCustomerFor } from "@/lib/billing/stripe-customer";
 import { reportError } from "@/lib/observability";
 import { track } from "@/lib/analytics/track";
 
@@ -197,6 +202,18 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      const expectedUsed = parsedBody.expectedUsed;
+      if (
+        expectedUsed !== undefined &&
+        !(typeof expectedUsed === "number" && Number.isSafeInteger(expectedUsed) && expectedUsed >= 0)
+      ) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Expected seats in use must be a whole number of 0 or more",
+          status: 400,
+        });
+      }
+
       // RA-6920 B0 — recurring subscription add-ons (floor-plan underlay and,
       // in later phases, SERVICE_CRM / VOICE / BOOKKEEPING / PAYMENTS) are
       // data-driven via the registry. A registry hit is priced inline below in
@@ -298,24 +315,10 @@ export async function POST(request: NextRequest) {
       // The buyer's Stripe customer, created only once nothing is left to refuse.
       const ensureCustomer = async (): Promise<string | NextResponse> => {
         try {
-          // Read again: another order may have created it since the check above.
-          const latest = await prisma.user.findUnique({
-            where: { id: userId },
-            select: { stripeCustomerId: true },
-          });
-          if (latest?.stripeCustomerId) return latest.stripeCustomerId;
-          const stripeCustomer = await stripe.customers.create({
+          return await stripeCustomerFor(userId, {
             email: session.user.email!,
             name: session.user.name || undefined,
-            metadata: {
-              userId: userId,
-            },
           });
-          await prisma.user.update({
-            where: { id: userId },
-            data: { stripeCustomerId: stripeCustomer.id },
-          });
-          return stripeCustomer.id;
         } catch (stripeError) {
           return fromException(request, stripeError, {
             stage: "stripe-customer-create",
@@ -390,6 +393,14 @@ export async function POST(request: NextRequest) {
             });
           }
         }
+        if (recurringAddon.perSeat && !user.organizationId) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message:
+              "Technician seats belong to a business, and this account has none yet. Nothing was charged.",
+            status: 409,
+          });
+        }
         const workspaceId = workspace.id;
 
         // Everything from here on counts, charges or opens a link, so seats do it
@@ -414,7 +425,7 @@ export async function POST(request: NextRequest) {
             const agrees =
               usage.purchased === held &&
               (expectedSeats === undefined || expectedSeats === held) &&
-              (parsedBody.expectedUsed === undefined || parsedBody.expectedUsed === usage.used) &&
+              (expectedUsed === undefined || expectedUsed === usage.used) &&
               add > 0 &&
               held + add === seatTotal;
             return agrees ? add : null;
@@ -425,6 +436,14 @@ export async function POST(request: NextRequest) {
               message:
                 "Your team or your seats changed since this page was loaded. Nothing was charged. Check the number of seats, then try again.",
               status: 409,
+            });
+
+          const seatsUnsettled = () =>
+            apiError(request, {
+              code: "PAYMENT_REQUIRED",
+              message:
+                "Your technician seat subscription has an unpaid invoice. Update your payment details in Subscription settings, then add seats.",
+              status: 402,
             });
 
           // J-09: one seat subscription per business. The entitlement row holds
@@ -464,12 +483,7 @@ export async function POST(request: NextRequest) {
                   seatSubscription.status === "canceled" ||
                   seatSubscription.status === "incomplete_expired";
                 if (!live && !finished) {
-                  return apiError(request, {
-                    code: "PAYMENT_REQUIRED",
-                    message:
-                      "Your technician seat subscription has an unpaid invoice. Update your payment details in Subscription settings, then add seats.",
-                    status: 402,
-                  });
+                  return seatsUnsettled();
                 }
                 const item = seatSubscription.items.data[0];
                 if (live && !item)
@@ -484,7 +498,10 @@ export async function POST(request: NextRequest) {
                       ? createHash("sha256").update(requestKey.key).digest("hex")
                       : null;
                   if (orderName && seatSubscription.metadata?.lastSeatOrder === orderName) {
-                    return NextResponse.json({ updated: true, seats: current });
+                    return NextResponse.json(
+                      { updated: true, seats: current },
+                      { headers: { "Idempotent-Replayed": "true" } },
+                    );
                   }
                   // RA-8271: a repeated press (its first reply lost, sent again
                   // with a new Idempotency-Key) still carries the count the buyer
@@ -525,18 +542,10 @@ export async function POST(request: NextRequest) {
                   // write it now so the new seat is usable without waiting for it.
                   // Stripe has already moved the money, so a failure here must not
                   // answer as retryable: a retry would buy another seat. The webhook
-                  // and the reconcile job heal the row.
+                  // and the reconcile job heal the row. The shared writer asks Stripe
+                  // again, so a newer count is never replaced by this order's.
                   try {
-                    // RA-8029: only while the row still holds the subscription
-                    // that was raised; another one's seat count is not ours.
-                    await prisma.featureEntitlement.updateMany({
-                      where: {
-                        workspaceId,
-                        sku: recurringAddon.sku,
-                        stripeSubscriptionId: seatSubscription.id,
-                      },
-                      data: { seats },
-                    });
+                    await applyRecurringAddonSubscription(seatSubscription);
                   } catch (localWriteError) {
                     reportError(localWriteError, {
                       route: "/api/addons/checkout",
@@ -576,6 +585,8 @@ export async function POST(request: NextRequest) {
             // Two open seat sessions could both complete and bill two
             // subscriptions, and this flow sends owners back and forth to Stripe.
             if (recurringAddon.perSeat) {
+              // A later order may have opened the link this would close.
+              await hold?.renew();
               const open = await stripe.checkout.sessions.list({
                 customer: customerId,
                 status: "open",
@@ -589,6 +600,8 @@ export async function POST(request: NextRequest) {
               // One paid since the count was read is in neither list. No other link
               // can be paid now, so this count is the one the order is made against.
               await syncRecurringAddonsFromStripe(customerId);
+              // One that is unpaid counts as no seats, but it can still charge.
+              if (await hasOpenSeatSubscription(customerId, workspaceId)) return seatsUnsettled();
               if ((await agreedOrder(0)) !== quantity) return orderChanged();
               await hold?.renew();
             }

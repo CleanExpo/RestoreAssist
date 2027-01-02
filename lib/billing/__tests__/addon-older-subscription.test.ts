@@ -32,6 +32,7 @@ const db = vi.hoisted(() => ({
     findUnique: vi.fn(),
     upsert: vi.fn(),
     create: vi.fn(),
+    createMany: vi.fn(),
     updateMany: vi.fn(),
   },
 }));
@@ -43,6 +44,7 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeApi }));
 
 import {
   applyRecurringAddonSubscription,
+  hasOpenSeatSubscription,
   fulfillRecurringAddonFromSession,
   syncRecurringAddonsFromStripe,
 } from "../fulfill-recurring-addon";
@@ -157,6 +159,11 @@ beforeEach(() => {
       return { count: 1 };
     },
   );
+  fe.createMany.mockImplementation(async (a: { data: Row[] }) => {
+    if (db.row) return { count: 0 };
+    insert(a.data[0]);
+    return { count: 1 };
+  });
   fe.create.mockImplementation(async (a: { data: Row }) => insert(a.data));
   // Prisma: update when the whole filter matches, otherwise insert.
   fe.upsert.mockImplementation(
@@ -289,7 +296,7 @@ describe("a paid subscription still takes the row", () => {
     });
   });
 
-  it("after a cancellation, and from the free trial seat, without asking Stripe", async () => {
+  it("after a cancellation, and from the free trial seat", async () => {
     db.row = rowOn("sub_old", { active: false });
     await applyRecurringAddonSubscription(sub("sub_new", "active", 200));
     expect(db.row).toMatchObject({
@@ -302,6 +309,8 @@ describe("a paid subscription still takes the row", () => {
       active: false,
       stripePriceId: TRIAL_SEAT_PRICE_ID,
     });
+    expect(stripeApi.subscriptions.retrieve).not.toHaveBeenCalled();
+    stripeHolds(sub("sub_seat", "active", 200, "TECHNICIAN_SEATS"));
     await applyRecurringAddonSubscription(
       sub("sub_seat", "active", 200, "TECHNICIAN_SEATS"),
     );
@@ -309,7 +318,6 @@ describe("a paid subscription still takes the row", () => {
       active: true,
       stripeSubscriptionId: "sub_seat",
     });
-    expect(stripeApi.subscriptions.retrieve).not.toHaveBeenCalled();
   });
 });
 
@@ -412,6 +420,10 @@ describe("when the subscription holding the row ends and another is still paid f
       sub("sub_older", "active", 100, "TECHNICIAN_SEATS"),
       sub("sub_mid", "trialing", 150, "TECHNICIAN_SEATS"),
       sub("sub_other_pack", "active", 180),
+    );
+    stripeHolds(
+      sub("sub_new", "canceled", 200, "TECHNICIAN_SEATS"),
+      sub("sub_mid", "trialing", 150, "TECHNICIAN_SEATS"),
     );
     await applyRecurringAddonSubscription(
       sub("sub_new", "canceled", 200, "TECHNICIAN_SEATS"),
@@ -555,9 +567,38 @@ describe("a seat count that arrives late", () => {
     expect(db.row?.seats).toBe(6);
   });
 
-  it("leaves the ending to its own event", async () => {
-    stripeHolds(seats(1, "canceled"));
-    await applyRecurringAddonSubscription(seats(1));
-    expect(db.row).toMatchObject({ active: true, seats: 3 });
+  it("does not bring cancelled seats back", async () => {
+    stripeHolds(seats(3, "canceled"));
+    await applyRecurringAddonSubscription(seats(3, "canceled"));
+    await applyRecurringAddonSubscription(seats(3));
+    expect(db.history).not.toContain(true);
+    expect(db.row?.active).toBe(false);
+  });
+
+  it("does not switch off seats paid for since the list was read, and counts only running ones", async () => {
+    stripeHolds(seats(3));
+    stripeApi.subscriptions.list.mockResolvedValue({ data: [seats(3, "past_due")] });
+    expect(await syncRecurringAddonsFromStripe("cus_1")).toEqual({ examined: 1, granted: 1 });
+    expect(db.history).not.toContain(false);
+
+    stripeHolds(seats(3, "canceled"));
+    stripeApi.subscriptions.list.mockResolvedValue({ data: [seats(1)] });
+    expect(await syncRecurringAddonsFromStripe("cus_1")).toEqual({ examined: 1, granted: 0 });
+    expect(db.row?.active).toBe(false);
+  });
+
+  it("hands over to the other one paid for, though the list still shows the ended one running", async () => {
+    const older = sub("sub_older", "active", 50, "TECHNICIAN_SEATS");
+    stripeHolds(seats(3, "canceled"), older);
+    stripeApi.subscriptions.list.mockResolvedValue({ data: [seats(3), older] });
+    await applyRecurringAddonSubscription(seats(3, "canceled"));
+    expect(db.row).toMatchObject({ active: true, stripeSubscriptionId: "sub_older" });
+  });
+
+  it("finds a seat subscription that can still charge, paid or not", async () => {
+    for (const [status, open] of [["incomplete", true], ["past_due", true], ["active", true], ["canceled", false], ["incomplete_expired", false]] as const) {
+      stripeApi.subscriptions.list.mockResolvedValue({ data: [seats(1, status), sub("sub_books", "active", 100)] });
+      expect(await hasOpenSeatSubscription("cus_1", "ws")).toBe(open);
+    }
   });
 });

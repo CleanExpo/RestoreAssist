@@ -44,7 +44,7 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    user: { findUnique: vi.fn(), update: vi.fn() },
+    user: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     workspace: { findMany: vi.fn(async () => []) },
   },
 }));
@@ -225,7 +225,7 @@ describe("POST /api/create-checkout-session", () => {
       organization: { country: "AU" },
     } as never);
     stripeMock.customers.create.mockResolvedValue({ id: "cus_new" });
-    vi.mocked(prisma.user.update).mockResolvedValue({} as never);
+    vi.mocked(prisma.user.updateMany).mockResolvedValue({ count: 1 });
     const res = await POST(makeRequest({ plan: "monthly" }));
     expect(res.status).toBe(200);
     expect(stripeMock.customers.create).toHaveBeenCalledWith(

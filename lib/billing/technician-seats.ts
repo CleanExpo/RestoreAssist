@@ -203,8 +203,11 @@ async function readSeats(
   /** How many seats an order is for. `requested` is how many more the owner wants. */
   const order = (requested: number, addingTechnician: boolean): number => {
     // For an invite, enough that the invite is then let in, whoever was here without
-    // a seat before; none when it already fits.
-    if (addingTechnician) return Math.max(0, used + requested - purchased);
+    // a seat before; none when it already fits, by the same test as letting it in.
+    if (addingTechnician) {
+      const fits = unlimited || used + requested <= purchased + free;
+      return fits ? 0 : used + requested - purchased;
+    }
     // Seats are being paid for: top up to everyone here, or one more.
     if (row?.active) {
       return Math.max(requested, closed ? used - purchased : 0);
