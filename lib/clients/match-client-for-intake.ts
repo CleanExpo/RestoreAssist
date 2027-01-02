@@ -67,7 +67,7 @@ export function usableClient(client: Placed, scope: ClientMatchScope): boolean {
 
 // Compare literally so underscores and percent signs in email addresses
 // never act as wildcards.
-async function clientsByEmail(
+export async function clientsByEmail(
   tx: Prisma.TransactionClient,
   userId: string,
   spellings: string[],

@@ -17,7 +17,8 @@ vi.mock("@/lib/prisma", () => ({ prisma: {
   $transaction: mocks.transaction,
   user: { findUnique: mocks.user },
   $executeRaw: async () => 0,
-    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
+    $queryRaw: async (...args: unknown[]) => [await mocks.clientFind(...args)].filter(Boolean),
+    client: { createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
   report: { create: mocks.create, findFirst: mocks.reportFind, update: mocks.reportUpdate },
   inspection: { findFirst: mocks.inspectionFind, updateMany: mocks.inspectionUpdate },
   idempotencyRecord: { updateMany: mocks.idemComplete, findUnique: mocks.idemFind },
@@ -62,11 +63,9 @@ beforeEach(() => {
     report: { create: mocks.create, findUnique: mocks.reportFind, update: mocks.reportUpdate }, inspection: { updateMany: mocks.inspectionUpdate },
     $executeRaw: async () => 0,
     // Held, and as it is by then.
-    $queryRaw: async () => [await mocks.clientFind()].filter(Boolean),
+    $queryRaw: async (...args: unknown[]) => [await mocks.clientFind(...args)].filter(Boolean),
     client: {
-      findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean),
-      findFirst: mocks.clientFind,
-      create: mocks.clientCreate,
+      createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })],
       updateMany: mocks.clientUpdate,
     },
     idempotencyRecord: { updateMany: mocks.idemComplete },
@@ -151,10 +150,10 @@ describe("truthful initial-entry metadata", () => {
   });
   it("looks an existing client up by email only, never by name (WP-02)", async () => {
     await saved({ clientContactDetails: "Contact known@example.test" });
-    const where = mocks.clientFind.mock.calls[0][0].where;
-    expect(where.OR).toBeUndefined();
-    expect(where.name).toBeUndefined();
-    expect(where.email).toEqual({ equals: "known@example.test", mode: "insensitive" });
+    const [query, ...values] = mocks.clientFind.mock.calls[0];
+    expect(query.join("?")).toMatch(/"email"/);
+    expect(query.join("?")).not.toMatch(/"name"/);
+    expect(values).toEqual(["synthetic-owner", ["known@example.test"]]);
     expect(mocks.clientCreate.mock.calls[0][0].data.email).toBe("known@example.test");
   });
   it("links a client matched by email and never rewrites its email or address (WP-02)", async () => {
@@ -266,7 +265,8 @@ describe("truthful initial-entry metadata", () => {
       const tx = {
         report: { create: async () => { pendingReports++; return { id: "synthetic-report" }; } },
         $executeRaw: async () => 0,
-    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
+    $queryRaw: async (...args: unknown[]) => [await mocks.clientFind(...args)].filter(Boolean),
+    client: { createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
         inspection: { updateMany: mocks.inspectionUpdate },
         idempotencyRecord: { updateMany: mocks.idemComplete },
       };

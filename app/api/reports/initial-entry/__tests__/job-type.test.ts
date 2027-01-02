@@ -23,7 +23,8 @@ vi.mock("@/lib/prisma", () => ({ prisma: {
   $transaction: mocks.transaction,
   user: { findUnique: mocks.user },
   $executeRaw: async () => 0,
-    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
+    $queryRaw: async (...args: unknown[]) => [await mocks.clientFind(...args)].filter(Boolean),
+    client: { createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
   report: { create: mocks.create, findFirst: mocks.reportFind },
   inspection: { findFirst: mocks.inspectionFind, updateMany: mocks.inspectionUpdate },
   idempotencyRecord: { updateMany: mocks.idemComplete, findUnique: mocks.idemFind },
@@ -89,7 +90,8 @@ beforeEach(() => {
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
     report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate },
     $executeRaw: async () => 0,
-    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
+    $queryRaw: async (...args: unknown[]) => [await mocks.clientFind(...args)].filter(Boolean),
+    client: { createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
   mocks.idemComplete.mockResolvedValue({ count: 1 });

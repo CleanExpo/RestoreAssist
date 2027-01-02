@@ -157,6 +157,33 @@ describe.skipIf(!HAS_DB)("client matching for a new report (WP-02)", () => {
     });
   });
 
+  it("finds a client whose email was saved with a space after it", async () => {
+    const made = await prisma.client.create({ data: { userId, name: "Lee Ray", email: `${S}-sp@test.local ` } });
+    expect(await run({ name: "Lee Ray", email: `${S}-sp@test.local`, phone: null, address: "" })).toEqual({
+      clientId: made.id,
+    });
+  });
+
+  it("saves the report when a sample client holds the email", async () => {
+    await prisma.client.create({ data: { userId, name: "Sample", email: `${S}-demo@test.local`, isSample: true } });
+    expect(await run({ name: "Sample", email: `${S}-demo@test.local`, phone: null, address: "" })).toMatchObject({
+      clientId: null,
+      warning: expect.stringMatching(/sample client/),
+    });
+  });
+
+  it("never gives a job's report to somebody other than the job's client", async () => {
+    const before = await prisma.client.count({ where: { userId } });
+    const ask = (name: string, email: string) => run({ name, email, phone: null, address: "", jobClientId: firstId });
+    expect(await ask("New Person", `${S}-new@test.local`)).toMatchObject({
+      clientId: null,
+      warning: expect.stringMatching(/different client/),
+    });
+    expect(await ask("Test Owner", `${S}-b@test.local`)).toMatchObject({ clientId: null });
+    expect(await ask("Test Owner", `${S}-a@test.local`)).toEqual({ clientId: firstId });
+    expect(await prisma.client.count({ where: { userId } })).toBe(before);
+  });
+
   it("a name match with no email never links to the existing client", async () => {
     const r = await run({
       name: "Test Owner",

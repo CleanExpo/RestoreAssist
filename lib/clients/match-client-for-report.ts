@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type { ClientMatchScope } from "@/lib/auth/assert-tenancy";
 import { lockClient, lockMailbox, mailboxOf, sameName } from "@/lib/clients/keep-client-details";
-import { storedSpellings, usableClient } from "@/lib/clients/match-client-for-intake";
+import { clientsByEmail, storedSpellings } from "@/lib/clients/match-client-for-intake";
 import { lowerPlainEmail } from "@/lib/validation/email";
 
 export interface ReportClientInput {
@@ -9,6 +9,8 @@ export interface ReportClientInput {
   email: string | null;
   phone: string | null;
   address: string;
+  /** The client of the job this report is for. Its invoice goes to them. */
+  jobClientId?: string | null;
 }
 
 export interface ReportClientMatch {
@@ -20,21 +22,6 @@ const unlinked = (why: string): ReportClientMatch => ({
   clientId: null,
   warning: `Report saved without a client link${why}`,
 });
-
-/** Every client with this mailbox, in capitals or not, however it was saved. */
-async function clientsAtMailbox(tx: Prisma.TransactionClient, userId: string, spellings: string[]) {
-  // The database would read "_" and "%" in an email as standing for any letters.
-  const saved = spellings.map((spelling) => ({
-    email: { equals: spelling.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const },
-  }));
-  const alike = await tx.client.findMany({
-    where: { userId, isSample: false, ...(saved.length === 1 ? saved[0] : { OR: saved }) },
-    select: { id: true, email: true, workspaceId: true, createdAt: true },
-    orderBy: { createdAt: "asc" },
-    take: 50,
-  });
-  return alike.filter((client) => spellings.includes(lowerPlainEmail(client.email)));
-}
 
 /**
  * Find or create the Client a new report belongs to.
@@ -63,27 +50,36 @@ export async function matchClientForReport(
   }
   await lockMailbox(tx, userId, input.email);
   const spellings = storedSpellings(input.email);
-  const existing = await clientsAtMailbox(tx, userId, spellings);
-  if (existing.length === 0) {
-    const created = await tx.client.create({
-      data: {
+  const { usable, blocked } = await clientsByEmail(tx, userId, spellings, scope);
+  if (blocked) {
+    return unlinked(": that email belongs to a client kept for another business or workspace.");
+  }
+  // Which of them this report is for is not ours to guess.
+  if (usable.length > 1) {
+    return unlinked(": more than one client has that email. Correct or remove the extra one in Clients.");
+  }
+  // One job has one customer: the report must not go to somebody else.
+  if (input.jobClientId && usable[0]?.id !== input.jobClientId) {
+    return unlinked(": the job it is for belongs to a different client. Check the client's name and email.");
+  }
+  if (usable.length === 0) {
+    // A sample client can hold the address. That must not stop the report.
+    const [created] = await tx.client.createManyAndReturn({
+      data: [{
         name,
         email: input.email,
         phone: input.phone || null,
         address: input.address.trim() || null,
         status: "ACTIVE",
         userId,
-      },
+      }],
+      skipDuplicates: true,
       select: { id: true },
     });
-    return { clientId: created.id };
+    return created
+      ? { clientId: created.id }
+      : unlinked(": that email is on a sample client. Change it or delete the sample in Clients.");
   }
-  const usable = existing.filter((client) => usableClient(client, scope));
-  if (usable.length === 0) {
-    return unlinked(": that email belongs to a client kept for another business or workspace.");
-  }
-  // Which of them this report is for is not ours to guess.
-  if (usable.length > 1) return unlinked(": more than one client has that email.");
   // As they are now, and until the report is saved.
   const held = await lockClient(tx, usable[0].id);
   if (!held || !spellings.includes(lowerPlainEmail(held.email))) {

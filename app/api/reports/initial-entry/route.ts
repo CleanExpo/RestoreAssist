@@ -28,7 +28,7 @@ import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
 import { resolveEffectivePricing } from "@/lib/pricing/effective-pricing";
 import { getEquipmentGroupById, getEquipmentPricingField } from "@/lib/equipment-matrix";
-import { extractEmailFromText, onlyEmailInText } from "@/lib/contact-email";
+import { extractEmailFromText, onlyEmailInText, phoneInText } from "@/lib/contact-email";
 
 class InspectionLinkConflictError extends Error {}
 
@@ -229,6 +229,7 @@ export async function POST(request: NextRequest) {
       // "Not yours" and "does not exist" are the same 404, so an id from
       // another tenant reveals nothing.
       let inspectionLinkWhere: Prisma.InspectionWhereInput | null = null;
+      let jobClientId: string | null = null;
       let inspectionLinkProperty: { propertyAddress: string; propertyPostcode: string } | null = null;
       if (data.inspectionId !== undefined && data.inspectionId !== null) {
         if (typeof data.inspectionId !== "string" || !data.inspectionId) {
@@ -249,7 +250,7 @@ export async function POST(request: NextRequest) {
         inspectionLinkWhere = write.data.inspectionManyWhere;
         const linkTarget = await prisma.inspection.findFirst({
           where: { AND: [inspectionLinkWhere, { userId, reportId: null }] },
-          select: { id: true, propertyAddress: true, propertyPostcode: true },
+          select: { id: true, clientId: true, propertyAddress: true, propertyPostcode: true },
         });
         if (!linkTarget ||
             linkTarget.propertyAddress.trim().toLowerCase() !== data.propertyAddress.trim().toLowerCase() ||
@@ -260,6 +261,7 @@ export async function POST(request: NextRequest) {
             status: 409,
           });
         }
+        jobClientId = linkTarget.clientId;
         inspectionLinkProperty = {
           propertyAddress: linkTarget.propertyAddress,
           propertyPostcode: linkTarget.propertyPostcode,
@@ -307,13 +309,7 @@ export async function POST(request: NextRequest) {
         // Two different addresses give none: the first may be an agent's.
         clientEmail = onlyEmailInText(contactDetails) ?? "";
         unclearEmail = !clientEmail && extractEmailFromText(contactDetails) !== null;
-        // Try to extract phone (look for phone patterns)
-        const phoneMatch = contactDetails.match(
-          /(\+?\d{1,3}[\s-]?)?\(?\d{2,4}\)?[\s-]?\d{1,4}[\s-]?\d{1,4}[\s-]?\d{1,9}/,
-        );
-        if (phoneMatch) {
-          clientPhone = phoneMatch[0].trim();
-        }
+        clientPhone = phoneInText(contactDetails) ?? "";
       }
 
       let clientLinkWarning: string | null = null;
@@ -600,6 +596,7 @@ export async function POST(request: NextRequest) {
             email: clientEmail || null,
             phone: clientPhone || null,
             address: data.propertyAddress,
+            jobClientId,
           });
           const linkedClientId = match.clientId;
           if (unclearEmail) {
@@ -613,7 +610,7 @@ export async function POST(request: NextRequest) {
             const linked = await tx.inspection.updateMany({
               where: { AND: [
                 inspectionLinkWhere,
-                { userId, reportId: null, ...inspectionLinkProperty },
+                { userId, reportId: null, clientId: jobClientId, ...inspectionLinkProperty },
               ] },
               data: { reportId: created.id },
             });
