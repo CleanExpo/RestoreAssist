@@ -200,7 +200,10 @@ export async function POST(request: NextRequest) {
         // of them, and not while there is more to save.
         const wasFinished = interview.status === "COMPLETED";
         const wasWhole = wasFinished && interviewProgress(interview, before).finished;
-        const finished = progress.finished && (wasWhole || (!moreToSave && !repeated));
+        // Nor does saying one again open a finished one: nothing has changed.
+        const finished =
+          (repeated && wasFinished) ||
+          (progress.finished && (wasWhole || (!moreToSave && !repeated)));
 
         await tx.interviewSession.update({
           where: { id: sessionId },

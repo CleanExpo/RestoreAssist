@@ -675,6 +675,16 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
         expect((await read(id)).status).toBe("IN_PROGRESS");
       });
 
+      it("stays finished, with its finishing time, when a saved answer is only sent again", async () => {
+        const completedAt = new Date("2026-01-01");
+        const { id } = await start({
+          ...older, status: "COMPLETED", completedAt,
+          answers: JSON.stringify({ [q1.id]: "clean_water" }),
+        });
+        expect(await (await send(id, q1.id, "clean_water")).json()).toMatchObject({ sessionStatus: "COMPLETED" });
+        expect(await read(id)).toMatchObject({ status: "COMPLETED", completedAt });
+      });
+
       it("is not called finished while questions have no answer, though it was marked so", async () => {
         const { id } = await start({
           ...older, status: "COMPLETED", completedAt: new Date("2026-01-01"),
