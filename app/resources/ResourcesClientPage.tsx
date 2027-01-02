@@ -15,6 +15,7 @@ import {
   VIEWPORT,
   SURFACE,
 } from "@/components/landing/home/motion";
+import { RESOURCE_TOPICS } from "@/lib/resource-topics";
 import { useLandingReduceMotion } from "@/components/landing/home/useLandingReduceMotion";
 
 export default function ResourcesClientPage() {
@@ -132,6 +133,43 @@ export default function ResourcesClientPage() {
               </motion.div>
             ))}
           </motion.div>
+        </div>
+      </section>
+
+      <section
+        aria-labelledby="guides-heading"
+        className={`border-t border-slate-200/90 bg-[#F3F5F7] ${SECTION_PAD}`}
+      >
+        <div className={CONTAINER}>
+          <h2
+            id="guides-heading"
+            className={`${FONT_DISPLAY} text-2xl font-semibold tracking-tight text-brand-navy sm:text-3xl`}
+          >
+            Guides for restorers
+          </h2>
+          <div className="mt-8 grid gap-6 md:grid-cols-2 lg:grid-cols-3 md:gap-8">
+            {RESOURCE_TOPICS.map((topic) => (
+              <div key={topic.name} className={`${SURFACE} p-6 sm:p-7`}>
+                <h3
+                  className={`${FONT_DISPLAY} text-lg font-semibold tracking-tight text-brand-navy`}
+                >
+                  {topic.name}
+                </h3>
+                <ul className="mt-3">
+                  {topic.guides.map((guide) => (
+                    <li key={guide.slug}>
+                      <Link
+                        href={`/resources/${guide.slug}`}
+                        className="flex min-h-11 items-center rounded-lg py-2 text-[15px] text-slate-600 underline decoration-slate-300 underline-offset-4 transition-colors hover:text-brand-navy focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-harbour/50"
+                      >
+                        {guide.label}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
     </MarketingShell>

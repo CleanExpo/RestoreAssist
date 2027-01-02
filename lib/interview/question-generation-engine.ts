@@ -42,7 +42,9 @@ export class QuestionGenerationEngine {
     return {
       questions: this.prioritizeQuestions(questions, context),
       tieredQuestions,
-      estimatedDurationMinutes: this.estimateDuration(tieredQuestions),
+      estimatedDurationMinutes: this.estimateDuration(
+        Object.values(tieredQuestions).flat().length,
+      ),
       totalQuestionsCount: Object.values(tieredQuestions).flat().length,
       standardsCovered,
     };
@@ -147,10 +149,9 @@ export class QuestionGenerationEngine {
   }
 
   /**
-   * Estimate total interview duration in minutes
+   * Estimate total interview duration in minutes, for this many questions
    */
-  private static estimateDuration(tieredQuestions: TieredQuestions): number {
-    const totalQuestions = Object.values(tieredQuestions).flat().length;
+  static estimateDuration(totalQuestions: number): number {
     // Average 20-30 seconds per question
     const minutes = Math.ceil((totalQuestions * 25) / 60);
     return Math.max(5, Math.min(minutes, 30)); // 5-30 minute range

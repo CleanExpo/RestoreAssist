@@ -69,6 +69,7 @@ function SendClientPortalLink({ inspectionId }: { inspectionId: string }) {
       emailServiceConfigured: false,
       clientHasEmail: false,
       clientEmail: null,
+      portalClientReady: false,
     },
   );
   const canSend = checklist.every((item) => item.ok);

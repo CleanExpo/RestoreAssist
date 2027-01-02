@@ -15,10 +15,11 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
-import { isClash, pilotPrisma, retryClash } from "@/lib/pilot-tester/turns";
+import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck } from "@/lib/pilot-tester/check-cost";
+import { isClash, pilotPrisma, retryClash, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/turns";
 import { prisma } from "@/lib/prisma";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
+import { billedUsage } from "@/lib/ai/call-cost";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
@@ -333,27 +334,17 @@ export async function runAdjusterAgent(
     pilotReceiptId = claim.receiptId;
     pilotAuthorisedMaxCostUsd = claim.authorisedMaxCostUsd;
   }
-  const inspection = await collectSignals(inspectionId);
-
-  if (!inspection) {
-    throw new Error(`Inspection not found: ${inspectionId}`);
-  }
-
-  const anomalies = detectAnomalies(inspection);
-  const userPrompt = buildUserPrompt(inspection, anomalies, pilotAssessmentPayload);
-
-  if (requestedBinding) {
+  let userPrompt: string;
+  try {
+    const inspection = await collectSignals(inspectionId);
+    if (!inspection) throw new Error(`Inspection not found: ${inspectionId}`);
+    userPrompt = buildUserPrompt(inspection, detectAnomalies(inspection), pilotAssessmentPayload);
     // Re-read the current DB-backed role immediately before provider spend. A
     // session authenticated before membership revocation is not authority.
-    try {
-      await requirePilotWorkspace(requestedBinding.actorUserId, requestedBinding.workspaceId);
-    } catch (error) {
-      await finalizePilotAdjuster(
-        pilotReceiptId!, pilotReservationId!, "FAILED", 0, undefined,
-        "Pilot adjuster actor no longer has workspace authority",
-      );
-      throw error;
-    }
+    if (requestedBinding) await requirePilotWorkspace(requestedBinding.actorUserId, requestedBinding.workspaceId);
+  } catch (error) {
+    if (pilotReceiptId) await endUnsentCheck("ADJUSTER", pilotReceiptId);
+    throw error;
   }
 
   let aiResponse: Awaited<ReturnType<typeof restoreAssistAiDispatch>>;
@@ -385,10 +376,7 @@ export async function runAdjusterAgent(
       });
   } catch (error) {
     if (requestedBinding && error instanceof PilotContractError && error.code === "PILOT_SANDBOX_NOT_FOUND") {
-      await finalizePilotAdjuster(
-        pilotReceiptId!, pilotReservationId!, "FAILED", 0, undefined,
-        "Pilot adjuster actor no longer has workspace authority",
-      );
+      await endUnsentCheck("ADJUSTER", pilotReceiptId!, "Pilot adjuster actor no longer has workspace authority");
       throw error;
     }
     if (pilotReceiptId && !isSent) {
@@ -526,8 +514,7 @@ async function claimPilotAdjuster(input: {
 
 /** Whether the reply's usage proves its cost. A missing token count reads as 0. */
 function provenPilotCost({ usage, estimatedCostUsd }: Awaited<ReturnType<typeof restoreAssistAiDispatch>>) {
-  return !!usage && Number.isInteger(usage.inputTokens) && usage.inputTokens > 0 &&
-    Number.isInteger(usage.outputTokens) && usage.outputTokens > 0 &&
+  return (billedUsage(usage)?.outputTokens ?? 0) > 0 &&
     Number.isFinite(estimatedCostUsd) && Number(estimatedCostUsd) > 0;
 }
 
@@ -571,10 +558,10 @@ async function endPilotAdjuster(
 /** `estimateUsd` is what the request may have cost, without the usage to prove
  * it. If it is over the maximum, that is what the receipt holds. */
 async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string, estimateUsd = 0) {
+  await holdCheckCost(receiptId, estimateUsd);
   await prisma.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
     status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
   } });
-  await holdCheckCost(receiptId, estimateUsd);
 }
 
 export async function resolveUnresolvedPilotAdjuster(input: {

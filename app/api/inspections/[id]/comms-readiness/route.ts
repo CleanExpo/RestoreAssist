@@ -57,6 +57,7 @@ export async function GET(
           select: {
             id: true,
             status: true,
+            clientContactDetails: true,
             client: { select: { email: true } },
           },
         },
@@ -67,6 +68,7 @@ export async function GET(
       resolveClientRecipient({
         reportClient: inspection?.report?.client,
         inspectionClient: inspection?.client,
+        reportContactDetails: inspection?.report?.clientContactDetails,
       })?.email ?? null;
     const reportId = inspection?.reportId ?? inspection?.report?.id ?? null;
     const reportStatus = inspection?.report?.status ?? null;
@@ -146,6 +148,7 @@ export async function GET(
       emailServiceConfigured: isEmailServiceConfigured(),
       clientHasEmail: Boolean(clientEmail),
       clientEmail,
+      portalClientReady: Boolean(clientEmail && inspection?.report?.client),
       reportId,
       reportStatus,
       reportPdfReady: reportStatus === "COMPLETED",

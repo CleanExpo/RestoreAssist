@@ -9,7 +9,7 @@ export const fillScopeItemSchema = z.object({
   inspectionId: z.string(),
   itemType: z.string(),
   description: z.string(),
-  quantity: z.number().optional(),
+  quantity: z.number().min(0).max(100_000).optional(),
   unit: z.string().optional(),
   clauseRef: z.string().optional(),
 });

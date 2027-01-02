@@ -92,6 +92,7 @@ const h = vi.hoisted(() => {
     addonPurchase: { findMany: async () => [] },
     // No legacy integration either.
     integration: { findFirst: async () => null, findMany: async () => [] },
+    $queryRaw: async () => [],
     $transaction: async (work: (tx: any) => unknown) => work(prisma),
   };
   return { state, spend, prisma };

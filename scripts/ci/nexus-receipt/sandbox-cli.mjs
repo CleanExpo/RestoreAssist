@@ -11,6 +11,9 @@ import {
 import {
   codexPackageDir, findCodex, hasProjectConfig, install, run, runReview, runScript, writeConfig,
 } from './sandbox-run.mjs';
+import {
+  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, hiddenFileChanged, hiddenProblems, hideFiles,
+} from './hidden-files.mjs';
 import { runExecSuite, runSuite } from './sandbox-probe.mjs';
 
 const say = (s) => process.stdout.write(`${s}\n`);
@@ -130,8 +133,22 @@ async function preflight(f) {
   if (!existsSync(join(codexHome, 'auth.json'))) { say('preflight: no login file to test against'); return 1; }
   // Same refusal as the review, so a PR-supplied .codex fails here first.
   if (hasProjectConfig(f.checkout)) { say(PROJECT_CONFIG_REFUSAL); return PROJECT_CONFIG_EXIT; }
+  if (hiddenProblems(f.checkout).length > 0) { say(HIDDEN_REFUSAL); return HIDDEN_EXIT; }
   const results = await runSuite({ mode: 'profile', checkout: f.checkout, codexHome, baseRef: f.base });
   return report('preflight (real layout)', results, 'clean');
+}
+
+// RA-9197. Run after the last fetch: a later one could bring a version back.
+function hide(f) {
+  if (!f.checkout || !validBaseRef(f.base)) { say('usage: hide --checkout DIR --base REF'); return 2; }
+  if (hiddenFileChanged(f.checkout, f.base))
+    say(`::warning::This PR changes ${HIDDEN_PATHS.join(', ')}. The AI reviewer cannot see it; a person must check that change.`);
+  const n = hideFiles(f.checkout);
+  const problems = hiddenProblems(f.checkout);
+  for (const p of problems) say(`hide: ${p}`);
+  if (problems.length > 0) return HIDDEN_EXIT;
+  say(`hide: removed ${n} version(s); none can be read from disk or git history`);
+  return 0;
 }
 
 async function review(f) {
@@ -168,7 +185,7 @@ export async function main(argv = process.argv.slice(2)) {
     say(`wrote ${PROFILE} profile to ${join(home, 'config.toml')}`);
     return 0;
   }
-  const table = { observe, 'prepare-host': prepareHost, probe, 'exec-probe': execProbe, preflight, review, summary };
+  const table = { observe, 'prepare-host': prepareHost, probe, 'exec-probe': execProbe, hide, preflight, review, summary };
   if (!table[cmd]) { say(`unknown command: ${cmd ?? '(none)'}`); return 2; }
   return table[cmd](f);
 }

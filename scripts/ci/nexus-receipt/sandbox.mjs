@@ -11,6 +11,7 @@
  *   sandbox.mjs prepare-host            Linux: lift the AppArmor userns block only if it stops the sandbox
  *   sandbox.mjs probe --mode M --expect E --checkout D --codex-home H [--hostile-config] [--record F]
  *   sandbox.mjs exec-probe --checkout D --codex-home H --schema S [--record F]
+ *   sandbox.mjs hide --checkout D --base REF   remove files the AI must not read (RA-9197)
  *   sandbox.mjs preflight --checkout D --codex-home H [--base REF]
  *   sandbox.mjs review --checkout D --base REF --schema S --out F --log F
  *   sandbox.mjs summary --record F      markdown table of recorded probe steps

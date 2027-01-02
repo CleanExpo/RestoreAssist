@@ -62,7 +62,13 @@ const EMPTY: FormState = {
 };
 
 type Settings = { prefix: string; derived: boolean; nextJobNumber: string; canEditPrefix: boolean };
-type Saved = { id: string; jobNumber: string; makeSafe: MakeSafeState };
+type Saved = {
+  id: string;
+  jobNumber: string;
+  makeSafe: MakeSafeState;
+  /** Set when the job was saved without a client link, and why. */
+  clientWarning: string | null;
+};
 
 const selectClass =
   "flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -150,6 +156,10 @@ export default function OfficeIntakePage() {
           id: json.inspection.id,
           jobNumber: json.inspection.jobNumber,
           makeSafe: makeSafeStateFromResponse(json.makeSafeSeeded),
+          clientWarning:
+            json.clientLink?.status === "none" && typeof json.clientLink.warning === "string"
+              ? json.clientLink.warning
+              : null,
         });
         setForm(EMPTY);
         requestKey.current = null;
@@ -223,6 +233,9 @@ export default function OfficeIntakePage() {
               <p className="text-sm text-muted-foreground">
                 We could not confirm the make-safe checklist was set up. Open the job and check it before submitting.
               </p>
+            )}
+            {saved.clientWarning && (
+              <p className="text-sm text-muted-foreground">{saved.clientWarning}</p>
             )}
             <Link href={`/dashboard/inspections/${saved.id}`} className="text-sm underline">
               Open job {saved.jobNumber}

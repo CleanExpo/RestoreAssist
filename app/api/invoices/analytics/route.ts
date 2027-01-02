@@ -10,6 +10,8 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveTotalsReach } from "@/lib/auth/assert-tenancy";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { billingTimeZone } from "@/lib/invoices/billing-day";
+import { dayIn, startOfDayIn } from "@/lib/locale/zoned-day";
 
 const MONTHLY_BUCKETS = 13;
 
@@ -46,15 +48,16 @@ export async function GET(request: NextRequest) {
     }
     const where = reach.data;
 
-    // Calculate date ranges
-    const now = new Date();
-    const startOfToday = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-    );
-    const firstDayOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const firstDayOfNextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    // Days and months are the business's own, whatever zone the server keeps.
+    const timeZone = await billingTimeZone(session.user.id);
+    const today = dayIn(new Date(), timeZone);
+    const [year, month, day] = today.split("-").map(Number);
+    /** The moment the month so many months back began. */
+    const monthStart = (back: number) =>
+      startOfDayIn(new Date(Date.UTC(year, month - 1 - back, 1)).toISOString().slice(0, 10), timeZone);
+    const startOfToday = startOfDayIn(today, timeZone);
+    const firstDayOfMonth = monthStart(0);
+    const firstDayOfNextMonth = monthStart(-1);
 
     const [
       totalRevenueResult,
@@ -128,16 +131,15 @@ export async function GET(request: NextRequest) {
     // Monthly revenue for the last 12 months: this month, then back, with the
     // oldest month starting twelve months ago to the day. One exact aggregate
     // per month rather than raw SQL, so tenancy stays in the one reach filter.
-    const twelveMonthsAgo = new Date(now);
-    twelveMonthsAgo.setFullYear(now.getFullYear() - 1);
-    const months = Array.from({ length: MONTHLY_BUCKETS }, (_, back) => {
-      const start = new Date(now.getFullYear(), now.getMonth() - back, 1);
-      return {
-        month: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}`,
-        gte: back === MONTHLY_BUCKETS - 1 ? twelveMonthsAgo : start,
-        lt: new Date(now.getFullYear(), now.getMonth() - back + 1, 1),
-      };
-    });
+    const twelveMonthsAgo = startOfDayIn(
+      new Date(Date.UTC(year - 1, month - 1, day)).toISOString().slice(0, 10),
+      timeZone,
+    );
+    const months = Array.from({ length: MONTHLY_BUCKETS }, (_, back) => ({
+      month: new Date(Date.UTC(year, month - 1 - back, 1)).toISOString().slice(0, 7),
+      gte: back === MONTHLY_BUCKETS - 1 ? twelveMonthsAgo : monthStart(back),
+      lt: monthStart(back - 1),
+    }));
     const monthlyTotals = await prisma.$transaction(
       months.map(({ gte, lt }) =>
         prisma.invoice.aggregate({

@@ -5,6 +5,8 @@
  * including invoice sent, payment received, overdue reminders, and receipts.
  */
 
+import { writtenDay } from "@/lib/invoices/written-day";
+
 function escapeHtml(str: string): string {
   return str
     .replace(/&/g, "&amp;")
@@ -894,7 +896,7 @@ function formatCurrency(cents: number): string {
  * Format date to readable format
  */
 function formatDate(date: Date): string {
-  return new Date(date).toLocaleDateString("en-AU", {
+  return writtenDay(date).toLocaleDateString("en-AU", {
     day: "2-digit",
     month: "long",
     year: "numeric",

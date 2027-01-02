@@ -7,6 +7,7 @@ import {
   PublicInvoicePayActions,
   type PublicInvoicePayment,
 } from "@/components/invoices/PublicInvoicePayActions";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 interface PublicLineItem {
   id: string;
@@ -67,7 +68,7 @@ function cents(n: number, currency = "AUD") {
 
 function fmtDate(iso: string) {
   try {
-    return new Date(iso).toLocaleDateString("en-AU", {
+    return writtenDay(iso).toLocaleDateString("en-AU", {
       day: "numeric",
       month: "long",
       year: "numeric",

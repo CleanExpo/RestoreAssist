@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
 import { findClientByEmail } from "@/lib/clients/keep-client-details";
+import { emailWouldChange } from "@/lib/validation/email";
 import { withIdempotency } from "@/lib/idempotency";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -211,6 +212,15 @@ export async function POST(request: NextRequest) {
           code: "VALIDATION",
           message: "Name and email are required",
           status: 400,
+        });
+      }
+
+      if (emailWouldChange(email.trim())) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Enter a valid email address",
+          status: 400,
+          fields: { email: "Enter a valid email address" },
         });
       }
 

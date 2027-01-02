@@ -26,10 +26,10 @@ const NOT_ANSWERED =
   "We could not confirm the invoice was made. Try again: the same details will not make a second one.";
 
 export const NOT_KEPT =
-  "Nothing was made. This browser is not letting RestoreAssist keep a note of the invoice, so it could be made twice. Allow site data for RestoreAssist, or use another browser.";
+  "This was not sent. This browser is not letting RestoreAssist keep a note of the invoice, so it could be made twice. If you tried it before, look in your invoices for it first. Then allow site data for RestoreAssist, or use another browser.";
 
 export const NOT_SIGNED_IN =
-  "Nothing was made. We could not tell who is signed in. Reload the page, then try again.";
+  "This was not sent. We could not tell who is signed in. Look in your invoices if you tried it before, then reload the page and try again.";
 
 export type PostedInvoice =
   /** `already`: an earlier try had made it. */
@@ -142,7 +142,7 @@ function chooseKey(userId: string, details: string): Promise<ChosenKey> {
     }
     const key = `new-invoice:${crypto.randomUUID()}`;
     return save(userId, { key, details, at: Date.now(), drafts: [draft] }) ? { key } : { refused: "not-kept" };
-  });
+  }, () => ({ refused: "not-kept" }));
 }
 
 /**

@@ -25,6 +25,18 @@ export async function lockClient(
 export const mailboxOf = (email: string) => email.trim().toLowerCase();
 
 /**
+ * Nobody else can bring a client in under this email until the transaction
+ * ends. Every place that gives a client an email takes this first.
+ */
+export async function lockMailbox(
+  tx: Pick<Prisma.TransactionClient, "$executeRaw">,
+  userId: string,
+  email: string,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-email:${userId}:${mailboxOf(email)}`}, 0))`;
+}
+
+/**
  * The client with this email, in capitals or not. Nobody else can bring one in
  * under it until the transaction ends, so every place that gives a client an
  * email asks here first.
@@ -41,7 +53,7 @@ export async function findClientByEmail(
   phone: string | null;
 } | null> {
   const mailbox = mailboxOf(email);
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-email:${own.userId}:${mailbox}`}, 0))`;
+  await lockMailbox(tx, own.userId, email);
   // The database would read "_" and "%" in an email as standing for any letters.
   const literal = mailbox.replace(/[\\%_]/g, "\\$&");
   const alike = await tx.client.findMany({

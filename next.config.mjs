@@ -65,6 +65,13 @@ const nextConfig = {
         destination: "https://restoreassist.app/:path*",
         permanent: true,
       },
+      // Two guides answered the same water damage searches and split them. The
+      // category guide's text now lives in the guide that already ranked.
+      {
+        source: "/resources/water-damage-category-guide",
+        destination: "/resources/iicrc-damage-classes",
+        permanent: true,
+      },
       { source: "/signin", destination: "/login", permanent: true },
       { source: "/auth/signin", destination: "/login", permanent: true },
       { source: "/register", destination: "/signup", permanent: true },

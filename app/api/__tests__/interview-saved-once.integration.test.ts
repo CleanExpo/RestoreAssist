@@ -46,6 +46,7 @@ import { prisma } from "@/lib/prisma";
 import { InterviewAnalyticsService } from "@/lib/forms/analytics";
 import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
 import { POST as startInterview } from "../forms/interview/start/route";
+import { GET as listInterviews } from "@/app/api/interviews/route";
 import { GET as openInterview, PATCH as changeInterview } from "@/app/api/interviews/[id]/route";
 import { POST as answerQuestion } from "../forms/interview/answer/route";
 import { POST as finishInterview } from "../forms/interview/complete/route";
@@ -708,7 +709,10 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
       await send(id, "q10_electrical_affected", "no", revision);
       const late = await send(id, "q10a_electrical_type", ["panel"]);
       expect(late.status).toBe(422);
-      expect((await late.json()).error.message).toMatch(/no longer applies\. Nothing was saved/);
+      const said = await late.json();
+      expect(said.error.message).toMatch(/no longer applies\. Nothing was saved/);
+      // With the interview as it is now, so the page can move on.
+      expect(said.session).toMatchObject({ id, progress: { answered: 1, total: 1 } });
       expect(JSON.parse((await read(id)).answers!)).toEqual({ q10_electrical_affected: "no" });
     });
 
@@ -893,6 +897,124 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
       });
       expect((await read(id)).completedAt).toBeNull();
       expect((await patch(id, { status: "COMPLETED" })).status).toBe(200);
+    });
+
+    it("does not stay finished on an older interview's last open question while there is more to save", async () => {
+      const older = { status: "COMPLETED" as const, completedAt: new Date("2026-01-01") };
+      const { id } = await start({ ...older, answers: JSON.stringify({ [q1.id]: "clean_water" }) });
+      const answer = (moreToSave: boolean) =>
+        answerQuestion(post("/api/forms/interview/answer", {
+          sessionId: id, questionId: q2.id, answer: "lt_12h", moreToSave,
+        }));
+      expect(await (await answer(true)).json()).toMatchObject({ totalAnswered: 2, sessionStatus: "IN_PROGRESS" });
+      expect(await read(id)).toMatchObject({ status: "IN_PROGRESS", completedAt: null });
+      expect((await patch(id, { status: "COMPLETED" })).status).toBe(200);
+      const whole = await start({ ...older, ...bothAnswered });
+      const corrected = await answerQuestion(post("/api/forms/interview/answer", {
+        sessionId: whole.id, questionId: q1.id, answer: "grey_water", replaces: "interview", moreToSave: true,
+      }));
+      expect(await corrected.json()).toMatchObject({ sessionStatus: "COMPLETED" });
+    });
+
+    it("lets a yes put right a saved one that is no answer", async () => {
+      const { id } = await start({
+        ...asking("q10_electrical_affected"), answers: JSON.stringify({ q10_electrical_affected: "true" }),
+      });
+      expect(await (await send(id, "q10_electrical_affected", "yes", "interview")).json()).toMatchObject({
+        totalAnswered: 1, sessionStatus: "COMPLETED",
+      });
+      expect(JSON.parse((await read(id)).answers!)).toEqual({ q10_electrical_affected: "yes" });
+    });
+
+    it("says how long it takes with the business's own questions in it", async () => {
+      const own = Array.from({ length: 30 }, (_, i) => `${S}-many-${i}`);
+      await prisma.interviewQuestion.createMany({
+        data: own.map((id) => ({
+          id, text: "Gate code?", type: "TEXT" as const, standardsJustification: "Test question", fieldMappings: "[]",
+        })),
+      });
+      const { id } = await start(asking(q1.id, ...own));
+      const { formTemplateId } = await read(id);
+      expect(
+        await (await startInterview(post("/api/forms/interview/start", { formTemplateId, resumeSessionId: id }))).json(),
+      ).toMatchObject({ totalQuestions: 31, estimatedDuration: 13 });
+    });
+
+    it("counts a question that was withdrawn the same way wherever it is counted", async () => {
+      const own = `${S}-withdrawn`;
+      await prisma.interviewQuestion.create({
+        data: { id: own, text: "Gate code?", type: "TEXT", standardsJustification: "Test question", fieldMappings: "[]" },
+      });
+      const { id } = await start({
+        ...asking(q1.id, q2.id, own), answers: JSON.stringify({ [q1.id]: "clean_water", [own]: "1234" }),
+      });
+      const carryOn = async () => {
+        const { formTemplateId } = await read(id);
+        return (await startInterview(post("/api/forms/interview/start", { formTemplateId, resumeSessionId: id }))).json();
+      };
+      expect((await carryOn()).session.progress).toMatchObject({ answered: 2, total: 3 });
+      await prisma.interviewQuestion.update({ where: { id: own }, data: { isActive: false } });
+      const opened = await carryOn();
+      expect(opened.totalQuestions).toBe(2);
+      expect(Object.values(opened.tieredQuestions).flat()).toHaveLength(2);
+      expect(opened.session.progress).toMatchObject({ answered: 1, total: 2, percentage: 50 });
+      expect(opened.session.asks).toEqual([q1.id, q2.id]);
+      expect(await open(id)).toMatchObject({ totalAnswersGiven: 1, totalQuestionsAsked: 2, unanswered: 1 });
+      const { sessions } = await (
+        await listInterviews(new NextRequest("http://localhost/api/interviews?limit=100"))
+      ).json();
+      const listed = sessions.find((s: { id: string }) => s.id === id);
+      expect(listed).toMatchObject({ totalAnswersGiven: 1, totalQuestionsAsked: 2 });
+      for (const unsent of ["answers", "responses", "standardsReferences"]) {
+        expect(listed).not.toHaveProperty(unsent);
+      }
+      // Its words were never saved with the answer.
+      expect((await open(id)).responses.at(-1)).toMatchObject({
+        questionText: "A question that is no longer asked", answer: "1234",
+      });
+      expect(await (await send(id, q2.id, "lt_12h")).json()).toMatchObject({ totalAnswered: 2, totalQuestions: 2 });
+    });
+
+    it("takes no answer to a question withdrawn while the answer waited, nor asks it", async () => {
+      const own = `${S}-waited`;
+      await prisma.interviewQuestion.create({
+        data: { id: own, text: "Gate code?", type: "TEXT", standardsJustification: "Test question", fieldMappings: "[]" },
+      });
+      const { id, formTemplateId } = await start(asking(q1.id, own));
+      let waiting: Promise<Response>[] = [];
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "InterviewSession" WHERE "id" = ${id} FOR UPDATE`;
+        waiting = [send(id, own, "1234")];
+        await waitingFor('%"InterviewSession"%FOR UPDATE%', 1);
+        await tx.interviewQuestion.update({ where: { id: own }, data: { isActive: false } });
+      }, { timeout: 15_000 });
+      const late = await waiting[0];
+      expect(late.status).toBe(422);
+      expect((await late.json()).session.asks).toEqual([q1.id]);
+      expect((await read(id)).answers).toBeNull();
+
+      // Withdrawn between the two looks a page that carries on takes.
+      await prisma.interviewQuestion.update({ where: { id: own }, data: { isActive: true } });
+      const template = vi.spyOn(prisma.formTemplate, "findFirst").mockImplementationOnce((async () => {
+        await prisma.interviewQuestion.update({ where: { id: own }, data: { isActive: false } });
+        return { id: formTemplateId };
+      }) as never);
+      const opened = await (
+        await startInterview(post("/api/forms/interview/start", { formTemplateId, resumeSessionId: id }))
+      ).json();
+      template.mockRestore();
+      expect(opened.totalQuestions).toBe(1);
+      expect(Object.values(opened.tieredQuestions).flat()).toMatchObject([{ id: q1.id }]);
+    });
+
+    it("answers 400 when it is not told plainly whether there is more to save", async () => {
+      const { id } = await start();
+      const res = await answerQuestion(
+        post("/api/forms/interview/answer", {
+          sessionId: id, questionId: q1.id, answer: "clean_water", moreToSave: "true",
+        }),
+      );
+      expect(res.status).toBe(400);
     });
 
     it("leaves a saved yes as it was when it is said again another way", async () => {

@@ -123,6 +123,19 @@ export type HazardProposal = {
   controls: string[];
 };
 
+const isWords = (value: unknown) => typeof value === "string" && value.trim() !== "";
+
+/** Whether a reply says which hazard was recorded, and all of what was saved of it. */
+export function isSavedHazard(incidentId: unknown, hazard: unknown): boolean {
+  if (!isWords(incidentId) || typeof hazard !== "object" || hazard === null) return false;
+  const { hazardType, severity, location } = hazard as Record<string, unknown>;
+  return (
+    isWords(hazardType) &&
+    ["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(severity as string) &&
+    (location === null || typeof location === "string")
+  );
+}
+
 export function summariseHazardProposal(args: unknown): HazardProposal {
   const a = (args ?? {}) as Record<string, unknown>;
   return {

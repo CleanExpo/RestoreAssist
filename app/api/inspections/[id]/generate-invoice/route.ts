@@ -35,6 +35,7 @@ import {
   issueInvoiceNumber,
   resyncInvoiceSequence,
 } from "@/lib/invoices/invoice-number";
+import { billingToday, daysLater } from "@/lib/invoices/billing-day";
 
 const toCents = (amount: number | null) => dollarsToCents(amount ?? 0);
 
@@ -627,8 +628,8 @@ export async function POST(
       }
 
       // Due date: 14 days from now
-      const dueDate = new Date();
-      dueDate.setDate(dueDate.getDate() + 14);
+      const invoiceDate = await billingToday(billingUserId);
+      const dueDate = daysLater(invoiceDate, 14);
 
       // Build line items
       let subtotalExGST = 0;
@@ -743,7 +744,7 @@ export async function POST(
       const notes = `Generated from approved estimate ${estimate.id} (version ${estimate.version}) for inspection ${inspection.inspectionNumber}`;
 
       // Use the invoice sequence to generate a number, within a transaction
-      const year = new Date().getFullYear();
+      const year = invoiceDate.getUTCFullYear();
       // One number sequence per business, not per staff member.
       const sequenceScope = await invoiceSequenceScope(billingUserId);
 
@@ -825,7 +826,7 @@ export async function POST(
               reportAddressSnapshot: report.propertyAddress,
               estimateRefSnapshot: `Estimate-${estimate.id.slice(0, 8)}-v${estimate.version}`,
               clientNameSnapshot: client.name,
-              invoiceDate: new Date(),
+              invoiceDate,
               dueDate,
               subtotalExGST,
               gstAmount,

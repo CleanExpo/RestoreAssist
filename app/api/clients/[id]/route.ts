@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { findClientByEmail } from "@/lib/clients/keep-client-details";
+import { emailWouldChange, lowerPlainEmail } from "@/lib/validation/email";
 import { sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -168,7 +169,8 @@ export async function PUT(
     const { id } = await params;
     const body = await request.json();
     const name = sanitizeString(body.name, 200);
-    const email = sanitizeString(body.email, 320).toLowerCase();
+    // Kept as typed: an encoded apostrophe is an address mail cannot reach.
+    const email = lowerPlainEmail(typeof body.email === "string" ? body.email : "");
     const phone = sanitizeString(body.phone, 50);
     const address = sanitizeString(body.address, 500);
     const company = sanitizeString(body.company, 200);
@@ -185,6 +187,14 @@ export async function PUT(
       });
     }
     const notes = notesResult.value;
+    if (emailWouldChange(email)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Enter a valid email address",
+        status: 400,
+        fields: { email: "Enter a valid email address" },
+      });
+    }
 
     if (!name || !email) {
       return apiError(request, {
@@ -241,6 +251,16 @@ export async function PUT(
         code: "NOT_FOUND",
         message: "Client not found",
         status: 404,
+      });
+    }
+
+    // The address the form was opened with. If it has changed since, saving the
+    // form would put the old address back.
+    if (typeof body.loadedEmail === "string" && body.loadedEmail !== existingClient.email) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "Someone else just changed this client. Reload the page and try again.",
+        status: 409,
       });
     }
 

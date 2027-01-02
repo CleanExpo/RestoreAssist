@@ -1,17 +1,18 @@
 /**
  * RA-1208: AI-generated "what changed this period" narrative for /dashboard/analytics.
  *
- * GET /api/analytics/narrative?period=month|quarter|year&compareTo=previous
+ * GET /api/analytics/narrative with the page's filters (see report-period.ts); refresh=1 writes it again
  *
  * Reuses the same period-over-period deltas that power `/api/analytics/insights`
  * (reports, revenue, hazard mix, client movers) and asks Claude Haiku for a
  * plain-English summary in Australian English.
  *
- * Cache: in-memory Map keyed by `${userId}:${period}:${compareTo}` with 1-hour TTL.
+ * Cache: in-memory Map keyed by the reader and the figures described, 1-hour TTL.
  * A DB-backed cache was considered but deferred — narratives are cheap to regenerate
  * (~1-2k input tokens on Haiku ≈ A$0.002) and an in-memory Map keeps the PR surgical.
  * Cold starts will miss the cache but users will still see a response within ~2s.
  */
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -25,10 +26,20 @@ import { generateAnalyticsNarrative } from "@/lib/services/ai/analytics-narrativ
 import { apiError, fromException } from "@/lib/api-errors";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  cents,
+  shownPercent,
+  clientNamer,
+  hazardName,
+  periodLabel,
+  reportPeriod,
+  reportRevenue,
+} from "@/lib/analytics/report-period";
+import { everyRow, askedFilters, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
-
-type Period = "month" | "quarter" | "year";
+/** Summaries kept at once. Past this the oldest goes, whoever it was for. */
+const MOST_KEPT = 500;
 
 interface CacheEntry {
   narrative: string;
@@ -40,25 +51,29 @@ interface CacheEntry {
 // 1-hour narrative that users re-render on filter change.
 const narrativeCache = new Map<string, CacheEntry>();
 
-function getDateRanges(period: Period) {
-  const now = new Date();
-  let days: number;
-  switch (period) {
-    case "month":
-      days = 30;
-      break;
-    case "quarter":
-      days = 90;
-      break;
-    case "year":
-      days = 365;
-      break;
+// Summaries being written now. Each is paid for by the business, so a second
+// tab asking for the same one waits for it instead of asking for another.
+const beingWritten = new Map<string, ReturnType<typeof writeNarrative>>();
+
+/** Writes one summary and keeps it. */
+async function writeNarrative(
+  cacheKey: string,
+  request: Parameters<typeof generateAnalyticsNarrative>[0],
+) {
+  const result = await generateAnalyticsNarrative(request);
+  const generatedAt = new Date().toISOString();
+  if (result.ok) {
+    // Put back at the end, as the newest.
+    narrativeCache.delete(cacheKey);
+    const oldest = narrativeCache.keys().next();
+    if (narrativeCache.size >= MOST_KEPT && !oldest.done) narrativeCache.delete(oldest.value);
+    narrativeCache.set(cacheKey, {
+      narrative: result.data.narrative,
+      generatedAt,
+      expiresAt: Date.now() + CACHE_TTL_MS,
+    });
   }
-  const ms = days * 24 * 60 * 60 * 1000;
-  const currentStart = new Date(now.getTime() - ms);
-  const previousEnd = new Date(currentStart.getTime() - 1);
-  const previousStart = new Date(previousEnd.getTime() - ms);
-  return { currentStart, currentEnd: now, previousStart, previousEnd };
+  return { result, generatedAt };
 }
 
 interface PeriodAggregates {
@@ -78,8 +93,10 @@ function aggregate(
     insurerName: string | null;
     totalCost: number | null;
     estimates: { totalIncGST: number | null }[];
-    client: { name: string | null } | null;
+    clientId: string | null;
+    client: { name: string | null; company: string | null } | null;
   }>,
+  clientOf: ReturnType<typeof clientNamer>,
 ): PeriodAggregates {
   const agg: PeriodAggregates = {
     reportCount: reports.length,
@@ -91,13 +108,13 @@ function aggregate(
   };
 
   for (const r of reports) {
-    const rev = r.estimates?.[0]?.totalIncGST ?? r.totalCost ?? 0;
+    const rev = reportRevenue(r);
     agg.revenue += rev;
 
-    const hazard = r.hazardType || "Other";
+    const hazard = hazardName(r.hazardType);
     agg.hazardCounts.set(hazard, (agg.hazardCounts.get(hazard) || 0) + 1);
 
-    const client = r.client?.name || r.clientName || "Unknown";
+    const client = clientOf(r);
     agg.clientRevenue.set(client, (agg.clientRevenue.get(client) || 0) + rev);
 
     if (r.propertyPostcode) {
@@ -116,11 +133,6 @@ function aggregate(
   return agg;
 }
 
-function pct(current: number, previous: number): number {
-  if (previous === 0) return current > 0 ? 100 : 0;
-  return Math.round(((current - previous) / previous) * 1000) / 10;
-}
-
 function topDeltas(
   current: Map<string, number>,
   previous: Map<string, number>,
@@ -131,7 +143,7 @@ function topDeltas(
     .map((key) => {
       const c = current.get(key) || 0;
       const p = previous.get(key) || 0;
-      return { key, current: c, previous: p, delta: c - p };
+      return { key, current: cents(c), previous: cents(p), delta: cents(c - p) };
     })
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
     .slice(0, limit);
@@ -169,13 +181,33 @@ export async function GET(request: NextRequest) {
     if (rateLimited) return rateLimited;
 
     const { searchParams } = new URL(request.url);
-    const periodParam = (searchParams.get("period") || "month") as Period;
-    const compareTo = searchParams.get("compareTo") || "previous";
-
-    if (!["month", "quarter", "year"].includes(periodParam)) {
+    // `period` is the older name, and giving both would ask for two. A year isn't a listed range, so it is refused
+    // below rather than answered with 30 days.
+    const older = searchParams.get("period");
+    if (older !== null && searchParams.has("dateRange")) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "period must be month, quarter, or year",
+        message: "Give dateRange or period, not both",
+        status: 400,
+      });
+    }
+    const dateRange =
+      searchParams.get("dateRange") ||
+      (older === "month" ? "30days" : older === "quarter" ? "90days" : older) ||
+      "30days";
+    const from = searchParams.get("from");
+    const to = searchParams.get("to");
+    const compareTo = searchParams.get("compareTo") || "previous";
+
+    const timeZone = searchParams.get("timeZone");
+    const period = reportPeriod({ dateRange, from, to, timeZone });
+    const filters = askedFilters(searchParams, ["period", "compareTo", "refresh"]);
+    if (!period || !filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: filters
+          ? "Choose a listed date range, or a start date on or before the end date"
+          : "Choose a listed status, and give each filter once, with a value",
         status: 400,
       });
     }
@@ -187,17 +219,8 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const cacheKey = `${userId}:${periodParam}:${compareTo}`;
-    const cached = narrativeCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return NextResponse.json({
-        narrative: cached.narrative,
-        generatedAt: cached.generatedAt,
-        cacheHit: true,
-      });
-    }
-
-    // CLAUDE.md rule 8: subscription gate before AI call
+    // CLAUDE.md rule 8: subscription gate before AI call,
+    // and before one written earlier is handed back
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { subscriptionStatus: true },
@@ -214,6 +237,90 @@ export async function GET(request: NextRequest) {
         code: "PAYMENT_REQUIRED",
         message: "Active subscription required",
         status: 402,
+      });
+    }
+
+    const reportSelect = {
+      id: true,
+      hazardType: true,
+      clientId: true,
+      clientName: true,
+      propertyPostcode: true,
+      insurerName: true,
+      totalCost: true,
+      estimates: {
+        take: 1,
+        orderBy: { createdAt: "desc" as const },
+        select: { totalIncGST: true },
+      },
+      client: { select: { name: true, company: true } },
+    } as const;
+
+    const member = searchParams.get("userId");
+    const own = targetReports(userId, member);
+    const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
+      everyRow(own, filters.hazardType, (page, db, where) =>
+        db.report.findMany({
+          where: {
+            ...where,
+            createdAt,
+            ...filters.status,
+          },
+          ...page,
+          select: reportSelect,
+        }),
+      );
+    const {
+      read: [currentReports, previousReports],
+      asOf,
+    } = await readAsOf(own, () =>
+      Promise.all([
+        reportsBetween({ gte: period.start, lte: period.end }),
+        reportsBetween({ gte: period.previousStart, lt: period.start }),
+      ]),
+    );
+
+    const clientOf = clientNamer([...currentReports, ...previousReports]);
+    const current = aggregate(currentReports, clientOf);
+    const previous = aggregate(previousReports, clientOf);
+
+    const label = periodLabel(dateRange, period);
+    const deltas = {
+      period: label,
+      reports: {
+        current: current.reportCount,
+        previous: previous.reportCount,
+        changePct: shownPercent(current.reportCount, previous.reportCount),
+      },
+      revenue: {
+        current: cents(current.revenue),
+        previous: cents(previous.revenue),
+        changePct: shownPercent(current.revenue, previous.revenue),
+      },
+      topHazardMovers: topDeltas(current.hazardCounts, previous.hazardCounts),
+      topClientMovers: topDeltas(current.clientRevenue, previous.clientRevenue),
+      topSuburbMovers: topDeltas(current.suburbCounts, previous.suburbCounts),
+      topInsurerMovers: topDeltas(
+        current.insurerCounts,
+        previous.insurerCounts,
+      ),
+    };
+
+    // A summary is kept for as long as the figures it was written from are the
+    // figures there are. Any change to them asks for a new one.
+    const cacheKey = createHash("sha256")
+      .update(JSON.stringify([userId, member || userId, deltas]))
+      .digest("hex");
+    for (const [key, entry] of narrativeCache) {
+      if (entry.expiresAt <= Date.now()) narrativeCache.delete(key);
+    }
+    const cached = narrativeCache.get(cacheKey);
+    if (cached && searchParams.get("refresh") !== "1") {
+      return NextResponse.json({
+        asOf,
+        narrative: cached.narrative,
+        generatedAt: cached.generatedAt,
+        cacheHit: true,
       });
     }
 
@@ -235,44 +342,9 @@ export async function GET(request: NextRequest) {
       throw err;
     }
 
-    const { currentStart, currentEnd, previousStart, previousEnd } =
-      getDateRanges(periodParam);
-
-    const reportSelect = {
-      hazardType: true,
-      clientName: true,
-      propertyPostcode: true,
-      insurerName: true,
-      totalCost: true,
-      estimates: {
-        take: 1,
-        orderBy: { createdAt: "desc" as const },
-        select: { totalIncGST: true },
-      },
-      client: { select: { name: true } },
-    } as const;
-
-    const [currentReports, previousReports] = await Promise.all([
-      prisma.report.findMany({
-        where: {
-          userId,
-          createdAt: { gte: currentStart, lte: currentEnd },
-        },
-        take: 5000, // CLAUDE.md rule 4
-        select: reportSelect,
-      }),
-      prisma.report.findMany({
-        where: {
-          userId,
-          createdAt: { gte: previousStart, lte: previousEnd },
-        },
-        take: 5000,
-        select: reportSelect,
-      }),
-    ]);
-
     if (currentReports.length === 0 && previousReports.length === 0) {
       return NextResponse.json({
+        asOf,
         narrative:
           "No reports in the selected period yet. Generate your first report to see trends.",
         generatedAt: new Date().toISOString(),
@@ -280,34 +352,26 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const current = aggregate(currentReports);
-    const previous = aggregate(previousReports);
+    // One may have been written while the key was being looked up.
+    const since = narrativeCache.get(cacheKey);
+    if (since && since !== cached) {
+      return NextResponse.json({
+        asOf,
+        narrative: since.narrative,
+        generatedAt: since.generatedAt,
+        cacheHit: true,
+      });
+    }
 
-    const deltas = {
-      period: periodParam,
-      reports: {
-        current: current.reportCount,
-        previous: previous.reportCount,
-        changePct: pct(current.reportCount, previous.reportCount),
-      },
-      revenue: {
-        current: Math.round(current.revenue),
-        previous: Math.round(previous.revenue),
-        changePct: pct(current.revenue, previous.revenue),
-      },
-      topHazardMovers: topDeltas(current.hazardCounts, previous.hazardCounts),
-      topClientMovers: topDeltas(current.clientRevenue, previous.clientRevenue),
-      topSuburbMovers: topDeltas(current.suburbCounts, previous.suburbCounts),
-      topInsurerMovers: topDeltas(
-        current.insurerCounts,
-        previous.insurerCounts,
-      ),
-    };
-
-    const result = await generateAnalyticsNarrative({
-      apiKey: anthropicApiKey,
-      input: { period: periodParam, deltas },
-    });
+    let writing = beingWritten.get(cacheKey);
+    if (!writing) {
+      writing = writeNarrative(cacheKey, {
+        apiKey: anthropicApiKey,
+        input: { period: label, deltas },
+      }).finally(() => beingWritten.delete(cacheKey));
+      beingWritten.set(cacheKey, writing);
+    }
+    const { result, generatedAt } = await writing;
 
     if (!result.ok) {
       // RA-1548 — this upstream-AI translation block is intentionally left on
@@ -357,14 +421,8 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const generatedAt = new Date().toISOString();
-    narrativeCache.set(cacheKey, {
-      narrative: result.data.narrative,
-      generatedAt,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
-
     return NextResponse.json({
+      asOf,
       narrative: result.data.narrative,
       generatedAt,
       cacheHit: false,
@@ -372,6 +430,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     // CLAUDE.md rule 7: do not leak error.message (fromException emits a
     // generic message; detail goes to reportError only).
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "narrative" });
   }
 }

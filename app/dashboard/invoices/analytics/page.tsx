@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -96,7 +97,7 @@ function computeAgingBuckets(invoices: InvoiceForComputed[]): AgingBucket[] {
   for (const inv of invoices) {
     if (!OVERDUE_STATUSES.has(inv.status)) continue;
     if (inv.amountDue <= 0) continue;
-    const due = new Date(inv.dueDate);
+    const due = writtenDay(inv.dueDate);
     due.setHours(0, 0, 0, 0);
     if (due >= today) continue; // not yet overdue
 

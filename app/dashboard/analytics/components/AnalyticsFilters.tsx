@@ -1,9 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSession } from "next-auth/react";
 import { Download, Loader2, ChevronDown, Users } from "lucide-react";
-import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
 
 export interface AnalyticsFiltersValue {
@@ -18,6 +17,7 @@ export interface AnalyticsFiltersValue {
 interface AnalyticsFiltersProps {
   onFiltersChange: (filters: AnalyticsFiltersValue) => void;
   isLoading: boolean;
+  /** Tells the reader itself when a file couldn't be made. */
   onExport?: (format: "csv" | "excel" | "pdf") => Promise<void>;
 }
 
@@ -36,7 +36,15 @@ const statuses = [
   { value: "PENDING", label: "Pending" },
   { value: "APPROVED", label: "Approved" },
   { value: "COMPLETED", label: "Completed" },
+  { value: "ARCHIVED", label: "Archived" },
 ];
+
+/**
+ * Both dates are there, and in order. A year still being typed reads as one
+ * long ago (0002, 0020, 0202), so it isn't a date yet. The boxes say the same.
+ */
+const EARLIEST = "1900-01-01";
+const isRange = (from: string, to: string) => from >= EARLIEST && to !== "" && from <= to;
 
 type TeamMember = {
   id: string;
@@ -61,6 +69,10 @@ export default function AnalyticsFilters({
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [exportLoading, setExportLoading] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  // The period the page shows now. It stays while a custom range is incomplete.
+  const shownPeriod = useRef<
+    Pick<AnalyticsFiltersValue, "dateRange" | "customFrom" | "customTo">
+  >({ dateRange: "30days" });
 
   const isAdmin = session?.user?.role === "ADMIN";
   const isManager = session?.user?.role === "MANAGER";
@@ -99,29 +111,39 @@ export default function AnalyticsFilters({
     }
   }, [canFilterByTeamMember, isAdmin, isManager, session?.user?.id]);
 
-  const handleDateRangeChange = (newRange: string) => {
-    setDateRange(newRange);
+  const applyFilters = (changed: Partial<AnalyticsFiltersValue>) => {
+    const next = {
+      dateRange,
+      customFrom,
+      customTo,
+      hazardType,
+      status,
+      userId: selectedUserId,
+      ...changed,
+    };
+    const custom = next.dateRange === "custom";
+    // A custom range counts once it has both dates, in order. Until then the
+    // period stays as it was, and every other choice still applies.
+    if (!custom || isRange(next.customFrom, next.customTo)) {
+      shownPeriod.current = {
+        dateRange: next.dateRange,
+        customFrom: custom ? next.customFrom : undefined,
+        customTo: custom ? next.customTo : undefined,
+      };
+    } else if (!("hazardType" in changed)) {
+      return;
+    }
     onFiltersChange({
-      dateRange: newRange,
-      customFrom: newRange === "custom" ? customFrom : undefined,
-      customTo: newRange === "custom" ? customTo : undefined,
-      hazardType: hazardType || undefined,
-      status: status || undefined,
-      userId: selectedUserId || undefined,
+      ...shownPeriod.current,
+      hazardType: next.hazardType || undefined,
+      status: next.status || undefined,
+      userId: next.userId || undefined,
     });
   };
 
-  const handleCustomDateChange = () => {
-    if (customFrom && customTo) {
-      onFiltersChange({
-        dateRange: "custom",
-        customFrom,
-        customTo,
-        hazardType: hazardType || undefined,
-        status: status || undefined,
-        userId: selectedUserId || undefined,
-      });
-    }
+  const handleDateRangeChange = (newRange: string) => {
+    setDateRange(newRange);
+    applyFilters({ dateRange: newRange });
   };
 
   const handleFilterChange = (
@@ -132,38 +154,20 @@ export default function AnalyticsFilters({
     if (newHazard !== undefined) setHazardType(newHazard);
     if (newStatus !== undefined) setStatus(newStatus);
     if (newUserId !== undefined) setSelectedUserId(newUserId);
-
-    onFiltersChange({
-      dateRange,
-      customFrom: dateRange === "custom" ? customFrom : undefined,
-      customTo: dateRange === "custom" ? customTo : undefined,
-      hazardType:
-        newHazard !== undefined
-          ? newHazard || undefined
-          : hazardType || undefined,
-      status:
-        newStatus !== undefined ? newStatus || undefined : status || undefined,
-      userId:
-        newUserId !== undefined
-          ? newUserId || undefined
-          : selectedUserId || undefined,
+    applyFilters({
+      hazardType: newHazard ?? hazardType,
+      status: newStatus ?? status,
+      userId: newUserId ?? selectedUserId,
     });
   };
 
   const handleExport = async (format: "csv" | "excel" | "pdf") => {
-    if (!onExport) {
-      toast.error("Export not configured");
-      return;
-    }
+    if (!onExport) return;
 
     try {
       setExportLoading(true);
       await onExport(format);
-      toast.success(`Exporting as ${format.toUpperCase()}...`);
       setShowExportMenu(false);
-    } catch (error) {
-      console.error("Export error:", error);
-      toast.error(`Failed to export ${format}`);
     } finally {
       setExportLoading(false);
     }
@@ -201,18 +205,36 @@ export default function AnalyticsFilters({
             <input
               type="date"
               value={customFrom}
-              onChange={(e) => setCustomFrom(e.target.value)}
-              onBlur={handleCustomDateChange}
+              min={EARLIEST}
+              max={customTo || undefined}
+              aria-label="From"
+              onChange={(e) => {
+                setCustomFrom(e.target.value);
+                applyFilters({ customFrom: e.target.value });
+              }}
               className={controlClass}
             />
             <span className="text-muted-foreground text-xs">to</span>
             <input
               type="date"
               value={customTo}
-              onChange={(e) => setCustomTo(e.target.value)}
-              onBlur={handleCustomDateChange}
+              min={customFrom || EARLIEST}
+              aria-label="To"
+              onChange={(e) => {
+                setCustomTo(e.target.value);
+                applyFilters({ customTo: e.target.value });
+              }}
               className={controlClass}
             />
+            {!isRange(customFrom, customTo) && (
+              <span className="text-xs text-muted-foreground" role="status">
+                {!customFrom || !customTo
+                  ? "Choose both dates to change the period"
+                  : customFrom < EARLIEST
+                    ? "Choose a first date from 1900 on"
+                    : "Choose a last date on or after the first"}
+              </span>
+            )}
           </div>
         )}
 
@@ -266,9 +288,7 @@ export default function AnalyticsFilters({
               disabled={isLoading || loadingMembers}
               className={cn(controlClass, "min-w-[180px]")}
             >
-              <option value="">
-                All {isManager ? "technicians" : "team members"}
-              </option>
+              <option value="">My own reports</option>
               {loadingMembers ? (
                 <option value="" disabled>
                   Loading…
@@ -297,6 +317,7 @@ export default function AnalyticsFilters({
         )}
       </div>
 
+      {onExport && (
       <div className="relative shrink-0">
         <button
           type="button"
@@ -321,27 +342,31 @@ export default function AnalyticsFilters({
             <button
               type="button"
               onClick={() => handleExport("csv")}
-              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted"
+              disabled={exportLoading || isLoading}
+              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted disabled:opacity-50"
             >
               Export as CSV
             </button>
             <button
               type="button"
               onClick={() => handleExport("excel")}
-              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted"
+              disabled={exportLoading || isLoading}
+              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted disabled:opacity-50"
             >
               Export as Excel
             </button>
             <button
               type="button"
               onClick={() => handleExport("pdf")}
-              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted"
+              disabled={exportLoading || isLoading}
+              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted disabled:opacity-50"
             >
               Export as PDF
             </button>
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

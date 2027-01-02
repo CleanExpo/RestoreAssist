@@ -202,6 +202,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
       json("POST", "", {
         customerName: "Mock",
         customerEmail: "mock@example.test",
+        invoiceDate: "2026-12-01",
         dueDate: "2026-12-31",
         lineItems: [drying, rounding],
       }),
@@ -246,10 +247,34 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     });
   });
 
+  it("keeps details through a change of customer only when they are said to be theirs", async () => {
+    const invoice = await draft();
+    const details = { customerPhone: "07 1", customerAddress: "1 Example St", customerABN: "11 111 111 111" };
+    const { updatedAt } = await prisma.invoice.update({ where: { id: invoice.id }, data: details });
+    const customerEmail = "else@example.test";
+    for (const change of [
+      { customerEmail },
+      { customerEmail, customerName: "Someone Else", ...details },
+      { customerEmail, customerPhone: null, customerAddress: "2 Example St" },
+    ]) {
+      const refused = await put(invoice.id, { expectedUpdatedAt: updatedAt, ...change });
+      expect(refused.status).toBe(400);
+    }
+    expect(await saved(invoice.id)).toMatchObject({ customerEmail: invoice.customerEmail, ...details });
+    const own = { customerEmail, customerPhone: null, customerAddress: "2 Example St", customerABN: null };
+    expect((await put(invoice.id, { expectedUpdatedAt: updatedAt, ...own })).status).toBe(200);
+    const next = await saved(invoice.id);
+    expect(next).toMatchObject(own);
+    const confirmed = { customerEmail: "fixed@example.test", customerConfirmed: true };
+    expect((await put(invoice.id, { expectedUpdatedAt: next.updatedAt, ...confirmed })).status).toBe(200);
+    expect(await saved(invoice.id)).toMatchObject({ customerEmail: "fixed@example.test", customerAddress: "2 Example St" });
+  });
+
   it("makes nothing without a key to know a second try by", async () => {
     const request = json("POST", "", {
       customerName: "No Key",
       customerEmail: "mock@example.test",
+      invoiceDate: "2026-12-01",
       dueDate: "2026-12-31",
       lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10000 }],
     });
@@ -278,6 +303,39 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     const now = await saved(invoice.id);
     expect((await remove(at(now.updatedAt.toISOString()))).status).toBe(200);
     expect(await prisma.invoice.count({ where: { id: invoice.id } })).toBe(0);
+  });
+
+  it("keeps a footer that was emptied empty, and refuses a due date before the invoice's", async () => {
+    const invoice = await draft();
+    const version = async () => (await saved(invoice.id)).updatedAt;
+    const change = async (body: object) => (await put(invoice.id, { expectedUpdatedAt: await version(), ...body })).status;
+    expect(await change({ footer: null })).toBe(200);
+    expect((await saved(invoice.id)).footer).toBeNull();
+    expect(await change({ footer: "Thanks" })).toBe(200);
+    for (let i = 0; i < 2; i++) {
+      expect(await change({ footer: null })).toBe(200);
+      expect((await saved(invoice.id)).footer).toBe("");
+    }
+    expect(await change({ invoiceDate: "2026-12-10", dueDate: "2026-12-09" })).toBe(400);
+    expect(await change({ invoiceDate: "2026-12-10", dueDate: "2026-12-10" })).toBe(200);
+  });
+
+  it("is no longer linked to a client once it names another customer", async () => {
+    const client = await prisma.client.create({
+      data: { userId, name: "Linked Client", email: "linked@example.test" },
+    });
+    const invoice = await draft();
+    const { updatedAt } = await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: { clientId: client.id },
+    });
+    const body = { customerName: "Someone Else", customerEmail: "else@example.test" };
+    expect((await put(invoice.id, { expectedUpdatedAt: updatedAt, customerName: body.customerName })).status).toBe(200);
+    expect((await saved(invoice.id)).clientId).toBe(client.id);
+    const other = { customerName: "Third Person", customerEmail: "third@example.test" };
+    const { updatedAt: next } = await saved(invoice.id);
+    expect((await put(invoice.id, { expectedUpdatedAt: next, ...other })).status).toBe(200);
+    expect((await saved(invoice.id)).clientId).toBeNull();
   });
 
   it("keeps nothing of the last customer when the invoice goes to another client", async () => {
@@ -369,6 +427,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
         json("POST", "", {
           customerName: "Mock",
           customerEmail: "mock@example.test",
+          invoiceDate: "2026-12-01",
           dueDate: "2026-12-31",
           estimateId,
           lineItems: [{ ...line, estimateLineItemId }],
@@ -415,6 +474,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
         json("POST", "", {
           customerName: "Mock",
           customerEmail: "mock@example.test",
+          invoiceDate: "2026-12-01",
           dueDate: "2026-12-31",
           lineItems: [line],
           ...body,
@@ -423,6 +483,20 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
       expect(made.status, name).toBe(400);
     }
     expect((await saved(invoice.id)).updatedAt.toISOString()).toBe(invoice.updatedAt);
+  });
+
+  it("is never due before it is dated, also when it is dated today by leaving the date out", async () => {
+    const make = (dueDate: string) =>
+      POST(
+        json("POST", "", {
+          customerName: "Mock",
+          customerEmail: "mock@example.test",
+          dueDate,
+          lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10000 }],
+        }),
+      );
+    expect((await make(new Date(Date.now() - 2 * 864e5).toISOString().slice(0, 10))).status).toBe(400);
+    expect((await make(new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10))).status).toBe(201);
   });
 
   it("refuses an edit made while the email is going out", async () => {
@@ -684,6 +758,34 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     const after = await saved(invoice.id);
     expect(after.status).toBe("VIEWED");
     expect(after.publicToken).toBeTruthy();
+  });
+
+  it("does not say it was sent when it was paid while the email was being refused", async () => {
+    const invoice = await draft();
+    sendTransactionalEmail.mockImplementation(async () => {
+      await prisma.invoice.update({
+        where: { id: invoice.id },
+        data: { status: "PARTIALLY_PAID", amountPaid: 100, amountDue: { decrement: 100 } },
+      });
+      return { data: null, error: { name: "mailtrap_422", message: "no" } };
+    });
+    expect((await send(invoice.id)).status).toBe(503);
+    expect(await saved(invoice.id)).toMatchObject({ status: "PARTIALLY_PAID", amountPaid: 100, sentDate: null, emails: [] });
+  });
+
+  it.each([
+    ["taken off", null],
+    ["replaced", `${S}-replaced`],
+  ])("leaves the link as it is when it was %s while the email was being refused", async (_name, link) => {
+    const invoice = await draft();
+    expect((await send(invoice.id)).status).toBe(200);
+    await prisma.invoiceEmail.updateMany({ where: { invoiceId: invoice.id }, data: { resendEmailId: "sent-1" } });
+    sendTransactionalEmail.mockImplementation(async () => {
+      await prisma.invoice.update({ where: { id: invoice.id }, data: { publicToken: link } });
+      return { data: null, error: { name: "mailtrap_422", message: "no" } };
+    });
+    expect((await send(invoice.id)).status).toBe(503);
+    expect(await saved(invoice.id)).toMatchObject({ status: "SENT", publicToken: link });
   });
 
   it("isn't left as sent when it was synced while the email was being refused", async () => {

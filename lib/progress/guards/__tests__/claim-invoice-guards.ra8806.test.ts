@@ -280,6 +280,49 @@ describe("RA-8806 close_claim", () => {
   });
 });
 
+describe("close_claim — no linked inspection and drying", () => {
+  const close = (opts: Parameters<typeof fakeDb>[0]) =>
+    closeClaimGuard(
+      fakeDb({ invoices: [invoice()], ...opts }),
+      ctx("close_claim"),
+    );
+
+  // The service finds the job and checks access (see close-claim.test.ts).
+  it("never reads a job the service did not hand it", async () => {
+    const res = await closeClaimGuard(
+      fakeDb({ invoices: [invoice()], reportInspectionId: "ins_r", pendingVariations: 1 }),
+      { ...ctx("close_claim"), inspectionId: null },
+    );
+    expect(res.snapshot).toMatchObject({ note: "no_inspection_linked" });
+  });
+
+  it("closes on settlement when no inspection exists at all (nothing inspection-keyed to check)", async () => {
+    const res = await closeClaimGuard(fakeDb({ invoices: [invoice()] }), {
+      ...ctx("close_claim"),
+      inspectionId: null,
+    });
+    expect(res.passed).toBe(true);
+    expect(res.snapshot.note).toBe("no_inspection_linked");
+  });
+
+  it("blocks an unreconciled paid variation until it is reconciled or cancelled", async () => {
+    const variation = invoice();
+    const invoices = [variation, invoice()];
+    const payments = { invoices, paidRowsFor: [variation.id], unreconciledFor: [variation.id] };
+    expect((await close(payments)).reason).toMatch(/reconcil/i);
+    expect((await close({ ...payments, unreconciledFor: [] })).passed).toBe(true);
+    variation.status = "CANCELLED";
+    expect((await close(payments)).passed).toBe(true);
+  });
+
+  it("closes with an unmet drying goal, because no screen can finish one, and records it", async () => {
+    const res = await close({ goalRecords: [{ id: "g_1", goalAchieved: false }] });
+    expect(res.passed).toBe(true);
+    expect(res.snapshot.dryingGoal).toEqual({ id: "g_1", achieved: false });
+    expect((await close({})).snapshot.dryingGoal).toBeNull();
+  });
+});
+
 describe("RA-8806 issue_invoice past the read cap", () => {
   it("refuses when the report holds more invoices than were read, even with an issued one among them", async () => {
     const many = Array.from({ length: 51 }, () =>
