@@ -27,6 +27,7 @@ import {
   inspectionStatusAllowsDisputePack,
   inspectionStatusAllowsNirReport,
   inspectionStatusAllowsSignOff,
+  isActiveInspectionStatus,
 } from "@/lib/inspections/active-status";
 import {
   ATTENDANCE_NOT_RECORDED_LABEL,
@@ -1821,7 +1822,7 @@ export default function InspectionDetailPage({
       {canSeeVariations && (
         <ScopeVariationLog
           inspectionId={inspection.id}
-          canDecide={isAdmin && !["CLOSED", "ARCHIVED", "REJECTED"].includes(inspection.status)}
+          canDecide={isAdmin && isActiveInspectionStatus(inspection.status)}
         />
       )}
 
