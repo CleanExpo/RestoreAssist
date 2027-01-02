@@ -41,7 +41,6 @@
  */
 
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { COMPLIMENTARY_PRICE_ID } from "./complimentary";
 import { TECHNICIAN_SEATS_SKU } from "./technician-seats-addon";
 import { hasTrialFullPlan } from "./trial-full-plan";
 
@@ -75,20 +74,28 @@ export interface TechnicianSeatUsage {
 }
 
 /**
- * The one workspace a business's seats live on: the one whose seats are being paid
- * for, so another workspace cannot hide them, or else the owner's oldest READY one.
+ * The one workspace a business's seats live on. Seats being paid for come first, so
+ * another workspace cannot hide them; then free ones that are on; then a seat
+ * subscription that is off, which checkout must settle (a failed card) before it
+ * sells another; then the owner's oldest READY workspace. Of several, the oldest.
  * Seat counting and seat checkout both read it, so a paid seat always lands
  * where the count looks. Never a workspace the owner is merely a member of.
  */
 export async function seatWorkspaceFor(db: SeatDb, ownerId: string) {
-  const oldest = (where: Prisma.WorkspaceWhereInput = {}) =>
-    db.workspace.findFirst({
-      where: { ownerId, status: "READY", ...where },
+  const held = { stripeSubscriptionId: { not: null } };
+  for (const seats of [{ active: true, ...held }, { active: true }, held, null]) {
+    const workspace = await db.workspace.findFirst({
+      where: {
+        ownerId,
+        status: "READY",
+        ...(seats ? { featureEntitlements: { some: { sku: TECHNICIAN_SEATS_SKU, ...seats } } } : {}),
+      },
       orderBy: { createdAt: "asc" },
       select: { id: true },
     });
-  const paidFor = { sku: TECHNICIAN_SEATS_SKU, active: true, stripeSubscriptionId: { not: null } };
-  return (await oldest({ featureEntitlements: { some: paidFor } })) ?? (await oldest());
+    if (workspace) return workspace;
+  }
+  return null;
 }
 
 /** Whether this person had a Founding Trial that staff closed. */

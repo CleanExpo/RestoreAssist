@@ -10,7 +10,6 @@ import type Stripe from "stripe";
 import TrialFeedbackPage from "@/app/trial-feedback/page";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
-import { stripe } from "@/lib/stripe";
 import { retryClash } from "@/lib/pilot-tester/turns";
 import { applyRecurringAddonSubscription } from "@/lib/billing/fulfill-recurring-addon";
 import {
@@ -38,6 +37,8 @@ import { lockBusiness, lockUser, trialKey, trialRecords } from "../records";
 
 /** The ordinary trial reminder, kept here instead of being sent. */
 const ordinary = vi.hoisted(() => vi.fn());
+// No seat subscription but the one a test sends. It needs no Stripe key.
+vi.mock("@/lib/stripe", () => ({ stripe: { subscriptions: { list: async () => ({ data: [] }) } } }));
 vi.mock("@/lib/email", async (original) => ({
   ...(await original<typeof import("@/lib/email")>()),
   sendTrialExpiringEmail: ordinary,
@@ -1862,7 +1863,6 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await closeNow(b)).toMatchObject({ ok: true });
     await takesPlan(b.owner.id);
     if (!row) await prisma.featureEntitlement.deleteMany({ where: { workspaceId: b.workspace.id } });
-    vi.spyOn(stripe.subscriptions, "list").mockResolvedValue({ data: [] } as never);
     const event = (status: string) =>
       ({
         id: `sub_try_${b.owner.id}`,
@@ -1891,11 +1891,20 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       where: { workspaceId: b.workspace.id },
       data: { active: true, seats: 3, stripePriceId: "price_x", stripeSubscriptionId: `sub_w_${b.owner.id}` },
     });
-    await workspaceFor(b.owner.id, `${b.workspace.id}-old`, ago(400));
+    const old = await workspaceFor(b.owner.id, `${b.workspace.id}-old`, ago(400));
     expect(await technicianSeatUsage(prisma, b.org.id)).toMatchObject({ purchased: 3, used: 3 });
     expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(false);
     // Checkout adds to those seats, and does not sell a second lot.
     expect(await seatWorkspaceFor(prisma, b.owner.id)).toEqual({ id: b.workspace.id });
+    // Nor while their card has failed, unless free seats are on elsewhere.
+    await prisma.featureEntitlement.updateMany({ where: { workspaceId: b.workspace.id }, data: { active: false } });
+    expect(await seatWorkspaceFor(prisma, b.owner.id)).toEqual({ id: b.workspace.id });
+    await owes(b.org.id, 3);
+    await prisma.featureEntitlement.create({
+      data: { workspaceId: old.id, sku: AddonSku.TECHNICIAN_SEATS, active: true, seats: 999, stripePriceId: COMPLIMENTARY_PRICE_ID },
+    });
+    expect(await seatWorkspaceFor(prisma, b.owner.id)).toEqual({ id: old.id });
+    expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(false);
   });
 
   it.each([5, 15, 16])("gives no unused free seat after an early close, and covers one technician only to day 15 (day %i)", async (day) => {
