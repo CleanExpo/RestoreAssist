@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
 import { ownRecords } from "@/lib/auth/own-records";
+import { reachableIncidents } from "@/lib/whs/reachable";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
@@ -141,7 +142,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const incidents = await prisma.wHSIncident.findMany({
-      where: await ownRecords(session.user.id),
+      where: await reachableIncidents({ user: session.user }),
       select: incidentSelect,
       orderBy: { incidentDate: "desc" },
       take: 200,

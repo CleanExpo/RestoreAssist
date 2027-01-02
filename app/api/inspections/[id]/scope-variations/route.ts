@@ -359,7 +359,7 @@ export async function PATCH(
     // Confirm variation belongs to this inspection
     const existing = await prisma.scopeVariation.findFirst({
       where: { id: variationId, inspectionId: id },
-      select: { id: true, status: true },
+      select: { id: true, status: true, approvedByUserId: true },
     });
     if (!existing) {
       return apiError(request, {
@@ -377,15 +377,40 @@ export async function PATCH(
       });
     }
 
-    const updated = await prisma.scopeVariation.update({
-      where: { id: variationId },
-      data: {
-        status,
-        ...(notes !== undefined ? { notes } : {}),
-        approvedByUserId: session.user.id,
-        approvedAt: new Date(),
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      // The first answer stands: somebody else's may have come in since.
+      const { count } = await tx.scopeVariation.updateMany({
+        where: { id: variationId, inspectionId: id, status: "PENDING" },
+        data: {
+          status,
+          ...(notes !== undefined ? { notes } : {}),
+          approvedByUserId: session.user.id,
+          approvedAt: new Date(),
+        },
+      });
+      if (count === 0) return null;
+      await tx.auditLog.create({
+        data: {
+          inspectionId: id,
+          action: `Scope variation ${status.toLowerCase()}`,
+          entityType: "ScopeVariation",
+          entityId: variationId,
+          userId: session.user.id,
+          // The answer takes the place of who recorded it.
+          changes: JSON.stringify({ recordedBy: existing.approvedByUserId }),
+          previousValue: "PENDING",
+          newValue: status,
+        },
+      });
+      return tx.scopeVariation.findUnique({ where: { id: variationId } });
     });
+    if (!updated) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "Somebody else has already answered this variation",
+        status: 409,
+      });
+    }
 
     return NextResponse.json({ data: updated });
   } catch (error) {

@@ -43,7 +43,7 @@ export async function closeReadinessChecks(
     const one = pendingVariations === 1;
     return {
       passed: false,
-      reason: `${pendingVariations} scope variation${one ? " is" : "s are"} still awaiting approval. Approve or reject ${one ? "it" : "them"} before closing the job.`,
+      reason: `${pendingVariations} scope variation${one ? " is" : "s are"} still awaiting approval. An admin can approve or reject ${one ? "it" : "them"} on the job page.`,
       snapshot: { pendingVariations },
     };
   }
@@ -51,7 +51,7 @@ export async function closeReadinessChecks(
     const one = openWhs === 1;
     return {
       passed: false,
-      reason: `${openWhs} high or critical WHS incident${one ? " is" : "s are"} still unresolved. Close ${one ? "it" : "them"} before closing the job.`,
+      reason: `${openWhs} high or critical WHS incident${one ? " is" : "s are"} still unresolved. Close ${one ? "it" : "them"} on the WHS page before closing the job.`,
       snapshot: { openWhs },
     };
   }
