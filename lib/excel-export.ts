@@ -1,6 +1,6 @@
 import { shownCompletionDate } from "@/lib/analytics/report-period";
 import ExcelJS from "exceljs";
-import { zoneOfDate, zoneOfMoment } from "@/lib/locale/format";
+import { zoneOfDate, zoneOfMoment, zoneOfTyped } from "@/lib/locale/format";
 import { versionHistoryForExport } from "@/lib/reports/version-history-export";
 import { getEquipmentGroupById } from "@/lib/equipment-matrix";
 import {
@@ -138,6 +138,8 @@ function dateWriter(timeZone: string | null | undefined) {
       written(date, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }, zoneOfMoment),
     /** A day somebody chose. */
     formatDateOnly: (date: unknown) => written(date, {}),
+    /** A day somebody typed, with a time beside it or not. */
+    formatTyped: (date: unknown) => written(date, {}, zoneOfTyped),
     /** The day of a moment. */
     formatDayOf: (date: unknown) => written(date, {}, zoneOfMoment),
   };
@@ -151,7 +153,7 @@ export async function generateSingleReportExcel(
   options: ExcelExportOptions = {},
 ): Promise<ExcelJS.Workbook> {
   const workbook = new ExcelJS.Workbook();
-  const { formatDate, formatDateOnly } = dateWriter(options.timeZone);
+  const { formatDate, formatDateOnly, formatTyped } = dateWriter(options.timeZone);
   workbook.creator = "RestoreAssist";
   workbook.created = new Date();
   workbook.modified = new Date();
@@ -217,11 +219,11 @@ export async function generateSingleReportExcel(
     { field: "Job Number", value: report.jobNumber || "N/A" },
     { field: "Hazard Type", value: report.hazardType || "N/A" },
     { field: "Insurance Type", value: report.insuranceType || "N/A" },
-    { field: "Inspection Date", value: formatDateOnly(report.inspectionDate) },
-    { field: "Incident Date", value: formatDateOnly(report.incidentDate) },
+    { field: "Inspection Date", value: formatTyped(report.inspectionDate) },
+    { field: "Incident Date", value: formatTyped(report.incidentDate) },
     {
       field: "Technician Attendance Date",
-      value: formatDateOnly(report.technicianAttendanceDate),
+      value: formatTyped(report.technicianAttendanceDate),
     },
     { field: "Technician Name", value: report.technicianName || "N/A" },
     { field: "Water Category", value: report.waterCategory || "N/A" },
@@ -382,7 +384,7 @@ export async function generateSingleReportExcel(
     { field: "PREVIOUS MAINTENANCE AND REPAIR WORK", value: "" },
     {
       field: "Date of Last Inspection",
-      value: formatDateOnly(report.lastInspectionDate),
+      value: formatTyped(report.lastInspectionDate),
     },
     {
       field: "Building Changed Since Last Inspection",
@@ -483,7 +485,7 @@ export async function generateSingleReportExcel(
     { field: "MAINTENANCE & REPAIR HISTORY", value: "" },
     {
       field: "Last Inspection Date",
-      value: formatDateOnly(report.lastInspectionDate),
+      value: formatTyped(report.lastInspectionDate),
     },
     {
       field: "Building Changed Since Last Inspection",
@@ -522,10 +524,10 @@ export async function generateSingleReportExcel(
     { field: "Access Notes", value: report.accessNotes || "N/A" },
     { field: "", value: "" },
     { field: "INCIDENT DETAILS", value: "" },
-    { field: "Date of Loss", value: formatDateOnly(report.incidentDate) },
+    { field: "Date of Loss", value: formatTyped(report.incidentDate) },
     {
       field: "Technician Attendance",
-      value: formatDateOnly(report.technicianAttendanceDate),
+      value: formatTyped(report.technicianAttendanceDate),
     },
     { field: "Technician", value: report.technicianName || "N/A" },
     { field: "Claim Reference", value: report.claimReferenceNumber || "N/A" },
@@ -535,27 +537,27 @@ export async function generateSingleReportExcel(
     { field: "PROJECT TIMELINE", value: "" },
     {
       field: "Phase 1 Start Date (Stabilisation)",
-      value: formatDateOnly(report.phase1StartDate),
+      value: formatTyped(report.phase1StartDate),
     },
     {
       field: "Phase 1 End Date (Stabilisation)",
-      value: formatDateOnly(report.phase1EndDate),
+      value: formatTyped(report.phase1EndDate),
     },
     {
       field: "Phase 2 Start Date (Remediation/Drying)",
-      value: formatDateOnly(report.phase2StartDate),
+      value: formatTyped(report.phase2StartDate),
     },
     {
       field: "Phase 2 End Date (Remediation/Drying)",
-      value: formatDateOnly(report.phase2EndDate),
+      value: formatTyped(report.phase2EndDate),
     },
     {
       field: "Phase 3 Start Date (Verification/Handover)",
-      value: formatDateOnly(report.phase3StartDate),
+      value: formatTyped(report.phase3StartDate),
     },
     {
       field: "Phase 3 End Date (Verification/Handover)",
-      value: formatDateOnly(report.phase3EndDate),
+      value: formatTyped(report.phase3EndDate),
     },
   ];
 
@@ -1734,7 +1736,7 @@ export async function generateExcelWorkbook(
   options: ExcelExportOptions = {},
 ): Promise<ExcelJS.Workbook> {
   const workbook = new ExcelJS.Workbook();
-  const { formatDateOnly, formatDayOf } = dateWriter(options.timeZone);
+  const { formatDayOf, formatTyped } = dateWriter(options.timeZone);
   workbook.creator = "RestoreAssist";
   workbook.created = new Date();
   workbook.modified = new Date();
@@ -1768,7 +1770,7 @@ export async function generateExcelWorkbook(
         ? `$${Number(report.totalCost).toFixed(2)}`
         : "N/A",
       affectedArea: report.affectedArea || "N/A",
-      inspectionDate: formatDateOnly(report.inspectionDate),
+      inspectionDate: formatTyped(report.inspectionDate),
       createdAt: formatDayOf(report.createdAt),
     });
   });

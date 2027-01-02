@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { PDFParse } from "pdf-parse";
 import { generateExcelWorkbook, generateSingleReportExcel } from "@/lib/excel-export";
 import { fmtDate, generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
-import { zoneOfDate } from "@/lib/locale/format";
+import { zoneOfDate, zoneOfTyped } from "@/lib/locale/format";
 import { toClientPortalReportDetail, toClientPortalReportListItem } from "@/lib/portal/client-safe-report";
 
 const report = {
@@ -36,15 +36,17 @@ async function pdfText(given: Report, timeZone?: string) {
 
 describe("the day a date is", () => {
   const cases: Array<[string, Date | string, string, string, string]> = [
-    ["just after midnight", new Date("2026-03-10T13:30:00Z"), "Australia/Sydney", "11/03/2026", "11 March 2026"],
-    ["the same moment further west", new Date("2026-03-10T13:30:00Z"), "Australia/Perth", "10/03/2026", "10 March 2026"],
-    ["the first hour of a year", new Date("2026-12-31T14:30:00Z"), "Australia/Brisbane", "01/01/2027", "01 January 2027"],
+    ["just after midnight", new Date("2026-03-10T13:30:05Z"), "Australia/Sydney", "11/03/2026", "11 March 2026"],
+    ["the same moment further west", new Date("2026-03-10T13:30:05Z"), "Australia/Perth", "10/03/2026", "10 March 2026"],
+    ["the first hour of a year", new Date("2026-12-31T14:30:05Z"), "Australia/Brisbane", "01/01/2027", "01 January 2027"],
+    ["an afternoon somebody typed", new Date("2026-03-11T14:30:00Z"), "Australia/Brisbane", "11/03/2026", "11 March 2026"],
+    ["an evening in New Zealand", new Date("2026-03-11T18:00:00Z"), "Pacific/Auckland", "11/03/2026", "11 March 2026"],
     ["a day without a time", new Date("2026-03-11T00:00:00Z"), "Australia/Sydney", "11/03/2026", "11 March 2026"],
     ["a day in words", "2026-03-11", "Pacific/Auckland", "11/03/2026", "11 March 2026"],
   ];
   it.each(cases)("is the business's own: %s", async (_name, inspectionDate, timeZone, short, long) => {
     const given = { ...report, inspectionDate };
-    expect(fmtDate(inspectionDate, timeZone)).toBe(long);
+    expect(fmtDate(inspectionDate, timeZone, zoneOfTyped)).toBe(long);
     expect(await pdfText(given, timeZone)).toContain(`Date of Inspection: ${long}`);
     expect((await workbookCells(given, timeZone)).get("Inspection Date")).toBe(short);
 
@@ -73,6 +75,16 @@ describe("the day a date is", () => {
     const cells = await workbookCells({ ...report, createdAt: midnight, inspectionDate: midnight }, "Australia/Sydney");
     expect(cells.get("Created At")).toBe("11/03/2026 11:00");
     expect(cells.get("Inspection Date")).toBe("11/03/2026");
+  });
+
+  it("is the one typed for the other dates of the job", async () => {
+    const typed = new Date("2026-03-11T14:30:00Z");
+    const cells = await workbookCells(
+      { ...report, incidentDate: typed, technicianAttendanceDate: typed, phase1StartDate: typed } as Report,
+      "Australia/Brisbane",
+    );
+    expect([...cells.values()].filter((value) => value === "11/03/2026").length).toBeGreaterThanOrEqual(3);
+    expect([...cells.values()]).not.toContain("12/03/2026");
   });
 
   it("has its time beside it where a time is printed", async () => {
