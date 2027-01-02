@@ -18,6 +18,9 @@
  * can backtrack, so a long line costs linear time.
  */
 
+import { decodeAllSanitizedEntities } from "@/lib/sanitize";
+import { lowerPlainEmail } from "@/lib/validation/email";
+
 // RFC 5322 atext: every character a dot-atom local part may hold besides ".".
 const ATEXT = "A-Za-z0-9!#$%&'*+/=?^_`{|}~-";
 // A token: a maximal run of characters that are not separators. A single
@@ -29,6 +32,8 @@ const ATEXT_RUN = new RegExp(`^[${ATEXT}]+$`);
 const LABEL_CHARS = /^[A-Za-z0-9-]+$/;
 const ALNUM = /^[A-Za-z0-9]$/;
 const TLD = /^[A-Za-z]{2,63}$/;
+
+const OTHER_CODE_IN_EMAIL = /&(?:#x?[0-9a-f]{1,8}|[a-z]{2,10});[^\s,;:<>()[\]"@]*@/i;
 
 const MAX_LOCAL = 64;
 const MAX_ADDRESS = 254;
@@ -86,21 +91,39 @@ const AMBIGUOUS_IN_TEXT = /[/|=]/;
 export function extractEmailFromText(
   text: string | null | undefined,
 ): string | null {
-  if (!text) return null;
-  for (const match of text.matchAll(TOKEN)) {
-    const token = match[0];
-    if (!token.includes("@")) continue;
-    if (token[0] === "'" || token[0] === "`") continue;
-    let end = token.length;
-    while (end > 0 && TRAILING_PUNCTUATION.has(token[end - 1])) end -= 1;
-    const candidate = token.slice(0, end);
-    if (!isWholeEmail(candidate)) continue;
-    if (AMBIGUOUS_IN_TEXT.test(candidate.slice(0, candidate.indexOf("@")))) {
-      continue;
-    }
-    return candidate;
-  }
-  return null;
+  return emailTokens(text).find((email) => email !== null) ?? null;
+}
+
+/**
+ * The address in `text` when it names exactly one, however often. Null when it
+ * names two, or holds an "@" word that can't be read as a whole address.
+ */
+export function onlyEmailInText(text: string | null | undefined): string | null {
+  const [first, ...rest] = emailTokens(text);
+  if (!first) return null;
+  const same = rest.every((email) => email !== null && lowerPlainEmail(email) === lowerPlainEmail(first));
+  return same ? first : null;
+}
+
+/** Each word holding an "@", as its whole address or null. */
+function emailTokens(text: string | null | undefined): Array<string | null> {
+  if (!text) return [];
+  // Read "o&#x27;brien@" as o'brien@, never as brien@.
+  const plain = decodeAllSanitizedEntities(text);
+  if (plain === null) return [];
+  // Any other code before an "@" would be cut at its ";", leaving someone
+  // else's address, so nothing here can be trusted.
+  if (OTHER_CODE_IN_EMAIL.test(plain)) return [];
+  return (plain.match(TOKEN) ?? []).filter((token) => token.includes("@")).map(readEmailToken);
+}
+
+function readEmailToken(token: string): string | null {
+  if (token[0] === "'" || token[0] === "`") return null;
+  let end = token.length;
+  while (end > 0 && TRAILING_PUNCTUATION.has(token[end - 1])) end -= 1;
+  const candidate = token.slice(0, end);
+  if (!isWholeEmail(candidate)) return null;
+  return AMBIGUOUS_IN_TEXT.test(candidate.slice(0, candidate.indexOf("@"))) ? null : candidate;
 }
 
 /**
@@ -115,5 +138,6 @@ export function resolveClientSignatoryEmail(input: {
 }): string | null {
   const structured = input.clientEmail?.trim();
   if (structured && isWholeEmail(structured)) return structured;
-  return extractEmailFromText(input.clientContactDetails);
+  // Two addresses give none: a signing request must not go to a guess.
+  return onlyEmailInText(input.clientContactDetails);
 }

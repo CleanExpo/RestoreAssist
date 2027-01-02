@@ -5,26 +5,33 @@ import { ChevronUp, ChevronDown, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface ClientData {
-  clientId?: string;
   name: string;
   reports: number;
-  revenue: number | string;
-  avgValue?: number | string;
+  /** In dollars, to the cent. Null for a reader who may not see prices. */
+  revenue: number | null;
 }
+
+const money = (amount: number | null) =>
+  amount === null
+    ? "-"
+    : amount.toLocaleString("en-AU", { style: "currency", currency: "AUD" });
 
 interface TopClientsTableProps {
   data: ClientData[];
   loading?: boolean;
 }
 
-type SortField = "name" | "reports" | "revenue" | "avgValue";
+type SortField = "name" | "reports" | "revenue";
 type SortDirection = "asc" | "desc";
 
 export default function TopClientsTable({
   data,
   loading = false,
 }: TopClientsTableProps) {
-  const [sortField, setSortField] = useState<SortField>("revenue");
+  // A reader who may not see prices gets the clients with the most reports.
+  const pricesHidden = (data ?? []).length > 0 && data.every((client) => client.revenue === null);
+  const [chosenSort, setSortField] = useState<SortField>("revenue");
+  const sortField = pricesHidden && chosenSort === "revenue" ? "reports" : chosenSort;
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
 
   if (loading) {
@@ -65,7 +72,7 @@ export default function TopClientsTable({
             "text-foreground",
           )}
         >
-          Top Clients by Revenue
+          Top Clients
         </h3>
         <div
           className={cn(
@@ -88,18 +95,6 @@ export default function TopClientsTable({
     }
   };
 
-  // Convert revenue to numbers for sorting
-  const parseRevenue = (rev: number | string): number => {
-    if (typeof rev === "number") return rev;
-    return parseInt(rev.toString().replace(/\D/g, ""), 10);
-  };
-
-  const parseValue = (val: any): number => {
-    if (typeof val === "number") return val;
-    if (typeof val === "string") return parseInt(val.replace(/\D/g, ""), 10);
-    return 0;
-  };
-
   const sortedData = [...data].sort((a, b) => {
     let aVal: number | string;
     let bVal: number | string;
@@ -114,16 +109,9 @@ export default function TopClientsTable({
         bVal = b.reports;
         break;
       case "revenue":
-        aVal = parseRevenue(a.revenue);
-        bVal = parseRevenue(b.revenue);
+        aVal = a.revenue ?? 0;
+        bVal = b.revenue ?? 0;
         break;
-      case "avgValue":
-        aVal = parseValue(a.avgValue);
-        bVal = parseValue(b.avgValue);
-        break;
-      default:
-        aVal = parseRevenue(a.revenue);
-        bVal = parseRevenue(b.revenue);
     }
 
     if (typeof aVal === "string" && typeof bVal === "string") {
@@ -162,7 +150,7 @@ export default function TopClientsTable({
             "text-foreground",
           )}
         >
-          Top Clients by Revenue
+          {pricesHidden ? "Top Clients by Reports" : "Top Clients by Revenue"}
         </h3>
         <span className={cn("text-xs", "text-muted-foreground")}>
           {data.length} clients
@@ -204,6 +192,8 @@ export default function TopClientsTable({
                   <SortIcon field="reports" />
                 </div>
               </th>
+              {!pricesHidden && (
+              <>
               <th
                 className={cn(
                   "px-4 py-3 text-right text-xs font-semibold cursor-pointer",
@@ -225,6 +215,8 @@ export default function TopClientsTable({
               >
                 Avg Value
               </th>
+              </>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -262,11 +254,11 @@ export default function TopClientsTable({
                     {client.reports}
                   </span>
                 </td>
+                {!pricesHidden && (
+                <>
                 <td className="px-4 py-3 text-right">
                   <p className="font-semibold text-success">
-                    {typeof client.revenue === "number"
-                      ? `$${client.revenue.toLocaleString()}`
-                      : client.revenue}
+                    {money(client.revenue)}
                   </p>
                 </td>
                 <td
@@ -275,10 +267,10 @@ export default function TopClientsTable({
                     "text-foreground/90",
                   )}
                 >
-                  {typeof client.avgValue === "number"
-                    ? `$${client.avgValue.toLocaleString()}`
-                    : client.avgValue || "-"}
+                  {money(client.revenue === null ? null : client.revenue / client.reports)}
                 </td>
+                </>
+                )}
               </tr>
             ))}
           </tbody>
@@ -286,22 +278,21 @@ export default function TopClientsTable({
       </div>
 
       {/* Summary footer */}
-      <div
-        className={cn(
-          "mt-4 pt-4 border-t flex justify-between text-sm",
-          "border-neutral-200 dark:border-slate-700/60",
-        )}
-      >
-        <span className={cn("text-muted-foreground")}>
-          Total for top clients
-        </span>
-        <span className="font-semibold text-success">
-          $
-          {sortedData
-            .reduce((sum, client) => sum + parseRevenue(client.revenue), 0)
-            .toLocaleString()}
-        </span>
-      </div>
+      {!pricesHidden && (
+        <div
+          className={cn(
+            "mt-4 pt-4 border-t flex justify-between text-sm",
+            "border-neutral-200 dark:border-slate-700/60",
+          )}
+        >
+          <span className={cn("text-muted-foreground")}>
+            Total for top clients
+          </span>
+          <span className="font-semibold text-success">
+            {money(sortedData.reduce((sum, client) => sum + (client.revenue ?? 0), 0))}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

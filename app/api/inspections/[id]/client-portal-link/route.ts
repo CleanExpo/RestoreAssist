@@ -66,7 +66,7 @@ export async function POST(
         propertyAddress: true,
         inspectionNumber: true,
         client: { select: { id: true, email: true, name: true } },
-        report: { select: { client: { select: { id: true, email: true, name: true } } } },
+        report: { select: { clientContactDetails: true, client: { select: { id: true, email: true, name: true } } } },
       },
     });
     if (!inspection) {
@@ -76,16 +76,27 @@ export async function POST(
         status: 404,
       });
     }
-    const client =
-      resolveClientRecipient({
-        reportClient: inspection.report?.client,
-        inspectionClient: inspection.client,
-      })?.client ?? null;
-    if (!client?.id || !client.email) {
+    const resolved = resolveClientRecipient({
+      reportClient: inspection.report?.client,
+      inspectionClient: inspection.client,
+      reportContactDetails: inspection.report?.clientContactDetails,
+    });
+    // The resolved address is trimmed; a stored one may have spaces around it.
+    const client = resolved ? { ...resolved.client, email: resolved.email } : null;
+    if (!client?.id) {
       return apiError(request, {
         code: "VALIDATION",
         message:
           "This claim has no client email on file — add the client's email first.",
+        status: 422,
+      });
+    }
+    // The portal opens on the report's client (portalInspectionWhere), so a
+    // link sent before the report has one would never show anything.
+    if (!inspection.report?.client) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "The portal shows this client's report. Create it with the client's email; if the job already has a report, RestoreAssist support can link the client to it.",
         status: 422,
       });
     }

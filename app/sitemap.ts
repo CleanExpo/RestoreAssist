@@ -119,14 +119,11 @@ function newest(entries: Entry[]): Date | undefined {
   return times.length > 0 ? new Date(Math.max(...times)) : undefined;
 }
 
-/**
- * Static pages that list a content source take that source's newest date.
- * /resources is not here: it shows fixed links, not the uploaded resources,
- * so their dates say nothing about when that page changed.
- */
+/** Static pages that list a content source take that source's newest date. */
 const LISTING_PAGES = {
   "/blog": "blog",
   "/help": "help",
+  "/resources": "resources",
 } as const;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -150,7 +147,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     collect("resources", async () =>
       (await getAllResources()).map((resource) => ({
         url: `${baseUrl}/resources/${resource.slug}`,
-        lastModified: lastModified(resource.uploadDate),
+        lastModified: lastModified(resource.updatedDate ?? resource.uploadDate),
         changeFrequency: "monthly" as const,
         priority: 0.6,
       })),
@@ -192,7 +189,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     }),
   ]);
 
-  const listed = { blog, help };
+  const listed = { blog, help, resources };
   const staticEntries: Entry[] = STATIC_ROUTES.map((route) => {
     const source =
       route.path in LISTING_PAGES

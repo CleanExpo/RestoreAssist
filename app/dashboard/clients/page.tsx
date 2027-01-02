@@ -275,7 +275,7 @@ export default function ClientsPage() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         // The email it opened with, so one corrected since is not put back.
-        body: JSON.stringify({ ...values, emailShown: selectedClient.email ?? "" }),
+        body: JSON.stringify({ ...values, loadedEmail: selectedClient.email ?? "" }),
       });
 
       if (response.ok) {

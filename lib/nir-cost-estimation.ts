@@ -37,7 +37,7 @@ import {
   validateRateInRange,
 } from "@/lib/nrpg-rate-ranges";
 import Decimal from "decimal.js";
-import { lineTotal } from "@/lib/estimate-lines";
+import { defaultDescription, lineTotal, NO_RATE_PREFIX, plainUnit } from "@/lib/estimate-lines";
 
 // ─── TYPES ────────────────────────────────────────────────────────────────────
 
@@ -58,11 +58,12 @@ export interface CostEstimateItem {
   costDatabaseId?: string;
   isEstimated: boolean;
   /**
-   * Set when the scope item's type has no rate in the catalog. The line is
+   * Set when the scope item isn't priced: its type has no rate in the
+   * catalog, its quantity isn't one, or other lines price its work. The line is
    * still emitted (at $0, description prefixed NO_RATE_PREFIX) so a required
    * scope item is never dropped silently (RA-7708).
    */
-  warning?: "NO_RATE_CONFIGURED";
+  warning?: "NO_RATE_CONFIGURED" | "INVALID_QUANTITY" | "COUNTED_IN_ANOTHER_LINE";
 }
 
 /**
@@ -78,8 +79,7 @@ export interface BlockedCostEstimateItem
   rateSource: "none";
 }
 
-/** Description prefix on a line whose item type has no configured rate. */
-export const NO_RATE_PREFIX = "No rate configured";
+export { NO_RATE_PREFIX };
 
 /**
  * A rate outside its NRPG range. It names the field and the contractor's own
@@ -129,6 +129,11 @@ export interface BlockedCostEstimate {
   /** Every unset price-list field a line needed, once each. */
   missing: BlockedRate[];
   currency: "AUD";
+}
+
+/** True when no line has a price: each has no rate, or there are none. */
+export function nothingPriced({ items }: Pick<CostEstimateResult, "items">): boolean {
+  return items.every((item) => item.warning);
 }
 
 /** True for a line the contractor's price list cannot price yet. */
@@ -222,6 +227,12 @@ const SCOPE_ITEM_NRPG_CONFIG: Record<string, ScopeItemNRPGConfig> = {
   install_air_movers: {
     nrpgField: "airMoverAxialDailyRate",
     defaultRate: midpoint("airMoverAxialDailyRate"),
+    unit: "day",
+    category: "Equipment",
+  },
+  desiccant_dehumidifier: {
+    nrpgField: "dehumidifierDesiccantDailyRate",
+    defaultRate: midpoint("dehumidifierDesiccantDailyRate"),
     unit: "day",
     category: "Equipment",
   },
@@ -379,12 +390,58 @@ function midpoint(field: keyof typeof NRPG_RATE_RANGES): number {
 // ─── MAIN ESTIMATION FUNCTION ─────────────────────────────────────────────────
 
 interface ScopeItemInput {
+  /** The saved item, which its line then names. */
+  id?: string;
   itemType: string;
   description: string;
   quantity?: number | null;
   unit?: string | null;
   specification?: string | null;
   justification?: string | null;
+  /** The room it is for, if it names one. */
+  areaId?: string | null;
+  roomId?: string | null;
+  sketchRoomId?: string | null;
+}
+
+/** Another way of doing the same job, priced at a rate of its own. */
+const SAME_WORK: Record<string, string> = {
+  desiccant_dehumidifier: "install_dehumidification",
+  extract_standing_water_truck: "extract_standing_water",
+};
+
+/** The work an item is for, whichever name and machine it was added under. */
+export function workOf(itemType: string): string {
+  const type = resolveScopeItemType(itemType);
+  return SAME_WORK[type] ?? type;
+}
+
+/**
+ * Whether anybody has said how much of it there is. The checklists write "1 job"
+ * or nothing at all for work that is charged by the metre, hour or day.
+ */
+export function isMeasured({ itemType, quantity, unit }: Pick<ScopeItemInput, "itemType" | "quantity" | "unit">): boolean {
+  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(itemType)];
+  if (!config || COUNTED.has(plainUnit(config.unit))) return true;
+  return quantity != null && !(quantity === 1 && plainUnit(unit ?? "") === "job");
+}
+
+const placeOf = (item: ScopeItemInput) => item.sketchRoomId ?? item.areaId ?? item.roomId ?? null;
+
+/**
+ * Whether other items already price this one's work: a checklist asks for air
+ * movers, and the equipment calculator has since said how many. Two that were
+ * both measured are two pieces of work.
+ */
+function countedElsewhere(item: ScopeItemInput, index: number, all: ScopeItemInput[]): boolean {
+  if (isMeasured(item)) return false;
+  const [work, place] = [workOf(item.itemType), placeOf(item)];
+  return all.some((other, i) => {
+    if (i === index || workOf(other.itemType) !== work) return false;
+    if (!hasRateFor(other) || !(other.quantity == null || other.quantity > 0)) return false;
+    const otherPlace = placeOf(other);
+    return (isMeasured(other) || i < index) && (!place || !otherPlace || place === otherPlace);
+  });
 }
 
 /**
@@ -417,13 +474,18 @@ export async function estimateCosts(
   const pricedScopeItems: ScopeItemInput[] = [];
   const unpricedTypes: string[] = [];
 
-  for (const scopeItem of scopeItems) {
+  for (const [index, scopeItem] of scopeItems.entries()) {
+    const unpriced = notPriced(scopeItem, countedElsewhere(scopeItem, index, scopeItems));
+    if (unpriced) {
+      built.push(unpriced);
+      continue;
+    }
     const item = buildEstimateItem(scopeItem, rates, pricingSourceTracker);
     built.push(item);
     if (isBlockedEstimateItem(item)) continue;
     if (item.warning) {
       unpricedTypes.push(scopeItem.itemType);
-    } else {
+    } else if (item.quantity > 0) {
       pricedScopeItems.push({
         ...scopeItem,
         itemType: resolveScopeItemType(scopeItem.itemType),
@@ -530,6 +592,28 @@ export async function estimateCosts(
 
 // ─── ITEM BUILDER ─────────────────────────────────────────────────────────────
 
+/** The $0 line of an item that other lines price, or whose quantity isn't one. */
+function notPriced(scopeItem: ScopeItemInput, elsewhere: boolean): CostEstimateItem | null {
+  const { quantity } = scopeItem;
+  const invalid = quantity != null && !(Number.isFinite(quantity) && quantity >= 0);
+  if (!invalid && !elsewhere) return null;
+  const words = scopeItem.description || defaultDescription(scopeItem.itemType);
+  return {
+    scopeItemId: scopeItem.id,
+    category: SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)]?.category ?? "Other",
+    description: invalid ? `Quantity to check: ${words}` : `Counted in another line: ${words}`,
+    quantity: invalid ? 0 : quantityPriced(scopeItem),
+    unit: scopeItem.unit || "item",
+    rate: 0,
+    subtotal: 0,
+    nrpgField: null,
+    nrpgCompliant: true,
+    rateSource: "none",
+    isEstimated: true,
+    warning: invalid ? "INVALID_QUANTITY" : "COUNTED_IN_ANOTHER_LINE",
+  };
+}
+
 function buildEstimateItem(
   scopeItem: ScopeItemInput,
   rates: CompanyPricingRates | null,
@@ -537,19 +621,21 @@ function buildEstimateItem(
 ): CostEstimateItem | BlockedCostEstimateItem {
   const config =
     SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)];
+  // RA-8281: the contractor has a price list, so their own rate is the only
+  // rate. An unset one blocks the estimate, whatever the item is counted in.
+  const [unset] = rates && config?.nrpgField ? blockedRates(rates, [config.nrpgField]) : [];
 
-  if (!config) {
-    // No rate for this item type: emit an explicit $0 warning line so the
-    // required item stays visible on the estimate (RA-7708).
+  if (!config || (!unset && !hasRateFor(scopeItem))) {
+    // No rate for this item type, or none for what it is counted in: emit an
+    // explicit $0 warning line so the required item stays visible on the
+    // estimate (RA-7708).
     const description =
-      scopeItem.description || getDefaultDescription(scopeItem.itemType);
+      scopeItem.description || defaultDescription(scopeItem.itemType);
     return {
-      category: "Other",
+      scopeItemId: scopeItem.id,
+      category: config?.category ?? "Other",
       description: `${NO_RATE_PREFIX}: ${description}`,
-      quantity:
-        scopeItem.quantity != null && scopeItem.quantity > 0
-          ? scopeItem.quantity
-          : 1,
+      quantity: quantityPriced(scopeItem),
       unit: scopeItem.unit || "item",
       rate: 0,
       subtotal: 0,
@@ -566,15 +652,14 @@ function buildEstimateItem(
   let rateSource: "company-config" | "nrpg-midpoint";
 
   if (rates && config.nrpgField) {
-    // RA-8281: the contractor has a price list, so their own rate is the only
-    // rate. An unset rate is never replaced by an NRPG midpoint or $0: the
-    // line is shown blocked (B2). It carries no national range figure.
-    const [unset] = blockedRates(rates, [config.nrpgField]);
+    // An unset rate is never replaced by an NRPG midpoint or $0: the line is
+    // shown blocked (B2). It carries no national range figure.
     if (unset) {
       return {
+        scopeItemId: scopeItem.id,
         category: config.category,
         description:
-          scopeItem.description || getDefaultDescription(scopeItem.itemType),
+          scopeItem.description || defaultDescription(scopeItem.itemType),
         quantity: resolveQuantity(scopeItem, config),
         unit: config.unit,
         rate: null,
@@ -612,9 +697,10 @@ function buildEstimateItem(
   // Items with nrpgField: null are market composites — compliant by convention
 
   return {
+    scopeItemId: scopeItem.id,
     category: config.category,
     description:
-      scopeItem.description || getDefaultDescription(scopeItem.itemType),
+      scopeItem.description || defaultDescription(scopeItem.itemType),
     quantity,
     unit: config.unit,
     rate,
@@ -626,12 +712,43 @@ function buildEstimateItem(
   };
 }
 
+/** What is counted rather than measured: a rate for one job is a rate for one of these. */
+const COUNTED = new Set(["job", "item", "each", "ea", "unit", "visit", "assessment", "test", "$", "set", "kit", "system", "lot", "fee"]);
+
+/**
+ * Whether there is a rate for this item in what it is counted in. Five hours
+ * can't be charged at a rate for a day, nor four rolls at one for a square
+ * metre. An item without a quantity goes at its type's usual one, so its unit
+ * only matters when it says the item is hired by other time. "1 job", as the
+ * checklists write work nobody has measured, is one of whatever it is rated by.
+ * One machine or one kit isn't: that is a number of something else.
+ */
+export function hasRateFor(item: Pick<ScopeItemInput, "itemType" | "quantity" | "unit">): boolean {
+  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
+  if (!config) return false;
+  const [rated, asked] = [config.unit, item.unit || config.unit].map((unit) => {
+    const name = plainUnit(unit);
+    return COUNTED.has(name) ? "one" : name;
+  });
+  if (rated === asked || (item.quantity === 1 && plainUnit(item.unit ?? "") === "job")) return true;
+  const time = (unit: string) => unit === "hr" || unit === "day";
+  return item.quantity == null && !(time(rated) && time(asked));
+}
+
+/** The quantity an item is priced at: its own, or the usual one for its type. */
+function quantityPriced(item: Pick<ScopeItemInput, "itemType" | "quantity">): number {
+  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
+  if (config) return resolveQuantity(item, config);
+  return item.quantity != null && item.quantity >= 0 ? item.quantity : 1;
+}
+
 function resolveQuantity(
-  scopeItem: ScopeItemInput,
+  scopeItem: Pick<ScopeItemInput, "quantity">,
   config: ScopeItemNRPGConfig,
 ): number {
-  // If a quantity is already set on the scope item, honour it
-  if (scopeItem.quantity != null && scopeItem.quantity > 0) {
+  // If a quantity is already set on the scope item, honour it. None at all is
+  // a quantity too: hire set to 0 days isn't charged at the usual five.
+  if (scopeItem.quantity != null && scopeItem.quantity >= 0) {
     return scopeItem.quantity;
   }
 
@@ -650,10 +767,6 @@ function resolveQuantity(
     default:
       return 1;
   }
-}
-
-function getDefaultDescription(itemType: string): string {
-  return itemType.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 // ─── PRICING CONFIG FETCH ─────────────────────────────────────────────────────
@@ -742,11 +855,15 @@ function calculateContingencyPercentage(scopeItems: ScopeItemInput[]): number {
   );
   if (hasSpecialty) pct += 2;
 
-  // +1% for large area jobs (>50 m² — coordination and access complexity)
-  const totalArea = scopeItems
-    .filter((item) => SCOPE_ITEM_NRPG_CONFIG[item.itemType]?.unit === "m²")
-    .reduce((sum, item) => sum + (item.quantity ?? 0), 0);
-  if (totalArea > 50) pct += 1;
+  // +1% for large area jobs (>50 m² — coordination and access complexity).
+  // Several kinds of work are done on the same floor, so the area is that of
+  // the kind that covers the most of it, not all of them added up.
+  const areas = new Map<string, number>();
+  for (const { itemType, quantity } of scopeItems) {
+    if (SCOPE_ITEM_NRPG_CONFIG[itemType]?.unit !== "m²") continue;
+    areas.set(itemType, (areas.get(itemType) ?? 0) + (quantity ?? 0));
+  }
+  if (Math.max(0, ...areas.values()) > 50) pct += 1;
 
   return Math.min(15, pct);
 }

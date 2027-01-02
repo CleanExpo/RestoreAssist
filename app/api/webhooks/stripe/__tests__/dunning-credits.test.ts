@@ -16,8 +16,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma: Record<string, unknown> = {
+    subscriptionEvent: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      create: vi.fn().mockResolvedValue({ id: "history_1" }),
+    },
     stripeWebhookEvent: {
       create: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -37,8 +41,10 @@ vi.mock("@/lib/prisma", () => ({
             : null,
       ),
     },
-  },
-}));
+  };
+  prisma.$transaction = async (work: (tx: unknown) => unknown) => work(prisma);
+  return { prisma };
+});
 vi.mock("@/lib/stripe", async () => {
   const { eventsAsDelivered } = await import(
     "@/lib/billing/__tests__/stripe-events-double"

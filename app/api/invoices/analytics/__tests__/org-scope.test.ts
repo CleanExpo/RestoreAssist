@@ -15,10 +15,12 @@ import {
   sessionFor,
 } from "@/lib/auth/__tests__/helpers/fake-tenant-db";
 
-const NOW = new Date(2026, 10, 15, 12);
-const NOV = new Date(2026, 10, 5);
-const FUTURE = new Date(2026, 11, 20);
-const PAST = new Date(2026, 9, 1);
+/** A moment by the clock where the business is, in Sydney's summer. */
+const at = (day: string, time = "00:00:00") => new Date(`${day}T${time}+11:00`);
+const NOW = at("2026-11-15", "12:00:00");
+const NOV = at("2026-11-05");
+const FUTURE = at("2026-12-20");
+const PAST = at("2026-10-01");
 
 function invoice(
   id: string,
@@ -56,13 +58,13 @@ const INVOICES = [
   invoice("i3", "tech-a", "PAID", 3000, NOV, { paidDate: NOV }),
   invoice("i4", "tech-a", "DRAFT", 500, NOV),
   invoice("i5", "admin-a", "CANCELLED", 7000, NOV),
-  invoice("i6", "admin-a", "VIEWED", 40000, new Date(2026, 9, 12), { amountDue: 40000 }),
-  // Each side of a month boundary, in local time
-  invoice("i7", "manager-a", "PAID", 11, new Date(2026, 10, 1), { paidDate: PAST }),
-  invoice("i8", "manager-a", "PAID", 22, new Date(2026, 9, 31, 23, 59, 59, 999), { paidDate: PAST }),
+  invoice("i6", "admin-a", "VIEWED", 40000, at("2026-10-12"), { amountDue: 40000 }),
+  // Each side of a month boundary where the business is
+  invoice("i7", "manager-a", "PAID", 11, at("2026-11-01"), { paidDate: PAST }),
+  invoice("i8", "manager-a", "PAID", 22, at("2026-10-31", "23:59:59"), { paidDate: PAST }),
   // Oldest bucket is partial: twelve months back to the day
-  invoice("i9", "admin-a", "PAID", 1111, new Date(2025, 10, 20), { paidDate: PAST }),
-  invoice("i10", "admin-a", "PAID", 9999, new Date(2025, 10, 10), { paidDate: PAST }),
+  invoice("i9", "admin-a", "PAID", 1111, at("2025-11-20"), { paidDate: PAST }),
+  invoice("i10", "admin-a", "PAID", 9999, at("2025-11-10"), { paidDate: PAST }),
   invoice("b1", "admin-b", "PAID", 900000, NOV, { paidDate: NOV }),
 ];
 
@@ -107,12 +109,12 @@ describe("GET /api/invoices/analytics organisation reach (RA-8146)", () => {
   );
 
   it("counts money received on the last day of the month, all of that day and no later", async () => {
-    vi.setSystemTime(new Date(2026, 10, 30, 23, 30));
+    vi.setSystemTime(at("2026-11-30", "23:30:00"));
     const paid = (id: string, paidDate: Date) => invoice(id, "admin-a", "PAID", 5000, NOV, { paidDate });
     const invoices = [
-      paid("p1", new Date(2026, 10, 30, 0, 0)),
-      paid("p2", new Date(2026, 10, 30, 23, 0)),
-      paid("p3", new Date(2026, 11, 1, 0, 0)),
+      paid("p1", at("2026-11-30", "00:00:00")),
+      paid("p2", at("2026-11-30", "23:00:00")),
+      paid("p3", at("2026-12-01", "00:00:00")),
     ];
     seed({ user: USERS, invoice: invoices, invoicePayment: paymentsFor(invoices) });
     expect((await analyticsFor("admin-a")).stats.paidThisMonth).toBe(10000);
@@ -159,14 +161,35 @@ describe("GET /api/invoices/analytics organisation reach (RA-8146)", () => {
 });
 
 it("counts a payment received on the last day of the month, and not one from the next", async () => {
-  const lastDay = new Date(2026, 10, 30, 14);
+  const lastDay = at("2026-11-30", "14:00:00");
   vi.setSystemTime(lastDay);
   const invoices = [
     invoice("last", "admin-a", "PAID", 800, NOV, { paidDate: lastDay }),
-    invoice("next", "admin-a", "PAID", 50, NOV, { paidDate: new Date(2026, 11, 1) }),
+    invoice("next", "admin-a", "PAID", 50, NOV, { paidDate: at("2026-12-01") }),
   ];
   seed({ user: USERS, invoice: invoices, invoicePayment: paymentsFor(invoices) });
   expect((await analyticsFor("admin-a")).stats.paidThisMonth).toBe(800);
+});
+
+it("puts an invoice dated the first of a month in that month, and owes nothing on the day it is due", async () => {
+  const now = at("2026-12-01", "08:00:00");
+  vi.setSystemTime(now);
+  // As a day is kept: its first moment in UTC.
+  const day = (d: string) => new Date(`${d}T00:00:00Z`);
+  seed({
+    user: USERS,
+    invoice: [
+      invoice("first", "admin-a", "SENT", 500, day("2026-12-01"), { amountDue: 500, dueDate: day("2026-12-01") }),
+      invoice("last", "admin-a", "SENT", 70, day("2026-11-30"), { amountDue: 70, dueDate: day("2026-11-30") }),
+    ],
+    invoicePayment: [],
+  });
+  const body = await analyticsFor("admin-a");
+  expect(body.monthlyRevenue).toEqual([
+    { month: "2026-12", revenue: 500, count: 1 },
+    { month: "2026-11", revenue: 70, count: 1 },
+  ]);
+  expect(body.stats.overdue).toBe(70);
 });
 
 it("counts each part payment in the month it came, and none of a refunded invoice", async () => {

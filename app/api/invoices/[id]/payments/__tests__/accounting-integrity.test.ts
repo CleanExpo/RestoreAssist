@@ -50,6 +50,7 @@ vi.mock("@/lib/stripe", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    user: { findUnique: async () => ({ organization: { country: "AU", timezone: "Australia/Brisbane" } }) },
     // The first read (selects createdAt) finds the caller's own invoice. The
     // other is the payment-page check, after the payment is saved.
     invoice: {
@@ -347,4 +348,31 @@ it.each([
   const { data } = tx.invoice.updateMany.mock.calls[0][0];
   expect(data.status).toBe("PAID");
   expect(data.paidDate.toISOString().slice(0, 10)).toBe(expected);
+});
+
+it.each([
+  ["the day that was written, whatever zone comes after it", "2026-11-03T00:00:00+10:00", 201],
+  ["today where the business is", "2026-12-02", 201],
+  ["a day that has not come there", "2026-12-03", 400],
+])("takes a payment on %s", async (_name, paymentDate, status) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-01T14:30:00Z") });
+  try {
+    tx.invoice.findUnique.mockResolvedValue({ ...invoice(0, 10_000), lineItems: [], payments: [] });
+    const res = await POST(
+      new NextRequest("http://localhost/api/invoices/invoice_1/payments", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ amount: 1_000, expectedAmountDue: 10_000, paymentMethod: "CASH", paymentDate }),
+      }),
+      params,
+    );
+    expect(res.status).toBe(status);
+    if (status === 400) expect(tx.invoicePayment.create).not.toHaveBeenCalled();
+    else
+      expect(tx.invoicePayment.create.mock.calls[0][0].data.paymentDate).toEqual(
+        new Date(`${paymentDate.slice(0, 10)}T00:00:00Z`),
+      );
+  } finally {
+    vi.useRealTimers();
+  }
 });

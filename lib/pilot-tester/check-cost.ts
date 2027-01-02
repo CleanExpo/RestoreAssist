@@ -6,46 +6,32 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PilotContractError, provenPilotCostUsd } from "@/lib/pilot-tester/budget-contract";
-import { pilotPrisma } from "@/lib/pilot-tester/turns";
+import { pilotPrisma, retryClash, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/turns";
 import { prisma } from "@/lib/prisma";
-
-/**
- * Options for a transaction that must not give up its turn at the workspace
- * lock. Each AI request holds it for up to two minutes, and several may queue.
- */
-export const WAIT_FOR_PILOT_LOCK = { maxWait: 30_000, timeout: 300_000 };
 
 const open = { reconciledAt: null };
 
 /**
- * The workspaces to lock before these inspections are deleted. Only a pilot
- * assessment can have checks, so other jobs wait for nothing. One still being
- * written counts too: it could be saved and checked before the deletion. Those
- * are read first, so one saved in between is found by the next read.
+ * The workspaces to lock before these inspections are deleted. Pilot work can
+ * start only in a pilot sandbox, so all of those count, with or without work so
+ * far: none can start once they are locked. Work already there counts even if
+ * its sandbox has since been turned off. Other jobs wait for nothing.
  */
 async function pilotWorkspaces(db: Prisma.TransactionClient, inspections: Prisma.InspectionWhereInput) {
-  const writing = await db.pilotGenerationReceipt.findMany({
-    where: { assessmentGenerationId: null, reservation: open, workspace: { inspections: { some: inspections } } },
-    select: { workspaceId: true, inspectionId: true },
-  });
-  const deleted = writing.length === 0 ? [] : await db.inspection.findMany({
-    where: { AND: [inspections, { id: { in: writing.map((row) => row.inspectionId) } }] },
+  const rows = await db.workspace.findMany({
+    where: { OR: [
+      { pilotSandboxEnabled: true, inspections: { some: inspections } },
+      { pilotBudgetReservations: { some: { ...open, assessmentGenerations: { some: { inspection: inspections } } } } },
+    ] },
     select: { id: true },
   });
-  const assessments = await db.assessmentGeneration.findMany({
-    where: { inspection: inspections, pilotBudgetReservation: open },
-    select: { pilotBudgetReservation: { select: { workspaceId: true } } },
-  });
-  return new Set([
-    ...writing.filter((row) => deleted.some(({ id }) => id === row.inspectionId)).map((row) => row.workspaceId),
-    ...assessments.map((row) => row.pilotBudgetReservation!.workspaceId),
-  ]);
+  return new Set(rows.map(({ id }) => id));
 }
 
 /**
  * Run `remove`, which deletes these inspections, in a transaction that first
- * keeps what their pilot checks cost. With pilot work it waits for its turn and
- * for the workspace. Without, it waits for neither.
+ * keeps what their pilot checks cost. In a pilot sandbox it waits for its turn
+ * and for the workspace. Without, it waits for neither.
  */
 export async function deleteKeepingPilotCosts<T>(
   inspections: Prisma.InspectionWhereInput,
@@ -64,7 +50,8 @@ export async function deleteKeepingPilotCosts<T>(
  * Deleting an inspection deletes its judge and adjuster receipts. A finished
  * check's cost moves to the budget. An unfinished one moves to a generation
  * receipt with the same id, which outlives the inspection: it holds the money,
- * keeps the budget open and is settled like any other.
+ * keeps the budget open and is settled like any other. So does one settled by
+ * hand, with its cost, because the real charge may still arrive.
  */
 async function keepPilotCosts(tx: Prisma.TransactionClient, inspections: Prisma.InspectionWhereInput) {
   const workspaceIds = await pilotWorkspaces(tx, inspections);
@@ -83,12 +70,13 @@ async function keepPilotCosts(tx: Prisma.TransactionClient, inspections: Prisma.
     ...(await tx.pilotAdjusterReceipt.findMany(rows)).map((row) => ({ ...row, kind: "ADJUSTER", reply: row.result })),
   ];
   for (const row of checks) {
+    const isSettled = ["FAILED", "OVERAGE", "NOT_CHARGED"].includes(row.status);
     if (row.status === "SUCCEEDED") {
       await tx.pilotBudgetReservation.update({
         where: { id: row.reservationId },
         data: { failedAttemptCostUsd: { increment: row.costUsd } },
       });
-    } else if (!["FAILED", "OVERAGE", "NOT_CHARGED"].includes(row.status)) {
+    } else if (!isSettled || row.resolutionOutcome) {
       await tx.pilotGenerationReceipt.create({
         data: {
           id: row.id,
@@ -98,14 +86,28 @@ async function keepPilotCosts(tx: Prisma.TransactionClient, inspections: Prisma.
           assessmentType: `${row.kind}_CHECK`,
           inputSha256: row.id,
           idempotencyKey: `deleted-check:${randomUUID()}`,
-          status: "UNRESOLVED",
-          recoveryRequiredAt: new Date(),
           authorisedMaxCostUsd: row.authorisedMaxCostUsd,
-          costUsd: Math.max(row.costUsd, row.authorisedMaxCostUsd),
           response: { provenCostUsd: provenPilotCostUsd(row.reply) },
-          errorMessage: "The inspection was deleted before this check was settled",
+          ...(isSettled
+            ? {
+                status: row.status, costUsd: row.costUsd, terminalAt: row.terminalAt, errorMessage: row.errorMessage,
+                resolutionOutcome: row.resolutionOutcome, resolutionEvidence: row.resolutionEvidence,
+                resolvedById: row.resolvedById, resolvedAt: row.resolvedAt,
+              }
+            : {
+                status: "UNRESOLVED", recoveryRequiredAt: new Date(),
+                costUsd: Math.max(row.costUsd, row.authorisedMaxCostUsd),
+                errorMessage: "The inspection was deleted before this check was settled",
+              }),
         },
       });
+      // The generation receipt now carries what settling it added here.
+      if (isSettled) {
+        await tx.pilotBudgetReservation.update({
+          where: { id: row.reservationId },
+          data: { failedAttemptCostUsd: { decrement: row.costUsd } },
+        });
+      }
       // One person may already have approved "not charged".
       await tx.pilotNoChargeApproval.updateMany({
         where: { receiptKind: row.kind, receiptId: row.id },
@@ -168,16 +170,24 @@ export async function requireOpenCheck(tx: Prisma.TransactionClient, kind: Check
   if (rows.length === 0) throw new PilotContractError(409, "PILOT_CHECK_CLOSED", "Pilot check is no longer open");
 }
 
-/** End a check whose request was never sent, wherever a deletion left it. */
-export async function endUnsentCheck(kind: CheckKind, receiptId: string) {
+/**
+ * End a check whose request was never sent, wherever a deletion left it. A judge
+ * receipt also keeps the status that repeating the request should return.
+ */
+export async function endUnsentCheck(
+  kind: CheckKind,
+  receiptId: string,
+  errorMessage = "Pilot check ended before anything was sent",
+  errorStatus?: number,
+) {
   const unsent = {
     where: { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } },
     data: {
       status: "FAILED", costUsd: 0, leaseExpiresAt: null, terminalAt: new Date(),
-      errorMessage: "Pilot check was no longer open, so nothing was sent",
+      errorMessage,
     },
   };
-  if (kind === "JUDGE") await prisma.pilotJudgeReceipt.updateMany(unsent);
+  if (kind === "JUDGE") await prisma.pilotJudgeReceipt.updateMany({ ...unsent, data: { ...unsent.data, errorStatus } });
   else await prisma.pilotAdjusterReceipt.updateMany(unsent);
   await prisma.pilotGenerationReceipt.updateMany(unsent);
 }
@@ -259,10 +269,12 @@ export async function recordLateCheckCost(input: {
     });
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
   // Settling it may wait a long time, or be refused for waiting behind another
-  // change. The budget holds the whole charge before that, and repeating is safe.
+  // change. An unsettled receipt holds the whole charge before that. A settled one
+  // has only `record`, so a clash is repeated. If that fails too, the log below is
+  // the only trace of the charge. Repeating is safe.
   for (const step of [() => holdCheckCost(receiptId, costUsd, true), record]) {
     try {
-      await step().catch(step);
+      await retryClash(step).catch(() => retryClash(step));
     } catch (error) {
       console.error("[pilot] check charge was not recorded", { receiptId, costUsd }, error);
     }

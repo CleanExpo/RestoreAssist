@@ -104,6 +104,8 @@ export async function POST(request: NextRequest) {
         waterClass: true,
         totalCost: true,
         affectedArea: true,
+        // Which days the dates are, decided by the business and not by the request.
+        user: { select: { organization: { select: { timezone: true } } } },
         inspectionDate: true,
         createdAt: true,
         updatedAt: true,
@@ -124,7 +126,10 @@ export async function POST(request: NextRequest) {
     }
 
     // 7. Generate Excel workbook
-    const workbook = await generateExcelWorkbook(reports, options);
+    const workbook = await generateExcelWorkbook(reports, {
+      ...options,
+      timeZone: reports[0].user.organization?.timezone,
+    });
 
     // 8. Save as buffer
     const buffer = await saveWorkbookAsBuffer(workbook);

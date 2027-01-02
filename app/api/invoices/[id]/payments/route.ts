@@ -8,7 +8,8 @@ import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { PaymentMethod } from "@prisma/client";
 import { isOutstanding } from "@/lib/invoice-status";
-import { InvoiceInputError, readDate } from "@/lib/invoices/read-invoice";
+import { billingToday } from "@/lib/invoices/billing-day";
+import { InvoiceInputError, readDay } from "@/lib/invoices/read-invoice";
 import {
   MAX_BODY_CACHE_BYTES,
   completeIdempotentSuccessInTransaction,
@@ -83,10 +84,17 @@ export async function POST(
   // the invoice must belong to that business (resourceBillsToCaller): never one
   // its creator made before joining it. Asked before a kept answer is given
   // back, which holds the invoice and its payments.
-  const owned = await prisma.invoice.findUnique({
-    where: { id, ...(await ownRecords(userId)) },
-    select: { userId: true, createdAt: true },
-  });
+  let owned: { userId: string; createdAt: Date } | null;
+  let billsHere = false;
+  try {
+    owned = await prisma.invoice.findUnique({
+      where: { id, ...(await ownRecords(userId)) },
+      select: { userId: true, createdAt: true },
+    });
+    billsHere = owned !== null && (await resourceBillsToCaller(userId, owned));
+  } catch (error: unknown) {
+    return fromException(request, error, { stage: "payment-lookup" });
+  }
   if (!owned) {
     return apiError(request, {
       code: "NOT_FOUND",
@@ -94,7 +102,7 @@ export async function POST(
       status: 404,
     });
   }
-  if (!(await resourceBillsToCaller(userId, owned))) {
+  if (!billsHere) {
     return apiError(request, {
       code: "PAYMENT_REQUIRED",
       message: `The "${PAYMENTS_SKU}" add-on is required for this feature`,
@@ -173,7 +181,12 @@ export async function POST(
       }
       let paidOn: Date | undefined;
       try {
-        paidOn = readDate(paymentDate, "paymentDate");
+        paidOn = readDay(paymentDate, "paymentDate");
+        if (paidOn && paidOn > (await billingToday(owned.userId))) {
+          throw new InvoiceInputError("The payment date has not come yet", {
+            paymentDate: "Must be today or earlier",
+          });
+        }
       } catch (error) {
         if (!(error instanceof InvoiceInputError)) throw error;
         return apiError(request, {

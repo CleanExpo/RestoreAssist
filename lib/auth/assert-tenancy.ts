@@ -255,6 +255,32 @@ export async function ownLeftWindow(
   return { from: from ?? new Date(0), until: user.organizationLeftAt };
 }
 
+/** Which of a person's own clients may be matched to a new job or report. */
+export interface ClientMatchScope {
+  /** Clients made in this time stay with a business they have since left. */
+  leftWindow?: MembershipWindow;
+  /** Their only workspace. With several, a job can't say which one it is for. */
+  workspaceId: string | null;
+}
+
+export async function resolveClientMatchScope(userId: string): Promise<ClientMatchScope> {
+  const [user, memberships] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true, organizationLeftAt: true, organizationLeftId: true },
+    }),
+    prisma.workspaceMember.findMany({
+      where: { userId, status: "ACTIVE" },
+      select: { workspaceId: true },
+      take: 2,
+    }),
+  ]);
+  return {
+    leftWindow: user ? await ownLeftWindow(userId, user) : undefined,
+    workspaceId: memberships.length === 1 ? memberships[0].workspaceId : null,
+  };
+}
+
 const REMOVED_MEMBERS_TTL_MS = 30_000;
 const removedMembersCache = new Map<
   string,
@@ -276,6 +302,53 @@ function removedMembersOf(organizationId: string): Promise<RemovedMember[]> {
   });
   removedMembersCache.set(organizationId, { at: Date.now(), value });
   return value;
+}
+
+/**
+ * The reports a business's own people made for it: everyone in it now, and
+ * those who have left, for the time they belonged. A colleague's personal
+ * workspace, which the reach includes, isn't the business's work.
+ *
+ * `leftOut` is how many people have left with claims it can't include: those
+ * whose start isn't known, and any past the most recent few. It reads through
+ * the transaction the page reads the work in, and so does the reach: someone
+ * removed meanwhile would otherwise be in neither list.
+ */
+export async function businessWork(
+  organizationId: string,
+  db: Prisma.TransactionClient,
+): Promise<{ reports: Prisma.ReportWhereInput; leftOut: number }> {
+  const included = await loadRemovedMembers(organizationId, db);
+  const others = await db.user.findMany({
+    where: {
+      organizationLeftId: organizationId,
+      organizationLeftAt: { not: null },
+      id: { notIn: included.map((m) => m.userId) },
+      // Someone who came back is in the organisation, and so is their work.
+      OR: [{ organizationId: null }, { organizationId: { not: organizationId } }],
+    },
+    select: { id: true, organizationLeftAt: true },
+  });
+  const claimsLeftOut = others.length
+    ? await db.report.groupBy({
+        by: ["userId"],
+        where: {
+          claimProgress: { isNot: null },
+          // The demo job they were given to look at is no claim left out.
+          isSample: false,
+          OR: others.map((u) => ({ userId: u.id, createdAt: { lt: u.organizationLeftAt ?? undefined } })),
+        },
+      })
+    : [];
+  return {
+    reports: {
+      OR: [
+        { user: { organizationId } },
+        ...included.map((m) => ({ userId: m.userId, createdAt: { gte: m.from, lt: m.until } })),
+      ],
+    },
+    leftOut: claimsLeftOut.length,
+  };
 }
 
 async function loadRemovedMembers(
@@ -647,11 +720,12 @@ export async function resolveInspectionReach(
 async function resolveReach(
   session: SessionLike | null,
   intent: ScopeIntent,
+  tx?: Prisma.TransactionClient,
 ): Promise<TenancyResult<object>> {
   if (!session?.user?.id) {
     return { ok: false, status: 401, reason: "Unauthorized" };
   }
-  const scope = await resolveTenantScope(session, intent);
+  const scope = await resolveTenantScope(session, intent, tx);
   // Returned pre-wrapped in `AND`. A caller who later writes
   // `where.OR = [...]` for a search box then cannot erase the tenancy filter,
   // because it does not live on `OR`. The merge rule stops being something a
@@ -664,13 +738,15 @@ async function resolveReach(
 
 /**
  * Reach for a total on a dashboard: the same rules as `resolveReach`. Pass
- * `read` for jobs and reports, `read-financial` for money.
+ * `read` for jobs and reports, `read-financial` for money. Given a transaction,
+ * it answers for the people that transaction sees.
  */
 export async function resolveTotalsReach<T extends object>(
   session: SessionLike | null,
   intent: "read" | "read-financial",
+  tx?: Prisma.TransactionClient,
 ): Promise<TenancyResult<T>> {
-  return resolveReach(session, intent) as Promise<TenancyResult<T>>;
+  return resolveReach(session, intent, tx) as Promise<TenancyResult<T>>;
 }
 
 /**
@@ -755,6 +831,54 @@ export async function resolveInvoiceReach(
   return resolveReach(session, "read-financial") as Promise<
     TenancyResult<Prisma.InvoiceWhereInput>
   >;
+}
+
+const MAX_CURRENT_MEMBERS = 200;
+
+/** What each current member made since joining. An unproven start is left out. */
+async function currentMemberClauses(organizationId: string) {
+  const [organization, members] = await Promise.all([
+    prisma.organization.findUnique({ where: { id: organizationId }, select: { ownerId: true } }),
+    prisma.user.findMany({
+      where: { organizationId },
+      select: { id: true, email: true },
+      orderBy: { id: "asc" },
+      take: MAX_CURRENT_MEMBERS,
+    }),
+  ]);
+  if (members.length === MAX_CURRENT_MEMBERS) {
+    console.warn("[tenancy.current_members_truncated]", { organizationId });
+  }
+  const clauses = await Promise.all(
+    members.map(async (member) => {
+      // The owner never joined by invite: all their work is the organisation's.
+      if (member.id === organization?.ownerId) return { userId: member.id };
+      const from = await getMembershipStart(member.id, member.email, organizationId);
+      return from ? { userId: member.id, createdAt: { gte: from } } : null;
+    }),
+  );
+  return clauses.filter((clause) => clause !== null);
+}
+
+/**
+ * Invoices whose payments a caller may list and reconcile. Narrower than
+ * reading, like every write: their own, and their organisation's only for an
+ * ADMIN. Belonging to a job's workspace is not enough to change its money. The
+ * list feeds totals, so it never spans tenants. A member's invoices from before
+ * they joined are theirs, not the organisation's (same rule as
+ * `getResourceTenant`).
+ */
+export async function resolveInvoiceWriteReach(
+  session: SessionLike | null,
+): Promise<TenancyResult<Prisma.InvoiceWhereInput>> {
+  const userId = session?.user?.id;
+  if (!userId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const scope = await resolveTenantScope(session, "write");
+  const clauses = ownershipClauses(userId, scope).filter(
+    (clause) => !("workspace" in clause) && !("user" in clause),
+  );
+  if (scope.kind === "org") clauses.push(...(await currentMemberClauses(scope.organizationId)));
+  return { ok: true, data: { AND: [{ OR: clauses as Prisma.InvoiceWhereInput[] }] } };
 }
 
 export async function resolveReportReach(

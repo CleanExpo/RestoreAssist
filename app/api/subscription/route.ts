@@ -8,6 +8,7 @@ import { syncRecurringAddonsFromStripe } from "@/lib/billing/fulfill-recurring-a
 import { resolveLocalSubscriptionPlanDisplay } from "@/lib/pricing";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
+import { recordStatusChange } from "@/lib/billing/subscription-history";
 
 export async function GET(request: NextRequest) {
   try {
@@ -21,6 +22,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    const userId = session.user.id;
     const { searchParams } = new URL(request.url);
     const forceRefresh = searchParams.get("refresh") === "true";
 
@@ -104,10 +106,25 @@ export async function GET(request: NextRequest) {
           updateData.lastBillingDate = new Date(periodStart * 1000);
         }
 
-        // Update database with latest subscription data
-        await prisma.user.update({
-          where: { id: session.user.id },
-          data: updateData,
+        // Update database with latest subscription data, unless a webhook has
+        // changed the account since it was read: that is newer. A beginning or
+        // an end found here goes on record too, with the write that makes it.
+        await prisma.$transaction(async (tx) => {
+          const { count } = await tx.user.updateMany({
+            where: {
+              id: userId,
+              subscriptionId: user.subscriptionId,
+              subscriptionStatus: user.subscriptionStatus,
+            },
+            data: updateData,
+          });
+          if (count === 0) return;
+          await recordStatusChange(
+            tx,
+            { id: userId, subscriptionStatus: user.subscriptionStatus },
+            subscription,
+            mapped,
+          );
         });
 
         return NextResponse.json({

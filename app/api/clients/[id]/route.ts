@@ -5,6 +5,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { findClientByEmail } from "@/lib/clients/keep-client-details";
 import { isGone } from "@/lib/reports/report-customer";
+import { emailWouldChange, lowerPlainEmail } from "@/lib/validation/email";
 import { sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -169,7 +170,8 @@ export async function PUT(
     const { id } = await params;
     const body = await request.json();
     const name = sanitizeString(body.name, 200);
-    const typedEmail = sanitizeString(body.email, 320).toLowerCase();
+    // Kept as typed: an encoded apostrophe is an address mail cannot reach.
+    const typedEmail = lowerPlainEmail(typeof body.email === "string" ? body.email : "");
     const phone = sanitizeString(body.phone, 50);
     const address = sanitizeString(body.address, 500);
     const company = sanitizeString(body.company, 200);
@@ -186,6 +188,14 @@ export async function PUT(
       });
     }
     const notes = notesResult.value;
+    if (emailWouldChange(typedEmail)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Enter a valid email address",
+        status: 400,
+        fields: { email: "Enter a valid email address" },
+      });
+    }
 
     if (!name || !typedEmail) {
       return apiError(request, {
@@ -245,18 +255,15 @@ export async function PUT(
       });
     }
 
-    // The email the form opened with. One nobody typed over is not an edit, and
-    // must not put back what somebody has corrected since.
-    const emailShown =
-      typeof body.emailShown === "string"
-        ? sanitizeString(body.emailShown, 320).toLowerCase()
-        : null;
-    const untouched = emailShown !== null && typedEmail === emailShown;
+    // The address the form was opened with. One nobody typed over is not an
+    // edit, and must not put back what somebody has corrected since.
+    const loadedEmail =
+      typeof body.loadedEmail === "string" ? lowerPlainEmail(body.loadedEmail) : null;
+    const untouched = loadedEmail !== null && typedEmail === loadedEmail;
     if (
-      emailShown !== null &&
+      loadedEmail !== null &&
       !untouched &&
-      emailShown !== existingClient.email.toLowerCase() &&
-      typedEmail !== existingClient.email.toLowerCase()
+      loadedEmail !== lowerPlainEmail(existingClient.email)
     ) {
       return apiError(request, {
         code: "CONFLICT",

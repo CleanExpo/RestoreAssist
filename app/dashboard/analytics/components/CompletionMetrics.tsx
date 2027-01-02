@@ -13,6 +13,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import { Loader2, AlertCircle, TrendingUp, TrendingDown } from "lucide-react";
+import { shownHours } from "@/lib/analytics/report-period";
 import { cn } from "@/lib/utils";
 import {
   CHART_ACCENT,
@@ -22,6 +23,8 @@ import {
 
 // Recharts Tooltip has overly strict generic types; use an escape hatch
 const TooltipAny = Tooltip as any;
+
+const shownDays = (days: number | null) => (days === null ? "—" : shownHours(days));
 
 interface HazardMetric {
   hazardType: string;
@@ -36,9 +39,10 @@ interface TimeSeriesPoint {
 
 interface CompletionMetricsProps {
   overall?: {
-    avgDays: number;
-    medianDays: number;
-    p95Days: number;
+    /** Null while no report has a time to measure. */
+    avgDays: number | null;
+    medianDays: number | null;
+    p95Days: number | null;
     totalReports: number;
     completedReports?: number;
     completionRate?: number;
@@ -154,7 +158,7 @@ export default function CompletionMetrics({
                   "text-foreground",
                 )}
               >
-                {overall.avgDays.toFixed(1)}
+                {shownDays(overall.avgDays)}
               </p>
               <p
                 className={cn(
@@ -187,7 +191,7 @@ export default function CompletionMetrics({
                   "text-foreground",
                 )}
               >
-                {overall.medianDays.toFixed(1)}
+                {shownDays(overall.medianDays)}
               </p>
               <p
                 className={cn(
@@ -220,7 +224,7 @@ export default function CompletionMetrics({
                   "text-foreground",
                 )}
               >
-                {overall.p95Days.toFixed(1)}
+                {shownDays(overall.p95Days)}
               </p>
               <p
                 className={cn(
@@ -348,7 +352,7 @@ export default function CompletionMetrics({
                 contentStyle={CHART_TOOLTIP_STYLE}
                 className=""
                 formatter={(value: any) => [
-                  `${(value as number).toFixed(1)} days`,
+                  `${shownHours(value as number)} days`,
                   "Avg Time",
                 ]}
               />
@@ -406,7 +410,7 @@ export default function CompletionMetrics({
                   </div>
                   <div className="text-right">
                     <p className="font-semibold text-brand-harbour-600 dark:text-brand-harbour-400">
-                      {hazard.avgDays.toFixed(1)} days
+                      {shownHours(hazard.avgDays)} days
                     </p>
                   </div>
                 </div>
@@ -461,7 +465,7 @@ export default function CompletionMetrics({
                 contentStyle={CHART_TOOLTIP_STYLE}
                 className=""
                 formatter={(value: any) =>
-                  `${(value as number).toFixed(1)} days`
+                  `${shownHours(value as number)} days`
                 }
               />
               <Legend />

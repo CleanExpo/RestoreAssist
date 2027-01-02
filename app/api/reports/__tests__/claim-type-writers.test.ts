@@ -196,6 +196,13 @@ import { POST as postSynopsis } from "../[id]/synopsis/route";
 import { POST as postDetailed } from "../[id]/generate-detailed/route";
 import { GET as getForensicPdf } from "../[id]/generate-forensic-pdf/route";
 import { POST as postWeakness } from "../[id]/weakness-check/route";
+import { prisma as database } from "@/lib/prisma";
+
+// A save is one transaction: here, on the same stand-in.
+Object.assign(database, {
+  $transaction: (run: (tx: unknown) => unknown) => run(database),
+  $queryRaw: async () => [],
+});
 
 // ---------------------------------------------------------------------------
 // Fixtures and helpers

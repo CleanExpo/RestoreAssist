@@ -2,13 +2,17 @@
 
 import { TrendingUp, Clock, Zap, Loader2, Target } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { shownHours } from "@/lib/analytics/report-period";
 
 interface TopGrowingClient {
   name: string;
-  currentRevenue: number;
+  /** Null for a reader who may not see prices. */
+  currentRevenue: number | null;
   currentReports: number;
-  revenueChangePct: number;
+  revenueChangePct: number | null;
   reportChangePct: number;
+  /** Nothing in the period before, so there is no percentage. */
+  isNew?: boolean;
 }
 
 interface HazardTurnaround {
@@ -16,6 +20,15 @@ interface HazardTurnaround {
   avgHours: number;
   count: number;
 }
+
+/** One decimal, and never "0%" for something that moved. */
+const change = (pct: number) => {
+  const size = Math.abs(pct);
+  const shown = size > 0 && size < 0.1 ? "<0.1" : (Math.round(size * 10) / 10).toLocaleString("en-AU");
+  return `${pct > 0 ? "+" : pct < 0 ? "-" : ""}${shown}%`;
+};
+
+const jobs = (count: number) => `${count} job${count === 1 ? "" : "s"}`;
 
 interface InsightsMoversProps {
   topGrowingClients: TopGrowingClient[];
@@ -133,13 +146,16 @@ export default function InsightsMovers({
                 <span
                   className={cn(
                     "font-semibold shrink-0",
-                    c.revenueChangePct >= 0
+                    (c.revenueChangePct ?? c.reportChangePct) >= 0
                       ? "text-success"
                       : "text-destructive",
                   )}
                 >
-                  {c.revenueChangePct >= 0 ? "+" : ""}
-                  {c.revenueChangePct}%
+                  {c.isNew
+                    ? "New"
+                    : c.revenueChangePct != null
+                    ? change(c.revenueChangePct)
+                    : `${change(c.reportChangePct)} reports`}
                 </span>
               </li>
             ))}
@@ -181,9 +197,12 @@ export default function InsightsMovers({
                   )}
                 >
                   {h.hazard}
+                  <span className="ml-1 text-xs text-muted-foreground">
+                    ({jobs(h.count)})
+                  </span>
                 </span>
                 <span className="text-amber-500 font-semibold">
-                  {h.avgHours.toFixed(1)}h
+                  {shownHours(h.avgHours)}h
                 </span>
               </li>
             ))}
@@ -192,7 +211,7 @@ export default function InsightsMovers({
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              No completion data
+              No finished jobs with a turnaround time in this period
             </p>
           )}
         </div>
@@ -225,9 +244,12 @@ export default function InsightsMovers({
                   )}
                 >
                   {h.hazard}
+                  <span className="ml-1 text-xs text-muted-foreground">
+                    ({jobs(h.count)})
+                  </span>
                 </span>
                 <span className="text-brand-harbour-500 font-semibold">
-                  {h.avgHours.toFixed(1)}h
+                  {shownHours(h.avgHours)}h
                 </span>
               </li>
             ))}
@@ -236,7 +258,7 @@ export default function InsightsMovers({
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              No completion data
+              No finished jobs with a turnaround time in this period
             </p>
           )}
         </div>

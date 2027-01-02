@@ -31,7 +31,8 @@ interface Report {
   hazardType: string;
   createdAt: string;
   updatedAt: string;
-  completionDate: string | null;
+  createdOn: string;
+  completedOn: string | null;
   pendingApprovals: number;
   approvedCount: number;
   rejectedCount: number;
@@ -159,12 +160,11 @@ export default function PortalDashboard() {
 
               <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4 text-xs text-slate-500">
                 <span>
-                  Created {new Date(report.createdAt).toLocaleDateString()}
+                  Created {report.createdOn}
                 </span>
-                {report.completionDate && (
+                {report.completedOn && (
                   <span>
-                    Completed{" "}
-                    {new Date(report.completionDate).toLocaleDateString()}
+                    Completed {report.completedOn}
                   </span>
                 )}
               </div>

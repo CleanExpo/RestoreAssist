@@ -74,6 +74,7 @@ export async function POST(
           title: true,
           reportNumber: true,
           clientName: true,
+          clientContactDetails: true,
           propertyAddress: true,
           client: { select: { name: true, email: true } },
           inspection: {
@@ -112,7 +113,16 @@ export async function POST(
         resolveClientRecipient({
           reportClient: report.client,
           inspectionClient: report.inspection?.client,
+          reportContactDetails: report.clientContactDetails,
         })?.email ?? "";
+      if (!recipient && !report.client && report.inspection?.client?.email?.trim()) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "The email on this report doesn't match the job's client, so it was not sent. Download the PDF to send it yourself, or ask RestoreAssist support to link the right client.",
+          status: 409,
+        });
+      }
       if (!EMAIL_SHAPE.test(recipient)) {
         return apiError(request, {
           code: "CONFLICT",

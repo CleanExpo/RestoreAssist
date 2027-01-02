@@ -33,8 +33,8 @@ export default function ClientEditPage() {
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [clientName, setClientName] = useState("");
-  const [emailShown, setEmailShown] = useState("");
   const [savedOptOut, setSavedOptOut] = useState(false);
+  const [loadedEmail, setLoadedEmail] = useState("");
 
   const [form, setForm] = useState<ClientFormData>({
     name: "",
@@ -65,7 +65,7 @@ export default function ClientEditPage() {
       const data = await response.json();
       setSavedOptOut(data.pulseOptOut === true);
       setClientName(data.name ?? "");
-      setEmailShown(data.email ?? "");
+      setLoadedEmail(data.email ?? "");
       setForm({
         name: data.name ?? "",
         email: data.email ?? "",
@@ -117,7 +117,7 @@ export default function ClientEditPage() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         // The email it opened with, so one corrected since is not put back.
-        body: JSON.stringify({ ...form, emailShown }),
+        body: JSON.stringify({ ...form, loadedEmail }),
       });
 
       if (!response.ok) {

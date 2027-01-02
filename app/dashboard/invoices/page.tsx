@@ -39,6 +39,7 @@ import { DeleteConfirmationDialog } from "@/components/DeleteConfirmationDialog"
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
 import { SimpleDashboardPageFrame } from "@/app/dashboard/components/SimpleDashboardPageFrame";
 import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 interface Invoice {
   updatedAt?: string;
@@ -444,7 +445,7 @@ export default function InvoicesPage() {
                     {invoice.customerName}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Due {formatDate(invoice.dueDate)}
+                    Due {formatDate(writtenDay(invoice.dueDate))}
                   </div>
                 </div>
                 <div className="text-right flex-shrink-0">
@@ -537,10 +538,10 @@ export default function InvoicesPage() {
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-400">
-                      {formatDate(invoice.invoiceDate)}
+                      {formatDate(writtenDay(invoice.invoiceDate))}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-400">
-                      {formatDate(invoice.dueDate)}
+                      {formatDate(writtenDay(invoice.dueDate))}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="text-sm font-medium text-slate-900 dark:text-white">

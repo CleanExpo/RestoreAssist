@@ -2,11 +2,13 @@
 
 import { ArrowRight, TrendingUp, TrendingDown, Minus } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { shortMoney } from "@/lib/analytics/report-period";
 
 interface PeriodComparisonData {
-  current: { reports: number; revenue: number };
-  previous: { reports: number; revenue: number };
-  changes: { reports: string; revenue: string };
+  // Revenue is null for a reader who may not see prices.
+  current: { reports: number; revenue: number | null };
+  previous: { reports: number; revenue: number | null };
+  changes: { reports: string; revenue: string | null };
 }
 
 interface PeriodComparisonProps {
@@ -75,8 +77,8 @@ export default function PeriodComparison({
 
   const revenueChange = data.changes.revenue;
   const reportsChange = data.changes.reports;
-  const revenueUp = revenueChange.startsWith("+") && revenueChange !== "+0%";
-  const revenueDown = revenueChange.startsWith("-");
+  const revenueUp = !!revenueChange?.startsWith("+") && revenueChange !== "+0%";
+  const revenueDown = !!revenueChange?.startsWith("-");
   const reportsUp = reportsChange.startsWith("+") && reportsChange !== "+0%";
   const reportsDown = reportsChange.startsWith("-");
 
@@ -123,14 +125,16 @@ export default function PeriodComparison({
           <p className={cn("text-xs", "text-muted-foreground")}>
             reports
           </p>
-          <p
-            className={cn(
-              "text-sm font-semibold mt-1",
-              "text-foreground/90",
-            )}
-          >
-            ${(data.previous.revenue / 1000).toFixed(1)}K
-          </p>
+          {data.previous.revenue != null && (
+            <p
+              className={cn(
+                "text-sm font-semibold mt-1",
+                "text-foreground/90",
+              )}
+            >
+              {shortMoney(data.previous.revenue)}
+            </p>
+          )}
         </div>
         <div className="flex flex-col items-center justify-center gap-2">
           <ArrowRight className="w-5 h-5 text-amber-500" />
@@ -147,18 +151,20 @@ export default function PeriodComparison({
             >
               {reportsChange} reports
             </span>
-            <span
-              className={cn(
-                "text-xs font-medium",
-                revenueUp
-                  ? "text-success"
-                  : revenueDown
-                    ? "text-destructive"
-                    : "text-neutral-500",
-              )}
-            >
-              {revenueChange} revenue
-            </span>
+            {revenueChange != null && (
+              <span
+                className={cn(
+                  "text-xs font-medium",
+                  revenueUp
+                    ? "text-success"
+                    : revenueDown
+                      ? "text-destructive"
+                      : "text-neutral-500",
+                )}
+              >
+                {revenueChange} revenue
+              </span>
+            )}
           </div>
         </div>
         <div
@@ -186,14 +192,16 @@ export default function PeriodComparison({
           <p className={cn("text-xs", "text-muted-foreground")}>
             reports
           </p>
-          <p
-            className={cn(
-              "text-sm font-semibold mt-1",
-              "text-amber-600 dark:text-amber-400",
-            )}
-          >
-            ${(data.current.revenue / 1000).toFixed(1)}K
-          </p>
+          {data.current.revenue != null && (
+            <p
+              className={cn(
+                "text-sm font-semibold mt-1",
+                "text-amber-600 dark:text-amber-400",
+              )}
+            >
+              {shortMoney(data.current.revenue)}
+            </p>
+          )}
         </div>
       </div>
       <div
@@ -216,20 +224,22 @@ export default function PeriodComparison({
             Reports {data.changes.reports}
           </span>
         </div>
-        <div className="flex items-center gap-2">
-          {revenueUp ? (
-            <TrendingUp className="w-4 h-4 text-success" />
-          ) : revenueDown ? (
-            <TrendingDown className="w-4 h-4 text-destructive" />
-          ) : (
-            <Minus className="w-4 h-4 text-neutral-500" />
-          )}
-          <span
-            className={cn("text-sm", "text-muted-foreground")}
-          >
-            Revenue {data.changes.revenue}
-          </span>
-        </div>
+        {revenueChange != null && (
+          <div className="flex items-center gap-2">
+            {revenueUp ? (
+              <TrendingUp className="w-4 h-4 text-success" />
+            ) : revenueDown ? (
+              <TrendingDown className="w-4 h-4 text-destructive" />
+            ) : (
+              <Minus className="w-4 h-4 text-neutral-500" />
+            )}
+            <span
+              className={cn("text-sm", "text-muted-foreground")}
+            >
+              Revenue {data.changes.revenue}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

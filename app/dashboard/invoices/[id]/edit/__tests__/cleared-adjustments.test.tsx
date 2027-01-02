@@ -12,7 +12,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import toast from "react-hot-toast";
-import { ANOTHER_CUSTOMER } from "@/lib/invoices/former-customer";
+import { ANOTHER_CUSTOMER, ANSWER_FIRST } from "@/lib/invoices/former-customer";
 import EditInvoicePage from "../page";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -89,7 +89,8 @@ it("sends each line's id, and does not fill in terms that were left empty", asyn
   expect(sent[0]).toMatchObject({
     lineItems: [{ id: "l1", description: "Drying" }],
     terms: null,
-    footer: null,
+    // None was saved, and the PDF prints this for none.
+    footer: "Thank you for your business!",
     customerABN: "11 111 111 111",
     clientId: "client_a",
   });
@@ -143,13 +144,19 @@ it("takes the client off when the customer is typed in by hand", async () => {
 it("takes the last customer's details off once the form names someone else", async () => {
   const { sent, save } = await open({ customerPhone: "07 1111" });
   fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
-  // The email alone is a correction.
+  // The email alone may be a correction, so it asks before it sends the details there.
+  await save();
+  expect(sent).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /^same customer/i }));
   await save();
   expect(sent[0]).toMatchObject({ clientId: "client_a", customerABN: "11 111 111 111" });
   const name = screen.getByText("Customer Name *", { selector: "label" }).nextElementSibling!;
   fireEvent.change(name, { target: { value: "Someone Else" } });
+  fireEvent.change(screen.getByDisplayValue("else@example.com"), { target: { value: "new@example.com" } });
   await save();
   expect(sent).toHaveLength(1);
+  expect(toast.error).toHaveBeenLastCalledWith(ANSWER_FIRST);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
   expect(toast).toHaveBeenLastCalledWith(ANOTHER_CUSTOMER);
   await save();
   expect(sent[1]).toMatchObject({
@@ -158,6 +165,42 @@ it("takes the last customer's details off once the form names someone else", asy
     customerPhone: null,
     customerABN: null,
   });
+});
+
+it("takes the details off when the email is a namesake's", async () => {
+  const { sent, save } = await open({ customerPhone: "07 1111" });
+  fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
+  await save();
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
+  // The name was filled in too, and may not be this person's.
+  await save();
+  expect(sent).toHaveLength(0);
+  fireEvent.change(screen.getByText("Customer Name *", { selector: "label" }).nextElementSibling!, {
+    target: { value: "Mock Customer" },
+  });
+  await save();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ clientId: null, customerEmail: "else@example.com", customerPhone: null, customerABN: null });
+});
+
+it("still knows whose details they are after the client list was looked at", async () => {
+  const { sent, save } = await open({ clientId: null, customerPhone: "07 1111" });
+  fireEvent.click(screen.getByRole("button", { name: /existing client/i }));
+  fireEvent.click(screen.getByRole("button", { name: /manual entry/i }));
+  fireEvent.change(screen.getByDisplayValue("Mock Customer"), { target: { value: "Someone Else" } });
+  fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
+  await save();
+  expect(sent).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
+  await save();
+  expect(sent[0]).toMatchObject({ customerEmail: "else@example.com", customerPhone: null, customerABN: null });
+});
+
+it("leaves an emptied footer empty", async () => {
+  const { sent, save } = await open();
+  fireEvent.change(screen.getByDisplayValue("Thank you for your business!"), { target: { value: "" } });
+  await save();
+  expect(sent[0]).toMatchObject({ footer: "" });
 });
 
 it("puts back what this invoice says about a listed client, not what the list says", async () => {
@@ -240,4 +283,50 @@ it("sends an id only for a line the invoice already has", async () => {
   const lines = sent[0].lineItems as object[];
   expect(lines).toMatchObject([{ id: "l1" }, { description: "Labour", unitPrice: 0 }]);
   expect(lines[1]).not.toHaveProperty("id");
+});
+
+it("takes the details off even when one of them was corrected first", async () => {
+  const { sent, save } = await open({ customerPhone: "07 1111" });
+  fireEvent.change(screen.getByDisplayValue("07 1111"), { target: { value: "07 2222" } });
+  const box = (label: string) => screen.getByText(label, { selector: "label" }).nextElementSibling!;
+  fireEvent.change(box("Customer Name *"), { target: { value: "Someone Else" } });
+  fireEvent.change(box("Email *"), { target: { value: "else@example.com" } });
+  await save();
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
+  await save();
+  expect(sent.at(-1)).toMatchObject({ customerName: "Someone Else", customerPhone: null, customerABN: null });
+});
+
+it("still knows whose details they are when Manual Entry is pressed again", async () => {
+  const { sent, save } = await open({ clientId: null, customerPhone: "07 1111" });
+  fireEvent.click(screen.getByRole("button", { name: /manual/i }));
+  expect(screen.getByDisplayValue("07 1111")).toBeInTheDocument();
+  const box = (label: string) => screen.getByText(label, { selector: "label" }).nextElementSibling!;
+  fireEvent.change(box("Customer Name *"), { target: { value: "Someone Else" } });
+  fireEvent.change(box("Email *"), { target: { value: "else@example.com" } });
+  await save();
+  expect(sent).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
+  await save();
+  expect(sent[0]).toMatchObject({ customerPhone: null, customerABN: null });
+});
+
+it("asks when only the client link could be someone else's, and names nothing that isn't there", async () => {
+  const { sent, save } = await open({ customerABN: null });
+  fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
+  await save();
+  expect(sent).toHaveLength(0);
+  expect(screen.getByRole("alert")).toHaveTextContent(/linked to their client record/);
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/phone|address|ABN/);
+  fireEvent.click(screen.getByRole("button", { name: /^same customer/i }));
+  await save();
+  expect(sent[0]).toMatchObject({ clientId: "client_a", customerConfirmed: true });
+});
+
+it("names only the details that are on the invoice", async () => {
+  const { save } = await open({ clientId: null, customerPhone: "07 1111" });
+  fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
+  await save();
+  expect(screen.getByRole("alert")).toHaveTextContent("Their phone and ABN are on this invoice.");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/client record/);
 });

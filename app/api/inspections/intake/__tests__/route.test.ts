@@ -16,7 +16,9 @@ const m = vi.hoisted(() => {
     getServerSession: vi.fn(),
     tx,
     prismaMock: {
+      workspaceMember: { findMany: async () => [] },
       user: { findUnique: vi.fn() },
+      client: { findFirst: vi.fn() },
       organization: { update: vi.fn(), findUnique: vi.fn() },
       organizationJobSequence: { findUnique: vi.fn() },
       $transaction: vi.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
@@ -25,6 +27,7 @@ const m = vi.hoisted(() => {
     replaceCached: vi.fn(async (..._a: unknown[]) => true),
     allocate: vi.fn(),
     zohoPush: vi.fn(),
+    customerPush: vi.fn(),
     seed: vi.fn(async (..._a: unknown[]) => true),
     reportError: vi.fn(),
   };
@@ -35,6 +38,10 @@ vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => m.getServerSession(...a),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// Client matching has its own tests (lib/clients/__tests__); here it links.
+vi.mock("@/lib/clients/match-client-for-intake", () => ({
+  matchClientForIntake: vi.fn(async () => ({ status: "linked", clientId: "client-1", matchedBy: "email" })),
+}));
 vi.mock("@/lib/prisma", () => ({ prisma: m.prismaMock }));
 vi.mock("@/lib/idempotency", async () => {
   const real = await vi.importActual<typeof import("@/lib/idempotency")>("@/lib/idempotency");
@@ -52,6 +59,7 @@ vi.mock("@/lib/jobs/job-number", async () => {
 });
 vi.mock("@/lib/integrations/zoho/queue", () => ({
   scheduleZohoInspectionPush: (...a: unknown[]) => m.zohoPush(...a),
+  enqueueZohoCustomer: (...a: unknown[]) => m.customerPush(...a),
 }));
 vi.mock("@/lib/compliance/seed-make-safe", () => ({
   ensureMakeSafeSeeded: (...a: unknown[]) => m.seed(...a),
@@ -61,6 +69,7 @@ vi.mock("@/lib/observability", () => ({
 }));
 
 import { POST } from "../route";
+import { matchClientForIntake } from "@/lib/clients/match-client-for-intake";
 import { GET as GET_SETTINGS, PATCH as PATCH_SETTINGS } from "../settings/route";
 
 const DB_ORG = "org-from-database";
@@ -73,7 +82,7 @@ const validBody = {
   propertyPostcode: "2750",
   policyNumber: "POL-123",
   claimNumber: "CLM-987",
-  clientType: "LOSS_ADJUSTER",
+  clientType: "CLIENT",
   insuredName: SECRET_NAME,
   insuredPhone: SECRET_PHONE,
   insuredEmail: SECRET_EMAIL,
@@ -144,7 +153,7 @@ describe("POST /api/inspections/intake", () => {
     expect(data.jobNumberOrganizationId).toBe(DB_ORG);
     expect(data.jobNumber).toBe("DRC-0007");
     expect(data.userId).toBe("user-1");
-    expect(data.clientType).toBe("LOSS_ADJUSTER");
+    expect(data.clientType).toBe("CLIENT");
     expect(data.policyNumber).toBe("POL-123");
     expect(data.claimNumber).toBe("CLM-987");
   });
@@ -182,7 +191,11 @@ describe("POST /api/inspections/intake", () => {
     expect(json).toEqual({
       inspection: { id: "insp-1", jobNumber: "DRC-0007", inspectionNumber: expect.stringMatching(/^NIR-/) },
       makeSafeSeeded: true,
+      clientLink: { status: "linked", clientId: "client-1", matchedBy: "email" },
     });
+    expect(tx.inspection.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ clientId: "client-1" }) }),
+    );
     expect(completeInTx).toHaveBeenCalledWith(expect.objectContaining({ tx, scope: "user-1", responseStatus: 201 }));
     const cached = (completeInTx.mock.calls[0] as unknown as [{ responseBody: string }])[0].responseBody;
     const audit = JSON.stringify(tx.auditLog.create.mock.calls[0][0]);
@@ -193,6 +206,27 @@ describe("POST /api/inspections/intake", () => {
     }
     expect(audit).toContain("DRC-0007");
     expect(zohoPush).toHaveBeenCalledWith("insp-1");
+  });
+
+  it("pushes a client created at intake to the CRM, like the Clients screen does", async () => {
+    vi.mocked(matchClientForIntake).mockResolvedValueOnce({ status: "created", clientId: "client-new" });
+    const row = { id: "client-new", name: "Pat", email: "p@example.com", phone: null, address: null, company: null };
+    // Resolve on the next turn so a fire-and-forget lookup would miss the assertion.
+    prismaMock.client.findFirst.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(row), 0)));
+    m.customerPush.mockClear();
+    expect((await POST(post(validBody))).status).toBe(201);
+    expect(m.customerPush).toHaveBeenCalledWith("user-1", row);
+    expect(prismaMock.client.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "client-new", userId: "user-1" } }),
+    );
+  });
+
+  it("does not fetch or push a linked client for the CRM", async () => {
+    m.customerPush.mockClear();
+    prismaMock.client.findFirst.mockClear();
+    expect((await POST(post(validBody))).status).toBe(201);
+    expect(prismaMock.client.findFirst).not.toHaveBeenCalled();
+    expect(m.customerPush).not.toHaveBeenCalled();
   });
 
   it("answers 409 and marks the save uncertain when the idempotency reservation is lost", async () => {

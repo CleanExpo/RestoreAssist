@@ -15,7 +15,6 @@ import {
 import {
   currentAnswers,
   interviewForPage,
-  interviewProgress,
   savedAnswers,
   type CurrentAnswer,
 } from "@/lib/interview/saved-answers";
@@ -92,17 +91,15 @@ export async function GET(
 
     // Counted now. One finished before every question was needed still says
     // that it was finished, and how many were never answered.
-    const progress = interviewProgress(
-      {
-        ...interviewSession,
-        ownQuestions: await ownQuestionsOf(prisma, interviewSession.standardsReferences),
-      },
-      currentAnswers(interviewSession.answers, interviewSession.responses),
-    );
+    const shown = interviewForPage({
+      ...interviewSession,
+      ownQuestions: await ownQuestionsOf(prisma, interviewSession.standardsReferences),
+    });
+    const { progress } = shown;
     return NextResponse.json({
       session: {
         ...interviewSession,
-        ...interviewForPage(interviewSession),
+        ...shown,
         totalAnswersGiven: progress.answered,
         totalQuestionsAsked: progress.total,
         unanswered: progress.open.length,
