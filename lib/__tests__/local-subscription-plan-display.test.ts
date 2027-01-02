@@ -19,9 +19,11 @@ describe("resolveLocalSubscriptionPlanDisplay", () => {
     );
   });
 
-  it("defaults empty plan names to the catalog Monthly Plan", () => {
-    expect(resolveLocalSubscriptionPlanDisplay(null).amountCents).toBe(9900);
-    expect(resolveLocalSubscriptionPlanDisplay("").name).toBe("Monthly Plan");
+  it.each([null, "", "Monthly Plan - Founders"])("guesses no price for a plan recorded as %j", (plan) => {
+    expect(resolveLocalSubscriptionPlanDisplay(plan)).toMatchObject({
+      name: plan || "Subscription",
+      amountCents: null,
+    });
   });
 
   it("keeps Lifetime as a zero-amount display label", () => {

@@ -147,7 +147,7 @@ describe("stripe webhook — an ordinary processing failure is observable (relea
         data: [
           {
             current_period_end: 2_000_000_000,
-            price: { recurring: { interval: "month" } },
+            price: { id: "price_plan", recurring: { interval: "month" } },
           },
         ],
       },

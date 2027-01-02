@@ -47,6 +47,12 @@ async function deliver(
   });
   if (!user?.email) return "no address";
   const currency = session.currency?.toUpperCase() ?? null;
+  const amount =
+    currency && typeof session.amount_total === "number"
+      ? amountFromStripe(session.amount_total, currency)
+      : null;
+  // One that was told to stop is not billed again.
+  const renews = !subscription.cancel_at_period_end && !subscription.cancel_at;
   await deliverEmailOnce({
     ...message(session.id, userId),
     recipient: user.email,
@@ -57,14 +63,11 @@ async function deliver(
         recipientName: user.name ?? "there",
         planName: planNameFromStripe(subscription) ?? session.metadata?.tier ?? "RestoreAssist",
         // Unknown is left out of the email. It is not nothing.
-        charged:
-          currency && typeof session.amount_total === "number"
-            ? { amount: amountFromStripe(session.amount_total, currency), currency }
-            : null,
+        charged: currency && amount !== null ? { amount, currency } : null,
         invoiceUrl:
           typeof session.invoice === "string" ? null : (session.invoice?.hosted_invoice_url ?? null),
         dashboardUrl: `${getAppUrl()}/dashboard`,
-        nextBillingDate: periodOf(subscription).end ?? null,
+        nextBillingDate: (renews && periodOf(subscription).end) || null,
       }),
   });
   return null;

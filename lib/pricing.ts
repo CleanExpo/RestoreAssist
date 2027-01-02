@@ -201,13 +201,9 @@ export function resolveLocalSubscriptionPlanDisplay(
   const monthly = PRICING_CONFIG.pricing.monthly;
   const plan = (subscriptionPlan ?? "").trim();
 
-  // Ops / Stripe fulfillment both stamp "Monthly Plan".
-  if (
-    !plan ||
-    plan === monthly.name ||
-    plan === monthly.displayName ||
-    /^monthly/i.test(plan)
-  ) {
+  // Ops / Stripe fulfillment both stamp "Monthly Plan". Only that is the plan
+  // in the catalog: another monthly one can have a price of its own.
+  if (plan === monthly.name || plan === monthly.displayName) {
     return {
       name: monthly.name,
       amountCents: Math.round(monthly.amount * 100),
@@ -228,7 +224,7 @@ export function resolveLocalSubscriptionPlanDisplay(
   // Unknown / grandfathered labels: keep the stored name, and say nothing of a
   // price that isn't in the catalog.
   return {
-    name: plan,
+    name: plan || "Subscription",
     amountCents: null,
     currency: monthly.currency.toLowerCase(),
     interval: /^(yearly|annual)/i.test(plan) ? "year" : "month",

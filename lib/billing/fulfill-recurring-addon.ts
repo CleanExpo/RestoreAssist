@@ -24,6 +24,7 @@ import {
   getRecurringAddon,
   getRecurringAddonBySubscriptionType,
 } from "@/lib/billing/addon-registry";
+import { everySubscriptionOf } from "@/lib/billing/customer-subscriptions";
 import type { FulfillResult } from "@/lib/billing/fulfill-one-time";
 import {
   COMPLIMENTARY_PRICE_ID,
@@ -40,6 +41,14 @@ export interface RecurringAddonFulfillResult extends FulfillResult {
 /** An add-on subscription that is paid for, so its pack is on. */
 const isRunningAddon = (sub: Pick<Stripe.Subscription, "status">): boolean =>
   sub.status === "active" || sub.status === "trialing";
+
+/** Which add-on a subscription is for. Older ones can say only the SKU. */
+const addonOf = ({ metadata }: Pick<Stripe.Subscription, "metadata">) =>
+  metadata?.type
+    ? getRecurringAddonBySubscriptionType(metadata.type)
+    : metadata?.sku
+      ? getRecurringAddon(metadata.sku)
+      : undefined;
 
 /** How often one event may find that its row changed before it gives up. */
 const MAX_WRITE_ATTEMPTS = 3;
@@ -58,8 +67,9 @@ const entitlementValues = (sub: Stripe.Subscription, perSeat?: boolean) => ({
  * - `not-an-addon`: not one of our recurring add-on subscriptions.
  * - `written`: the row now says what this subscription says.
  * - `kept`: the row was left as it was.
+ * - `changed`: the row is no longer the one the caller read before asking Stripe.
  */
-type WriteOutcome = "not-an-addon" | "written" | "kept";
+type WriteOutcome = "not-an-addon" | "written" | "kept" | "changed";
 
 /**
  * Upsert FeatureEntitlement from a Stripe Subscription's metadata.
@@ -98,9 +108,7 @@ async function applyAndHandOver(
 async function handOverToRunningAddon(
   ended: Stripe.Subscription,
 ): Promise<void> {
-  const descriptor = getRecurringAddonBySubscriptionType(
-    ended.metadata?.type ?? "",
-  );
+  const descriptor = addonOf(ended);
   const workspaceId = ended.metadata?.workspaceId;
   const customer =
     typeof ended.customer === "string" ? ended.customer : ended.customer?.id;
@@ -112,12 +120,11 @@ async function handOverToRunningAddon(
   });
   if (!row || row.active) return;
 
-  const listed = await stripe.subscriptions.list({ customer, limit: 100 });
-  const [newest] = listed.data
+  const [newest] = (await everySubscriptionOf(customer))
     .filter(
       (sub) =>
         isRunningAddon(sub) &&
-        sub.metadata?.type === ended.metadata?.type &&
+        addonOf(sub)?.sku === descriptor.sku &&
         sub.metadata?.workspaceId === workspaceId,
     )
     .sort((a, b) => b.created - a.created);
@@ -137,11 +144,10 @@ async function handOverToRunningAddon(
 /** The guarded write. The sync calls it directly: it applies running ones last. */
 async function writeAddonEntitlement(
   subscription: Stripe.Subscription,
+  /** The row as it was before Stripe was asked: the write needs it unchanged. */
+  asRead?: { row: { updatedAt: Date } | null },
 ): Promise<WriteOutcome> {
-  const subscriptionType = subscription.metadata?.type;
-  if (!subscriptionType) return "not-an-addon";
-
-  const descriptor = getRecurringAddonBySubscriptionType(subscriptionType);
+  const descriptor = addonOf(subscription);
   if (!descriptor) return "not-an-addon";
 
   const workspaceId = subscription.metadata?.workspaceId;
@@ -175,6 +181,11 @@ async function writeAddonEntitlement(
         updatedAt: true,
       },
     });
+  const unchanged: Prisma.FeatureEntitlementWhereInput[] = !asRead
+    ? []
+    : [asRead.row ? { updatedAt: asRead.row.updatedAt } : { id: { in: [] } }];
+  const hasChanged = (row: { updatedAt: Date } | null) =>
+    asRead !== undefined && row?.updatedAt?.getTime() !== asRead.row?.updatedAt?.getTime();
   const isUniqueConflict = (e: unknown) =>
     e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
   const facts = {
@@ -213,6 +224,7 @@ async function writeAddonEntitlement(
             ],
           },
           { OR: notHeldByAnother },
+          ...unchanged,
         ],
       },
       data: values,
@@ -225,8 +237,10 @@ async function writeAddonEntitlement(
     } catch (e) {
       if (!isUniqueConflict(e)) throw e;
       if ((await writeIfCurrent()).count > 0) return "written";
+      const current = await readRow();
+      if (hasChanged(current)) return "changed";
       console.warn(
-        isComplimentaryEntitlement(await readRow())
+        isComplimentaryEntitlement(current)
           ? "[recurring-addon] complimentary entitlement kept; subscription event not applied"
           : "[recurring-addon] entitlement is not held by this subscription; its ending was not applied",
         facts,
@@ -264,6 +278,7 @@ async function writeAddonEntitlement(
                 ? [...notHeldByAnother, replaceable]
                 : notHeldByAnother,
             },
+            ...unchanged,
           ],
         },
         create: { workspaceId, sku: descriptor.sku, ...values },
@@ -275,6 +290,7 @@ async function writeAddonEntitlement(
     }
 
     const current = await readRow();
+    if (hasChanged(current)) return "changed";
     if (isComplimentaryEntitlement(current)) {
       // A paid subscription exists for an add-on this business holds free
       // (a checkout that completed after the Founding Trial grant). The free
@@ -401,31 +417,47 @@ export async function fulfillRecurringAddonFromSession(
 export async function syncRecurringAddonsFromStripe(
   stripeCustomerId: string,
 ): Promise<{ examined: number; granted: number }> {
-  const listed = await stripe.subscriptions.list({
-    customer: stripeCustomerId,
-    status: "all",
-    limit: 100,
-  });
-
-  let examined = 0;
-  let granted = 0;
+  const listed = (await everySubscriptionOf(stripeCustomerId)).filter(addonOf);
 
   // The newest live subscription goes last. Each write guards itself (RA-8029);
   // this order means the row ends on the subscription being paid for. Stripe
   // lists newest first.
-  const oldestDeadToNewestLive = [...listed.data].sort(
+  listed.sort(
     (a, b) =>
       Number(isRunningAddon(a)) - Number(isRunningAddon(b)) ||
       a.created - b.created,
   );
 
-  for (const sub of oldestDeadToNewestLive) {
-    const type = sub.metadata?.type;
-    if (!type || !getRecurringAddonBySubscriptionType(type)) continue;
-    examined += 1;
-    const outcome = await writeAddonEntitlement(sub);
-    if (outcome === "written" && isRunningAddon(sub)) granted += 1;
+  let granted = 0;
+  for (const sub of listed) {
+    const { outcome, running } = await writeAsItIsNow(sub);
+    if (outcome === "written" && running) granted += 1;
   }
 
-  return { examined, granted };
+  return { examined: listed.length, granted };
+}
+
+/**
+ * The list is a moment in the past, and an event can have switched the add-on
+ * off since. So the row is read, then Stripe is asked about the one
+ * subscription, and the write needs the row unchanged in between.
+ */
+async function writeAsItIsNow(
+  listed: Stripe.Subscription,
+): Promise<{ outcome: WriteOutcome; running: boolean }> {
+  const sku = addonOf(listed)?.sku;
+  const workspaceId = listed.metadata?.workspaceId;
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const row =
+      sku && workspaceId
+        ? await prisma.featureEntitlement.findUnique({
+            where: { workspaceId_sku: { workspaceId, sku } },
+            select: { updatedAt: true },
+          })
+        : null;
+    const now = await stripe.subscriptions.retrieve(listed.id);
+    const outcome = await writeAddonEntitlement(now, { row });
+    if (outcome !== "changed") return { outcome, running: isRunningAddon(now) };
+  }
+  throw new Error(`add-on ${sku} kept changing while Stripe was being read`);
 }

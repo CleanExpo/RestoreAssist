@@ -12,6 +12,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     featureEntitlement: {
       upsert: vi.fn(),
+      findUnique: vi.fn(async () => null),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     user: { update: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
@@ -221,35 +222,38 @@ describe("handleCheckoutCompleted — addon_subscription", () => {
   });
 });
 
+/** The customer's subscriptions: as Stripe lists them, and one by one. */
+const customerHas = (data: { id: string }[]) => {
+  const { subscriptions } = stripe as unknown as {
+    subscriptions: { list: ReturnType<typeof vi.fn>; retrieve: ReturnType<typeof vi.fn> };
+  };
+  subscriptions.list = vi.fn().mockResolvedValue({ data });
+  mockRetrieve.mockImplementation(async (id: string) => data.find((s) => s.id === id));
+};
+
 describe("syncRecurringAddonsFromStripe", () => {
   it("applies entitlements for registry-marked customer subscriptions", async () => {
     const { syncRecurringAddonsFromStripe } = await import(
       "@/lib/billing/fulfill-recurring-addon"
     );
-    (
-      stripe as unknown as {
-        subscriptions: { list: ReturnType<typeof vi.fn> };
-      }
-    ).subscriptions.list = vi.fn().mockResolvedValue({
-      data: [
-        {
-          id: "sub_bk_live",
-          status: "active",
-          metadata: {
-            type: BOOKKEEPING_ADDON_SUBSCRIPTION_TYPE,
-            sku: "BOOKKEEPING",
-            workspaceId: "ws_1",
-          },
-          items: { data: [{ price: { id: "price_bk" }, quantity: 1 }] },
+    customerHas([
+      {
+        id: "sub_bk_live",
+        status: "active",
+        metadata: {
+          type: BOOKKEEPING_ADDON_SUBSCRIPTION_TYPE,
+          sku: "BOOKKEEPING",
+          workspaceId: "ws_1",
         },
-        {
-          id: "sub_base",
-          status: "active",
-          metadata: { type: "base_plan" },
-          items: { data: [{ price: { id: "price_base" }, quantity: 1 }] },
-        },
-      ],
-    });
+        items: { data: [{ price: { id: "price_bk" }, quantity: 1 }] },
+      },
+      {
+        id: "sub_base",
+        status: "active",
+        metadata: { type: "base_plan" },
+        items: { data: [{ price: { id: "price_base" }, quantity: 1 }] },
+      },
+    ]);
 
     const result = await syncRecurringAddonsFromStripe("cus_1");
     expect(result).toEqual({ examined: 1, granted: 1 });
@@ -278,11 +282,7 @@ describe("syncRecurringAddonsFromStripe", () => {
       [cancelled, paid],
     ]) {
       mockUpsert.mockClear();
-      (
-        stripe as unknown as {
-          subscriptions: { list: ReturnType<typeof vi.fn> };
-        }
-      ).subscriptions.list = vi.fn().mockResolvedValue({ data });
+      customerHas(data);
 
       await syncRecurringAddonsFromStripe("cus_1");
       const lastWrite = mockUpsert.mock.calls.at(-1)?.[0] as {

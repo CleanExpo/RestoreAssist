@@ -75,7 +75,7 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
       updatedAt: READ_AT,
     } as never);
     const ev = updated("active", { userId: "u1" }) as any;
-    ev.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
+    ev.data.object.items = { data: [{ current_period_end: 2_000_000_000, price: { id: "price_plan" } }] };
     await handle(ev);
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: {
@@ -91,20 +91,19 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
           },
         ],
       },
-      data: { subscriptionEndsAt: new Date(2_000_000_000 * 1000), nextBillingDate: new Date(2_000_000_000 * 1000) },
+      data: {
+        subscriptionEndsAt: new Date(2_000_000_000 * 1000),
+        nextBillingDate: new Date(2_000_000_000 * 1000),
+        // An older answer that is still on its way is then not written over it.
+        updatedAt: expect.any(Date),
+      },
     });
 
-    // Another user's subscription, or a period end already stored, writes nothing.
+    // Another user's subscription writes nothing.
     vi.mocked(prisma.user.update).mockClear();
     const other = updated("active", { userId: "u2" }) as any;
-    other.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
+    other.data.object.items = { data: [{ current_period_end: 2_000_000_000, price: { id: "price_plan" } }] };
     await handle(other);
-    vi.mocked(prisma.user.findFirst).mockResolvedValue({
-      id: "u1",
-      subscriptionStatus: "ACTIVE",
-      subscriptionEndsAt: new Date(2_000_000_000 * 1000),
-    } as never);
-    await handle(ev);
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 

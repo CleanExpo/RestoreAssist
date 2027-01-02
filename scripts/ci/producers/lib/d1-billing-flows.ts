@@ -82,7 +82,6 @@ export const D1_NOT_PURCHASE_INITIATING: Record<string, string> = {
   "app/api/webhooks/stripe/route.ts":
     "Stripe calls this, not a client; there is no iOS request to reject",
   "app/api/subscription/route.ts": "reads subscription state; sells nothing",
-  "app/api/check-active-subscription/route.ts": "read-only entitlement check",
   "app/api/verify-subscription/route.ts": "read-only verification after return",
   "app/api/addons/verify/route.ts": "read-only verification after return",
   "app/api/addons/check-pending/route.ts": "read-only pending-state check",

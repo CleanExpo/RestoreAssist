@@ -2,8 +2,9 @@
  * RA-8705 — the one owner of "tell the account holder about their base plan".
  *
  * Decides who is told, what they are told, and that they are told once. The
- * Stripe webhook calls the two tell functions after its status write. Neither
- * ever throws: a failed message must not fail the webhook. A failure is
+ * Stripe webhook calls the two tell functions after its status write. A failed
+ * message never fails the webhook; only an invoice Stripe can't be asked about
+ * does, because Stripe then sends the event again. A failed message is
  * reported, and the email ledger holds the durable outcome (FAILED or
  * AMBIGUOUS, never SENT without a provider receipt). A "plan ended" email that
  * is proven unsent is sent again by the scheduled retry job; a failed-renewal
@@ -18,10 +19,10 @@
 import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
 import { getAppUrl } from "@/lib/app-url";
-import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
 import { resendOwedEmails } from "@/lib/billing/owed-email";
 import { amountInWords } from "@/lib/billing/stripe-amount";
 import {
+  isAddonSubscription,
   isProvenHolder,
   type HeldSubscription,
 } from "@/lib/billing/live-base-subscription";
@@ -70,21 +71,13 @@ function australianDate(date: Date): string {
   });
 }
 
-/** A failed renewal: one email and one notice per Stripe invoice. */
-export async function tellHolderPaymentFailed(
-  invoice: Stripe.Invoice,
-  subscriptionId: string,
-): Promise<void> {
+/** Who a failed renewal is told to. Nobody when it isn't a plan, or isn't proven theirs. */
+async function holderOfFailedPlan(invoice: Stripe.Invoice, subscriptionId: string) {
   const context = { invoiceId: invoice.id, subscriptionId };
   try {
     // Stripe copies the subscription's metadata onto the invoice.
     const metadata = invoice.parent?.subscription_details?.metadata ?? null;
-    if (
-      metadata?.type &&
-      getRecurringAddonBySubscriptionType(metadata.type)
-    ) {
-      return;
-    }
+    if (isAddonSubscription({ metadata })) return null;
 
     // User.subscriptionId is @unique, so at most one account holds it.
     // findUnique compiles only while that is true.
@@ -93,7 +86,7 @@ export async function tellHolderPaymentFailed(
       select: HOLDER_FIELDS,
     });
     // Nobody holds it: an add-on or an unknown subscription.
-    if (!holder || holder.lifetimeAccess) return;
+    if (!holder || holder.lifetimeAccess) return null;
     // RA-8708: the one holder rule (lib/billing/live-base-subscription.ts).
     if (!isProvenHolder(holder, { id: subscriptionId, metadata })) {
       reportError(
@@ -106,11 +99,36 @@ export async function tellHolderPaymentFailed(
           ...context,
         },
       );
-      return;
+      return null;
     }
+    return holder;
+  } catch (error) {
+    reportError(error, {
+      stage: "subscription-notice:payment-failed",
+      ...context,
+    });
+    return null;
+  }
+}
 
+/**
+ * A failed renewal: one email and one notice per Stripe invoice. They go by the
+ * invoice as it is now, because it can have been paid since the event. Throws
+ * when Stripe can't be asked, so that the delivery fails and is sent again.
+ */
+export async function tellHolderPaymentFailed(
+  failed: Stripe.Invoice,
+  subscriptionId: string,
+): Promise<void> {
+  const holder = await holderOfFailedPlan(failed, subscriptionId);
+  if (!holder) return;
+  const invoice = failed.id ? await stripe.invoices.retrieve(failed.id) : failed;
+  if (invoice.status === "paid" || invoice.status === "void") return;
+  const context = { invoiceId: invoice.id, subscriptionId };
+  try {
     const currency = (invoice.currency ?? "aud").toUpperCase();
     const amount = amountInWords(invoice.amount_due, currency);
+    if (amount === null) throw new Error("Stripe gave no readable amount for the failed payment");
 
     await deliver(
       { stage: "subscription-notice:payment-failed", userId: holder.id, ...context },

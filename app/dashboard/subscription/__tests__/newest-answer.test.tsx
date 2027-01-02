@@ -87,6 +87,59 @@ describe("the Subscription page", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it("says lifetime access is paid for, not that it costs nothing a month", async () => {
+    const { container } = render(<SubscriptionPage />);
+    await asked[0].answer({
+      subscription: plan("Lifetime", {
+        currentPeriodStart: null,
+        currentPeriodEnd: null,
+        plan: { name: "Lifetime", amount: 0, currency: "aud", interval: "once" },
+      }),
+    });
+    expect(await screen.findByText("Paid once")).toBeInTheDocument();
+    expect(screen.getByText("Nothing more to pay")).toBeInTheDocument();
+    expect(container).not.toHaveTextContent("$0");
+  });
+
+  it("says a price in the currency's own units", async () => {
+    render(<SubscriptionPage />);
+    await asked[0].answer({
+      subscription: plan("Monthly Plan", { plan: { name: "Monthly Plan", amount: 9900, currency: "jpy", interval: "month" } }),
+    });
+    expect(await screen.findByText(/9,900/)).toBeInTheDocument();
+  });
+
+  it("keeps the newest list of packs when an older one comes back after it", async () => {
+    const lists: ((owned: string[]) => Promise<void>)[] = [];
+    const others = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((url, init) =>
+      String(url).startsWith("/api/addons/catalog")
+        ? new Promise<Response>((resolve) => {
+            lists.push((owned) =>
+              act(async () =>
+                resolve(
+                  Response.json({
+                    owned,
+                    addons: [{ sku: "BOOKKEEPING", name: "Bookkeeping pack", description: "", amount: 29, currency: "AUD", interval: "month" }],
+                  }),
+                ),
+              ),
+            );
+          })
+        : others(url, init),
+    );
+    const { container } = render(<SubscriptionPage />);
+    await asked[0].answer({ subscription: plan("Monthly Plan") });
+    await refresh();
+    await asked[1].answer({ subscription: plan("Monthly Plan"), refreshed: true });
+    await waitFor(() => expect(lists).toHaveLength(2));
+    await lists[1](["BOOKKEEPING"]);
+    await screen.findByText("Bookkeeping pack");
+    const newest = container.innerHTML;
+    await lists[0]([]);
+    expect(container.innerHTML).toBe(newest);
+  });
+
   it("shows no price and no dates it was not given", async () => {
     const { container } = render(<SubscriptionPage />);
     await asked[0].answer({

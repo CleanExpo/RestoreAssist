@@ -53,26 +53,21 @@ for (const f of [".env.production.local", ".env.local", ".env"]) {
   if (existsSync(p)) loadEnv({ path: p, override: false });
 }
 
+import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, type SubscriptionStatus } from "@prisma/client";
+import { Pool } from "pg";
 import Stripe from "stripe";
 // One owner for the API version. This file used to pin its own literal and
 // drifted four versions behind lib/stripe.ts without anything noticing.
 import { STRIPE_API_VERSION } from "../lib/stripe";
 import { accountFromStripe } from "../lib/billing/account-from-stripe";
 import { planAsItWas } from "../lib/billing/billing-period";
+import { reconcileArgs } from "../lib/billing/reconcile-args";
+import { PG_POOL_CONNECTION_TIMEOUT_MS, pgPoolTls } from "../lib/prisma-pool-config";
 import { writeFileSync } from "node:fs";
 
 // ── CLI flags ────────────────────────────────────────────────────────────────
-const args = process.argv.slice(2);
-const APPLY = args.includes("--apply");
-const customerArg = args.find((a) => a.startsWith("--customer"));
-const ONLY_CUSTOMER = customerArg
-  ? (args[args.indexOf(customerArg) + 1] ?? customerArg.split("=")[1] ?? null)
-  : null;
-const maxArg = args.find((a) => a.startsWith("--max"));
-const MAX_USERS = maxArg
-  ? Number(args[args.indexOf(maxArg) + 1] ?? maxArg.split("=")[1] ?? "0")
-  : 0;
+const { apply: APPLY, customer: ONLY_CUSTOMER, max: MAX_USERS } = reconcileArgs(process.argv.slice(2));
 
 // ── Env ──────────────────────────────────────────────────────────────────────
 if (!process.env.STRIPE_SECRET_KEY)
@@ -89,7 +84,12 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
   apiVersion: STRIPE_API_VERSION,
   typescript: true,
 });
-const prisma = new PrismaClient();
+const pool = new Pool({
+  ...pgPoolTls(process.env.DATABASE_URL),
+  max: 2,
+  connectionTimeoutMillis: PG_POOL_CONNECTION_TIMEOUT_MS,
+});
+const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
 
 // ── Diff producer ────────────────────────────────────────────────────────────
 
@@ -125,7 +125,7 @@ interface UserDrift {
   willApply: boolean;
 }
 
-/** Same-day equality treats Date|null comparisons as equal if within 1 minute. */
+/** Two dates are the same when they are within a minute of each other. */
 function dateEq(a: Date | null, b: Date | null): boolean {
   if (a === null && b === null) return true;
   if (a === null || b === null) return false;
@@ -151,7 +151,7 @@ async function main() {
   const startedAt = new Date();
   console.log(
     `[reconcile-stripe-subscriptions] mode=${APPLY ? "APPLY" : "DRY-RUN"} ` +
-      `customer=${ONLY_CUSTOMER ?? "*"} max=${MAX_USERS || "all"}`,
+      `customer=${ONLY_CUSTOMER ?? "*"} max=${MAX_USERS ?? "all"}`,
   );
 
   // 1. Users with stripeCustomerId. Each one is read again just before Stripe
@@ -175,7 +175,7 @@ async function main() {
       ? { stripeCustomerId: ONLY_CUSTOMER }
       : { stripeCustomerId: { not: null } },
     select: { id: true },
-    take: MAX_USERS > 0 ? MAX_USERS : undefined,
+    take: MAX_USERS ?? undefined,
     orderBy: { createdAt: "asc" },
   });
   console.log(`Found ${users.length} users with stripeCustomerId`);
@@ -190,6 +190,8 @@ async function main() {
   for (const { id } of users) {
     const user = await prisma.user.findUnique({ where: { id }, select: SNAPSHOT });
     if (!user?.stripeCustomerId) continue;
+    // It can have moved to another customer since it was listed.
+    if (ONLY_CUSTOMER && user.stripeCustomerId !== ONLY_CUSTOMER) continue;
     // Lifetime safeguard
     if (user.lifetimeAccess) {
       lifetimeSkipCount++;
@@ -238,7 +240,8 @@ async function main() {
     if (APPLY) {
       const { count } = await prisma.user.updateMany({
         where: { id: user.id, ...planAsItWas(user) },
-        data: desired.data,
+        // What was listed above, and nothing else.
+        data: Object.fromEntries(diffs.map(({ field, desired: wanted }) => [field, wanted])),
       });
       if (count === 0) {
         changedMeanwhile++;
@@ -262,7 +265,7 @@ async function main() {
     finishedAt: new Date().toISOString(),
     mode: APPLY ? "APPLY" : "DRY-RUN",
     onlyCustomer: ONLY_CUSTOMER,
-    maxUsers: MAX_USERS || null,
+    maxUsers: MAX_USERS,
     totals: {
       usersScanned: users.length,
       cleanNoChange: cleanCount,
@@ -294,10 +297,12 @@ async function main() {
   }
 
   await prisma.$disconnect();
+  await pool.end();
 }
 
 main().catch(async (err) => {
   console.error(err);
   await prisma.$disconnect();
+  await pool.end();
   process.exit(1);
 });

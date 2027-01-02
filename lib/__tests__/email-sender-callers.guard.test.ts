@@ -44,10 +44,10 @@ const CALL_SITES: Record<string, string[]> = {
     "app/api/webhooks/stripe/route.ts > endBasePlan.end",
   ],
   resendUnsentEndedNotices: [
-    "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob()",
+    "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob().run()",
   ],
   resendUnsentReceipts: [
-    "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob()",
+    "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob().run()",
   ],
   sendInviteEmail: [
     "app/api/team/invites/[id]/resend/route.ts > POST.withIdempotency().{send}",

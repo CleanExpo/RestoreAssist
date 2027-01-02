@@ -3,6 +3,8 @@
  * in the same commit as the change it tells of (queueEmailDelivery), so that it
  * is sent whatever stops the first try.
  */
+import { EmailDeliveryPending } from "@/lib/email-delivery-ledger";
+import { EmailDeliveryRejected } from "@/lib/email-delivery-errors";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
 
@@ -91,7 +93,13 @@ export async function resendOwedEmails(
           : Math.max(FIRST_WAIT_MS, row.attemptCount * WAIT_PER_ATTEMPT_MS);
       if (Date.now() - row.updatedAt.getTime() < wait) continue;
       const turn = await prisma.outboundEmailDelivery.updateMany({
-        where: { idempotencyKey: row.idempotencyKey, status: "FAILED", resolvedAt: null },
+        // As it was listed: another run may have taken this turn since.
+        where: {
+          idempotencyKey: row.idempotencyKey,
+          status: "FAILED",
+          resolvedAt: null,
+          updatedAt: row.updatedAt,
+        },
         data: { lastError: TURN_TAKEN, updatedAt: new Date() },
       });
       if (turn.count !== 1) continue;
@@ -100,6 +108,13 @@ export async function resendOwedEmails(
       if (notOwed) await closeUnsent(row.idempotencyKey, what, notOwed, context);
       else tried++;
     } catch (error) {
+      // Refused, or perhaps sent: it was tried all the same.
+      if (
+        error instanceof EmailDeliveryRejected ||
+        (error instanceof EmailDeliveryPending && error.state === "AMBIGUOUS")
+      ) {
+        tried++;
+      }
       reportError(error, context);
     }
   }

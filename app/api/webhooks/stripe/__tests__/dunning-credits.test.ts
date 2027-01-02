@@ -66,6 +66,7 @@ vi.mock("@/lib/stripe", async () => {
     stripe: {
       webhooks: { constructEvent },
       subscriptions: { retrieve: vi.fn() },
+      invoices: { retrieve: vi.fn(async (id: string) => ({ id, status: "open", amount_due: 9900, currency: "aud" })) },
       events: eventsAsDelivered(constructEvent),
     },
   };
@@ -134,7 +135,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
         id: "sub_new",
         status: "active",
         customer: "cus_1",
-        items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
+        items: { data: [{ current_period_end: PERIOD_END_UNIX, price: { id: "price_plan" } }] },
       }) as never,
     );
 
@@ -157,6 +158,33 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
     );
   });
 
+  it("an add-on that says only its SKU is not recorded as the plan", async () => {
+    vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(
+      makeEvent("customer.subscription.created", {
+        id: "sub_seat",
+        status: "active",
+        customer: "cus_1",
+        metadata: { sku: "TECHNICIAN_SEATS", userId: "u1" },
+        items: { data: [{ current_period_end: PERIOD_END_UNIX, price: { id: "price_seat" } }] },
+      }) as never,
+    );
+    expect((await POST(makeRequest())).status).toBe(200);
+    expect(userUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("starts the month's reports again for a new plan", async () => {
+    vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(
+      makeEvent("customer.subscription.created", {
+        id: "sub_new",
+        status: "active",
+        customer: "cus_1",
+        items: { data: [{ current_period_end: PERIOD_END_UNIX, price: { id: "price_plan" } }] },
+      }) as never,
+    );
+    expect((await POST(makeRequest())).status).toBe(200);
+    expect(userUpdateMany.mock.calls[0][0].data).toMatchObject({ monthlyReportsUsed: 0 });
+  });
+
   it("activates only the named owner when the subscription names a user", async () => {
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(
       makeEvent("customer.subscription.created", {
@@ -164,7 +192,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
         status: "active",
         customer: "cus_1",
         metadata: { userId: "u2" },
-        items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
+        items: { data: [{ current_period_end: PERIOD_END_UNIX, price: { id: "price_plan" } }] },
       }) as never,
     );
 
@@ -200,7 +228,7 @@ describe("customer.subscription.created — only a live plan activates (RA-8431)
           id: "sub_new",
           status,
           customer: "cus_1",
-          items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
+          items: { data: [{ current_period_end: PERIOD_END_UNIX, price: { id: "price_plan" } }] },
         }) as never,
       );
       expect((await POST(makeRequest())).status).toBe(200);
@@ -216,7 +244,7 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
     subscriptionsRetrieve.mockResolvedValue({
       id: "sub_1",
       status: "active",
-      items: { data: [{ current_period_start: PERIOD_START_UNIX, current_period_end: PERIOD_END_UNIX }] },
+      items: { data: [{ current_period_start: PERIOD_START_UNIX, current_period_end: PERIOD_END_UNIX, price: { id: "price_plan" } }] },
     });
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -253,12 +281,32 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
     );
   });
 
+  it("a renewal of a subscription that names the holder renews it", async () => {
+    subscriptionsRetrieve.mockResolvedValue({
+      id: "sub_1",
+      status: "active",
+      metadata: { userId: "u1" },
+      items: { data: [{ current_period_end: PERIOD_END_UNIX, price: { id: "price_plan" } }] },
+    });
+    vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(renewalInvoice() as never);
+    expect((await POST(makeRequest())).status).toBe(200);
+    expect(userUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "u1", ...asRead("sub_1") },
+        data: expect.objectContaining({
+          nextBillingDate: new Date(PERIOD_END_UNIX * 1000),
+          creditsRemaining: 999999,
+        }),
+      }),
+    );
+  });
+
   it("a renewal of a subscription that names another user changes nothing", async () => {
     subscriptionsRetrieve.mockResolvedValue({
       id: "sub_1",
       status: "active",
       metadata: { userId: "u2" },
-      items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
+      items: { data: [{ current_period_end: PERIOD_END_UNIX, price: { id: "price_plan" } }] },
     });
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(renewalInvoice() as never);
     expect((await POST(makeRequest())).status).toBe(200);
@@ -276,7 +324,7 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
     subscriptionsRetrieve.mockResolvedValue({
       id: "sub_1",
       status: "canceled",
-      items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
+      items: { data: [{ current_period_end: PERIOD_END_UNIX, price: { id: "price_plan" } }] },
     });
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(renewalInvoice() as never);
     expect((await POST(makeRequest())).status).toBe(200);

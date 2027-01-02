@@ -14,7 +14,9 @@ import {
   untilAccountHolds,
 } from "@/lib/billing/billing-period";
 import { isForAccount, isLiveBaseSubscription, planNameOf } from "@/lib/billing/live-base-subscription";
-import { firstOfNextMonth } from "@/lib/billing/monthly-reset";
+import { allowanceFor } from "@/lib/billing/monthly-reset";
+import { mustBeAsRead } from "@/lib/billing/account-as-read";
+import { readSubscription } from "@/lib/billing/customer-subscriptions";
 import { recordChange } from "@/lib/billing/subscription-history";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
@@ -197,13 +199,15 @@ export async function POST(request: NextRequest) {
             });
           }
 
-          const stripeSubscription = await stripe.subscriptions.retrieve(subscriptionId);
+          const stripeSubscription = await readSubscription(subscriptionId);
 
           // RA-6972: a replayed old success-page session_id can point at a
           // subscription that has since been superseded or cancelled. Only a
           // live one may (re)activate the account and reset the usage window.
           // "trialing" is live too for the base plan (Founding Trial).
           if (!isLiveBaseSubscription(stripeSubscription)) {
+            // It may have been taken up again while Stripe was answering.
+            await mustBeAsRead(session.user.id, account);
             return apiError(request, {
               code: "VALIDATION",
               message: "Subscription is not active",
@@ -246,6 +250,7 @@ export async function POST(request: NextRequest) {
             (id) => stripe.subscriptions.retrieve(id),
           );
           if (!decision.take) {
+            await mustBeAsRead(session.user.id, account);
             return apiError(request, {
               code: "CONFLICT",
               message: "Subscription is no longer current",
@@ -265,13 +270,9 @@ export async function POST(request: NextRequest) {
                 stripeCustomerId: sessionCustomer ?? undefined,
                 subscriptionId,
                 ...billingPeriod(stripeSubscription, account.subscriptionId),
-                // RA-6962 (review): the month's usage starts again ONLY on a
-                // genuinely DIFFERENT subscription id, never on a status flip. A
-                // renewal is lib/report-limits.ts's. The signup bonus is granted
-                // once, by the checkout.session.completed webhook.
-                ...(sameSubscription
-                  ? {}
-                  : { monthlyReportsUsed: 0, monthlyResetDate: firstOfNextMonth(new Date()) }),
+                // The signup bonus is granted once, by the
+                // checkout.session.completed webhook.
+                ...allowanceFor(subscriptionId, account.subscriptionId),
               },
             });
             if (count === 0) throw new AccountChanged(session.user.id);
@@ -304,7 +305,12 @@ export async function POST(request: NextRequest) {
             status: 409,
           });
         }
-        if ((stripeError as { code?: string } | null)?.code === "resource_missing") {
+        const code = (stripeError as { code?: string } | null)?.code;
+        // P2025: the account was deleted after they signed in.
+        if (code === "P2025") {
+          return apiError(request, { code: "NOT_FOUND", message: "User not found", status: 404 });
+        }
+        if (code === "resource_missing") {
           return apiError(request, {
             code: "NOT_FOUND",
             message: "This purchase could not be found",

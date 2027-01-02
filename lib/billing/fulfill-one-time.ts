@@ -44,7 +44,7 @@ export async function fulfillLifetimeFromSession(
   if (!userId) return { applied: false, reason: "missing userId metadata" };
 
   const customerId =
-    typeof session.customer === "string" ? session.customer : null;
+    typeof session.customer === "string" ? session.customer : (session.customer?.id ?? null);
 
   await prisma.user.update({
     where: { id: userId },

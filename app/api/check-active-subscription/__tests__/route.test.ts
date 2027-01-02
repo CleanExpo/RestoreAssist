@@ -30,26 +30,17 @@ const stripeMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work((await import("@/lib/prisma")).prisma)),
-    subscriptionEvent: {
-      findUnique: vi.fn(async () => null),
-      findMany: vi.fn(async () => []),
-      create: vi.fn(async () => ({ id: "h1" })),
-    },
+vi.mock("@/lib/prisma", () => {
+  const tx = {
     user: {
       findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(async () => ({ count: 1 })),
-      findUniqueOrThrow: vi.fn(async () => ({
-        subscriptionStatus: "ACTIVE",
-        subscriptionPlan: "Monthly Plan",
-        creditsRemaining: 0,
-      })),
     },
-  },
-}));
+    subscriptionEvent: { findUnique: vi.fn(async () => null), findMany: vi.fn(async () => []), create: vi.fn(async () => ({ id: "event_1" })) },
+  };
+  return { prisma: { ...tx, $transaction: (work: (client: typeof tx) => unknown) => work(tx) } };
+});
 
 import { POST } from "../route";
 import { getServerSession } from "next-auth";

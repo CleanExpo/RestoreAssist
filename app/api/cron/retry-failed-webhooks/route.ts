@@ -36,17 +36,19 @@ export async function GET(request: NextRequest) {
   const result = await runCronJob("retry-failed-webhooks", async () => {
     // RA-8481 — retryFailedEvents defaults to WEBHOOK_MAX_RETRIES, the one
     // bound shared with the reclaim and the drains; do not pass another.
-    let webhookFailure: unknown;
-    const webhookEvents = await retryFailedEvents().catch((error) => {
-      webhookFailure = error;
-      return 0;
-    });
-    // RA-8705: the "plan ended" emails that did not go out. Runs whether or
-    // not the webhook retries did.
-    const endedEmails = await resendUnsentEndedNotices();
+    // Each part runs whether or not the one before it did.
+    const failures: unknown[] = [];
+    const run = (part: () => Promise<number>) =>
+      part().catch((error) => {
+        failures.push(error);
+        return 0;
+      });
+    const webhookEvents = await run(() => retryFailedEvents());
+    // RA-8705: the "plan ended" emails that did not go out.
+    const endedEmails = await run(() => resendUnsentEndedNotices());
     // The same for the receipt of a plan that has started.
-    const receipts = await resendUnsentReceipts();
-    if (webhookFailure) throw webhookFailure;
+    const receipts = await run(() => resendUnsentReceipts());
+    if (failures.length > 0) throw failures[0];
     return {
       itemsProcessed: webhookEvents + endedEmails + receipts,
       metadata: { webhookEvents, endedEmails, receipts },
