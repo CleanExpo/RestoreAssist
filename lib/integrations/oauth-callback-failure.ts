@@ -19,9 +19,11 @@ export const OAUTH_ERROR_MESSAGES = {
   provider_error: "The provider reported an error. Connect again, or ask support to read the log.",
   multiple_organisations:
     "More than one Xero organisation was authorised. Connect again and tick exactly one organisation.",
+  multiple_company_files:
+    "MYOB did not say which company file to use, and this sign-in opens more than one. Connect again with a MYOB user who has access to only that file.",
   no_organisation: "No Xero organisation was authorised. Connect again and tick one organisation.",
   organisation_removed:
-    "The Xero organisation connected before is no longer authorised. Connect again and tick that organisation.",
+    "The Xero organisation connected before is no longer authorised. Connect again and tick that organisation. To use another one, disconnect Xero here first.",
   provider_rejected:
     "The provider refused the sign-in. Check the app's client secret and redirect address, then connect again.",
   connection_changed: "The connection changed while you were signing in. Connect again.",
@@ -86,7 +88,9 @@ export function oauthSuccessToast(code: string | null, provider: string | null):
 
 export type OAuthCallbackFailureKind = Extract<
   OAuthErrorCode,
+  | "connection_not_ready"
   | "multiple_organisations"
+  | "multiple_company_files"
   | "no_organisation"
   | "organisation_removed"
   | "provider_rejected"
@@ -113,10 +117,12 @@ function failureKind(err: unknown): OAuthCallbackFailureKind {
   const code = (err as { code?: unknown } | null)?.code;
 
   if (/Multiple Xero organisations are authorised/i.test(text)) return "multiple_organisations";
+  if (/Multiple MYOB company files/i.test(text)) return "multiple_company_files";
   if (/No Xero organisation is authorised/i.test(text)) return "no_organisation";
   if (/no longer authorised/i.test(text)) return "organisation_removed";
   if (/token exchange failed \(\d{3}\)/i.test(text)) return "provider_rejected";
-  if (/binding changed/i.test(text)) return "connection_changed";
+  if (/company file list|company was not named/i.test(text)) return "connection_not_ready";
+  if (/(binding|connection) changed/i.test(text)) return "connection_changed";
   if (typeof code === "string" && NETWORK_CODES.has(code)) return "network";
   return "unknown";
 }

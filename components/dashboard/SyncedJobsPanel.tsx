@@ -154,6 +154,7 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
         body: JSON.stringify({
           jobIds: [row.externalId],
           rows: { [row.externalId]: row.id },
+          connection: row.connection,
           jobType: lossType,
         }),
       });

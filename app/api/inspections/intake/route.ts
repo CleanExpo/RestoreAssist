@@ -281,7 +281,7 @@ async function pushIntakeClient(userId: string, clientId: string): Promise<void>
   try {
     const client = await prisma.client.findFirst({
       where: { id: clientId, userId },
-      select: { id: true, name: true, email: true, phone: true, address: true, company: true },
+      select: { id: true, name: true, email: true, phone: true, address: true, company: true, updatedAt: true },
     });
     if (client) await enqueueZohoCustomer(userId, client);
   } catch (err) {

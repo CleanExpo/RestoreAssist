@@ -12,8 +12,9 @@ import {
  */
 export async function getOrganizationOwner(
   userId: string,
+  db: Prisma.TransactionClient = prisma,
 ): Promise<string | null> {
-  const user = await prisma.user.findUnique({
+  const user = await db.user.findUnique({
     where: { id: userId },
     select: {
       role: true,

@@ -52,6 +52,7 @@ beforeEach(() => {
     id: "r1",
     userId: "u1",
     hazardType: "Biohazard",
+    status: "DRAFT",
     clientId: null,
     clientName: "Synthetic",
   });

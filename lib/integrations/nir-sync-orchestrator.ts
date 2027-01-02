@@ -141,7 +141,7 @@ export async function syncNIRToSpecificIntegration(
         };
       }
       case "QUICKBOOKS": {
-        const r = await syncNIRJobToQuickBooks(integrationId, payload);
+        const r = await syncNIRJobToQuickBooks(integrationId, payload, integration.config);
         return {
           integrationId,
           provider: "QUICKBOOKS",
@@ -151,7 +151,7 @@ export async function syncNIRToSpecificIntegration(
         };
       }
       case "MYOB": {
-        const r = await syncNIRJobToMYOB(integrationId, payload);
+        const r = await syncNIRJobToMYOB(integrationId, payload, integration.config);
         return {
           integrationId,
           provider: "MYOB",
@@ -160,13 +160,14 @@ export async function syncNIRToSpecificIntegration(
         };
       }
       case "SERVICEM8": {
-        const r = await syncNIRJobToServiceM8(integrationId, payload);
+        const r = await syncNIRJobToServiceM8(integrationId, payload, integration.config);
         return {
           integrationId,
           provider: "SERVICEM8",
           status: "success",
           externalId: r.sm8JobUuid,
           externalReference: r.sm8JobNumber,
+          ...(r.unsent ? { error: r.unsent } : {}),
         };
       }
       default:

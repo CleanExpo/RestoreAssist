@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ArrowLeft, Loader2, AlertTriangle } from "lucide-react";
 import toast from "react-hot-toast";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { changedFields } from "@/lib/clients/changed-fields";
 import { CLIENT_NOTES_MAX_LENGTH } from "@/lib/clients/notes";
 import { PULSE_OPT_OUT_STAFF_NOTE } from "@/lib/pulse/pulse-inspection-ui-copy";
 
@@ -21,6 +22,18 @@ interface ClientFormData {
   status: string;
 }
 
+const NO_CLIENT: ClientFormData = {
+  name: "",
+  email: "",
+  phone: "",
+  company: "",
+  contactPerson: "",
+  address: "",
+  notes: "",
+  pulseOptOut: false,
+  status: "ACTIVE",
+};
+
 const STATUS_OPTIONS = ["ACTIVE", "INACTIVE", "PROSPECT", "ARCHIVED"];
 
 export default function ClientEditPage() {
@@ -34,19 +47,9 @@ export default function ClientEditPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [clientName, setClientName] = useState("");
   const [savedOptOut, setSavedOptOut] = useState(false);
-  const [loadedEmail, setLoadedEmail] = useState("");
 
-  const [form, setForm] = useState<ClientFormData>({
-    name: "",
-    email: "",
-    phone: "",
-    company: "",
-    contactPerson: "",
-    address: "",
-    notes: "",
-    pulseOptOut: false,
-    status: "ACTIVE",
-  });
+  const [form, setForm] = useState<ClientFormData>(NO_CLIENT);
+  const [openedWith, setOpenedWith] = useState<ClientFormData>(NO_CLIENT);
 
   useEffect(() => {
     fetchClient();
@@ -65,8 +68,7 @@ export default function ClientEditPage() {
       const data = await response.json();
       setSavedOptOut(data.pulseOptOut === true);
       setClientName(data.name ?? "");
-      setLoadedEmail(data.email ?? "");
-      setForm({
+      const opened: ClientFormData = {
         name: data.name ?? "",
         email: data.email ?? "",
         phone: data.phone ?? "",
@@ -76,7 +78,9 @@ export default function ClientEditPage() {
         notes: data.notes ?? "",
         pulseOptOut: data.pulseOptOut === true,
         status: data.status ?? "ACTIVE",
-      });
+      };
+      setForm(opened);
+      setOpenedWith(opened);
     } catch (err) {
       console.error("Error fetching client:", err);
       setError("Failed to load client details.");
@@ -116,7 +120,13 @@ export default function ClientEditPage() {
       const response = await fetch(`/api/clients/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, loadedEmail }),
+        // Only what was changed here, so what somebody else has saved since is
+        // not put back. The email goes with the one it opened with.
+        body: JSON.stringify({
+          ...changedFields(form, openedWith),
+          email: form.email,
+          loadedEmail: openedWith.email,
+        }),
       });
 
       if (!response.ok) {

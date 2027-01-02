@@ -12,6 +12,13 @@ const reportFindFirst = vi.fn();
 const externalJobUpdate = vi.fn();
 const heldClient = vi.fn(() => [{ email: "held@example.com" }]);
 const reportUpdateMany = vi.fn();
+const connected = vi.hoisted(() => ({
+  id: "integration_1",
+  provider: "XERO",
+  status: "CONNECTED",
+  userId: "user_1",
+  workspaceId: null as string | null,
+}));
 
 vi.mock("@/lib/auth/own-records", () =>
   import("@/lib/auth/__tests__/helpers/own-records-current-member"),
@@ -33,13 +40,16 @@ vi.mock("@/lib/prisma", () => {
     $transaction: (save: (tx: unknown) => unknown) => save(db),
     // A client is there to be held unless a test says it was deleted.
     $queryRaw: async (query: { sql: string }) =>
-      query.sql.includes('"Client"')
+      query.sql.includes('"Integration"')
+        ? [connected]
+        : query.sql.includes('"Client"')
         ? heldClient()
         : query.sql.includes('"Report"')
           ? [{}]
           : [],
     $executeRaw: async () => 1,
     activationEvent: { count: async () => 1 },
+    user: { findUnique: async () => null },
     externalClient: {
       findUnique: (...args: unknown[]) => externalClientFind(...args),
     },
@@ -50,7 +60,8 @@ vi.mock("@/lib/prisma", () => {
       // Read again as it is saved: the same row the list gave.
       findUniqueOrThrow: async (args: { where: { id: string } }) => {
         const rows = await externalJobFindMany.mock.results[0].value;
-        return rows.find((row: { id: string }) => row.id === args.where.id);
+        const row = rows.find((one: { id: string }) => one.id === args.where.id);
+        return row && { lastSyncedAt: new Date(), ...row };
       },
       update: (...args: unknown[]) => externalJobUpdate(...args),
     },
@@ -104,7 +115,8 @@ beforeEach(() => {
 
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
   checkIntegrationAccess.mockResolvedValue({ isAllowed: true });
-  integrationFindFirst.mockResolvedValue({ id: "integration_1" });
+  connected.workspaceId = null;
+  integrationFindFirst.mockResolvedValue(connected);
   reportCreate.mockResolvedValue({ id: "report_1" });
   externalJobUpdate.mockResolvedValue({ count: 1 });
 });
@@ -387,7 +399,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
   });
 
   it("persists the selected workspace and scopes report and client links", async () => {
-    integrationFindFirst.mockResolvedValue({ id: "integration_1", workspaceId: "workspace-a" });
+    connected.workspaceId = "workspace-a";
     externalJobFindMany.mockResolvedValue([{ id: "job_a", externalId: "xero-job-a", title: "Scoped job",
       status: null, clientExternalId: "client-a", address: null, description: null, claimId: "foreign-report" }]);
     reportFindFirst.mockResolvedValue(null);
@@ -408,7 +420,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
   });
 
   it("refuses a linked client from another workspace before creating a report", async () => {
-    integrationFindFirst.mockResolvedValue({ id: "integration_1", workspaceId: "workspace-a" });
+    connected.workspaceId = "workspace-a";
     externalJobFindMany.mockResolvedValue([{ id: "job_a", externalId: "xero-job-a", title: "Scoped job",
       status: null, clientExternalId: "client-a", address: null, description: null }]);
     externalClientFind.mockResolvedValue({ contactId: "foreign-client" });

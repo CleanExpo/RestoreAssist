@@ -31,6 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RAIcon } from "@/components/brand/RAIcon";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import toast from "react-hot-toast";
+import { isUnfinished } from "@/lib/reports/unfinished";
 import { useAsyncAction } from "@/lib/client/use-async-action";
 import {
   parseApiError,
@@ -197,6 +198,41 @@ export default function EditReportPage({
       }
     },
   );
+
+  /** Its client has another name since the report was made. */
+  const newClientName: string | null =
+    report?.clientId &&
+    report.client?.name?.trim() &&
+    report.client.name !== report.clientName &&
+    isUnfinished(report.status)
+      ? report.client.name
+      : null;
+
+  const { run: takeClientName, loading: takingName } = useAsyncAction(async () => {
+    try {
+      const response = await fetch(`/api/reports/${reportId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        // Only the name: what else was typed here waits for its own save.
+        body: JSON.stringify({
+          clientName: newClientName,
+          customerShown: { clientId: report.clientId, clientName: report.clientName ?? null },
+        }),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        toast.error(apiErrorMessage(error) || "The client name could not be changed");
+        return;
+      }
+      const updated = await response.json();
+      setReport(updated);
+      setInspectionData((prev) => ({ ...prev, clientName: updated.clientName || "" }));
+      toast.success("Client name updated");
+    } catch (error) {
+      console.error("Error updating client name:", error);
+      toast.error("The client name could not be changed");
+    }
+  });
 
   const handleInspectionUpdate = () => {
     if (
@@ -465,6 +501,22 @@ export default function EditReportPage({
                     <p className="text-sm text-slate-600 dark:text-slate-300">
                       This report belongs to a client record. To correct the name, edit the client.
                     </p>
+                  )}
+                  {newClientName && (
+                    <div className="space-y-2 text-sm text-brand-navy dark:text-white">
+                      <p>
+                        The report says {report.clientName || "no name"}. The client record now says{" "}
+                        {newClientName}.
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={takingName || saving}
+                        onClick={() => void takeClientName()}
+                      >
+                        {takingName ? "Changing..." : `Use ${newClientName}`}
+                      </Button>
+                    </div>
                   )}
                 </div>
 

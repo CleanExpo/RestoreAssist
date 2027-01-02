@@ -104,5 +104,8 @@ describe("editing a client on the list (RA-8146)", () => {
     );
     expect(screen.queryAllByText(/1,234/).length).toBeGreaterThan(0);
     expect(screen.queryAllByText("5 days ago").length).toBeGreaterThan(0);
+    // The email it opened with, so the save can tell whether it was edited.
+    const put = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(JSON.parse(String(put?.[1]?.body))).toEqual({ email: "office@example.test", loadedEmail: "office@example.test" });
   });
 });

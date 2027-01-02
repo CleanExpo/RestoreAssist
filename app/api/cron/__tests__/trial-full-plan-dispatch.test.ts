@@ -212,8 +212,8 @@ describe("/api/cron/sync-invoices — Founding Trial binding and failed checks",
     h.integrationFindMany.mockResolvedValue([xeroRow("ended-trial"), xeroRow("paid")]);
     await syncInvoices(cron("sync-invoices"));
     expect(h.queueInvoiceSync).toHaveBeenCalledTimes(1);
-    expect(h.integrationUpdate).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ where: { id: "xero-paid" } }),
+    expect(h.integrationUpdateMany).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "xero-paid" }) }),
     );
   });
 });

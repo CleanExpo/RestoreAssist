@@ -5,6 +5,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { findClientByEmail } from "@/lib/clients/keep-client-details";
 import { emailWouldChange, lowerPlainEmail } from "@/lib/validation/email";
+import { isGone } from "@/lib/reports/report-customer";
 import { sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -168,9 +169,17 @@ export async function PUT(
 
     const { id } = await params;
     const body = await request.json();
+    // What is not sent was not edited, and stays as somebody else may have
+    // just saved it.
+    const sent = (field: string) => body[field] !== undefined;
     const name = sanitizeString(body.name, 200);
     // Kept as typed: an encoded apostrophe is an address mail cannot reach.
-    const email = lowerPlainEmail(typeof body.email === "string" ? body.email : "");
+    const typedEmail = lowerPlainEmail(typeof body.email === "string" ? body.email : "");
+    // The address the form was opened with. One nobody typed over is not an
+    // edit, and must not put back what somebody has corrected since.
+    const loadedEmail =
+      typeof body.loadedEmail === "string" ? lowerPlainEmail(body.loadedEmail) : null;
+    const untouched = typedEmail === loadedEmail;
     const phone = sanitizeString(body.phone, 50);
     const address = sanitizeString(body.address, 500);
     const company = sanitizeString(body.company, 200);
@@ -187,7 +196,7 @@ export async function PUT(
       });
     }
     const notes = notesResult.value;
-    if (emailWouldChange(email)) {
+    if (!untouched && emailWouldChange(typedEmail)) {
       return apiError(request, {
         code: "VALIDATION",
         message: "Enter a valid email address",
@@ -196,7 +205,7 @@ export async function PUT(
       });
     }
 
-    if (!name || !email) {
+    if ((sent("name") && !name) || !typedEmail) {
       return apiError(request, {
         code: "VALIDATION",
         message: "Name and email are required",
@@ -254,27 +263,27 @@ export async function PUT(
       });
     }
 
-    // The address the form was opened with. If it has changed since, saving the
-    // form would put the old address back.
-    if (typeof body.loadedEmail === "string" && body.loadedEmail !== existingClient.email) {
+    if (loadedEmail !== null && !untouched && loadedEmail !== lowerPlainEmail(existingClient.email)) {
       return apiError(request, {
         code: "CONFLICT",
-        message: "Someone else just changed this client. Reload the page and try again.",
+        message:
+          "This client's email has changed since you opened it. Reload the page, then make your change again",
         status: 409,
+        stage: "client-changed",
       });
     }
-
+    const email = untouched ? existingClient.email : typedEmail;
     const emailChanged = email !== existingClient.email;
     const clientData = {
-      name,
+      ...(sent("name") ? { name } : {}),
       // Left alone unless it changes, so one corrected a moment ago stays.
       ...(emailChanged ? { email } : {}),
-      phone,
-      address,
-      company,
-      contactPerson,
-      notes,
-      status,
+      ...(sent("phone") ? { phone } : {}),
+      ...(sent("address") ? { address } : {}),
+      ...(sent("company") ? { company } : {}),
+      ...(sent("contactPerson") ? { contactPerson } : {}),
+      ...(sent("notes") ? { notes } : {}),
+      ...(sent("status") ? { status } : {}),
       // Only ever sets it. A client's withdrawal is theirs to give, so a
       // contractor's form can record one but can never clear one.
       ...(body.pulseOptOut === true ? { pulseOptOut: true } : {}),
@@ -343,6 +352,18 @@ export async function PUT(
             })
           : await writeClient(prisma);
     } catch (error) {
+      if (isGone(error)) {
+        if (!(await prisma.client.findFirst({ where: { id, ...own }, select: { id: true } }))) {
+          return apiError(request, { code: "NOT_FOUND", message: "Client not found", status: 404 });
+        }
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This client's email has changed since you opened it. Reload the page, then make your change again",
+          status: 409,
+          stage: "client-changed",
+        });
+      }
       if (!(error instanceof MailboxTakenError)) throw error;
       return apiError(request, {
         code: "CONFLICT",
@@ -358,6 +379,7 @@ export async function PUT(
       phone: client.phone,
       address: client.address,
       company: client.company,
+      updatedAt: client.updatedAt,
     });
 
     return NextResponse.json({

@@ -276,6 +276,7 @@ export async function POST(request: NextRequest) {
         phone: client.phone,
         address: client.address,
         company: client.company,
+        updatedAt: client.updatedAt,
       });
 
       return NextResponse.json({

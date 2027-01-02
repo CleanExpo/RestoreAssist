@@ -152,9 +152,17 @@ describe("truthful initial-entry metadata", () => {
   it("looks an existing client up by email only, never by name (WP-02)", async () => {
     await saved({ clientContactDetails: "Contact known@example.test" });
     const where = mocks.clientFind.mock.calls[0][0].where;
-    expect(where.OR).toBeUndefined();
     expect(where.name).toBeUndefined();
-    expect(where.email).toEqual({ equals: "known@example.test", mode: "insensitive" });
+    // Nor in any of the ways it may match.
+    for (const way of where.OR) expect(Object.keys(way)).toEqual(["email"]);
+    // That email, or that email kept with a space or a tab around it.
+    expect(where.OR).toEqual(
+      expect.arrayContaining([
+        { email: { equals: "known@example.test", mode: "insensitive" } },
+        { email: { contains: " known@example.test", mode: "insensitive" } },
+        { email: { contains: "known@example.test\t", mode: "insensitive" } },
+      ]),
+    );
     expect(mocks.clientCreate.mock.calls[0][0].data.email).toBe("known@example.test");
   });
   it("links a client matched by email and never rewrites its email or address (WP-02)", async () => {
@@ -362,7 +370,8 @@ describe("existing PUT attendance contract", () => {
     });
     expect(response.status).toBe(200);
     expect(mocks.reportUpdate).toHaveBeenCalledOnce();
-    expect(mocks.reportUpdate.mock.calls[0][0].data.inspectionDate).toBeNull();
+    // Left as it is, which is unknown.
+    expect(mocks.reportUpdate.mock.calls[0][0].data.inspectionDate).toBeUndefined();
     expect(mocks.reportUpdate.mock.calls[0][0].where).toEqual({ id: "synthetic-report", userId: "synthetic-owner" });
   });
   it("explicitly rejects clearing a known date with the existing empty-string request", async () => {

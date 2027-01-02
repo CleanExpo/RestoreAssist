@@ -21,6 +21,8 @@ import {
   type IntegrationProvider,
 } from "@/lib/integrations/oauth-handler";
 import { apiError, fromException } from "@/lib/api-errors";
+import { readObject } from "@/lib/integrations/import-request";
+import { ConnectionChangedError } from "@/lib/integrations/synced-marks";
 
 export async function POST(
   request: NextRequest,
@@ -73,31 +75,34 @@ export async function POST(
       });
     }
 
-    // Disconnect integration
-    await disconnectIntegration(integration.id, provider);
-
-    // Optionally delete external data
-    const body = await request.json().catch(() => ({}));
-    if (body.deleteData) {
-      await prisma.externalClient.deleteMany({
-        where: {
-          integrationId: integration.id,
-          integration: { userId: session.user.id },
-        },
-      });
-      await prisma.externalJob.deleteMany({
-        where: {
-          integrationId: integration.id,
-          integration: { userId: session.user.id },
-        },
+    // Disconnect integration, and optionally delete what it brought in. Both
+    // together, so nothing of a connection made since is deleted.
+    const { deleteData = false } = await readObject(request);
+    if (typeof deleteData !== "boolean") {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "deleteData must be true or false",
+        status: 400,
       });
     }
+    await disconnectIntegration(integration.id, provider, {
+      held: { config: integration.config },
+      deleteData,
+    });
 
     return NextResponse.json({
       success: true,
       message: `${PROVIDER_CONFIG[provider].name} disconnected successfully`,
     });
   } catch (error) {
+    if (error instanceof ConnectionChangedError) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "It was connected again meanwhile, so it was not disconnected. Try again",
+        status: 409,
+        stage: "integration-disconnect",
+      });
+    }
     return fromException(request, error, { stage: "integration-disconnect" });
   }
 }

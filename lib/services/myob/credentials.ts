@@ -65,6 +65,7 @@ export async function getValidMYOBAccessToken(
       integrationId,
       "MYOB token expired and no refresh token — user must re-connect",
       "MYOB",
+      tokens,
     );
     return fail("RECONNECT_REQUIRED", {
       detail: "Token expired and no refresh token available",

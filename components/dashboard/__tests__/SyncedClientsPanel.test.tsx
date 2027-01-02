@@ -24,7 +24,7 @@ beforeEach(() => {
       }
       return Response.json({
         connected: true,
-        items: [{ id: "c1", externalId: "x-1", source: "xero", name: "Bob Mock", canImport: true }],
+        items: [{ id: "c1", externalId: "x-1", source: "xero", connection: "first", name: "Bob Mock", canImport: true }],
         pagination: { page: 1, pageSize: 10, total: 1, totalPages: 1 },
       });
     }),
@@ -60,8 +60,8 @@ it("asks whether two customers with one email are the same, then links them", as
   fireEvent.click(await screen.findByRole("button", { name: "Same customer, link to Ann Mock" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Client imported"));
   expect(sent).toEqual([
-    { clientIds: ["x-1"], rows: { "x-1": "c1" } },
-    { clientIds: ["x-1"], rows: { "x-1": "c1" }, sameAs: { "x-1": "ann-and-bob" } },
+    { clientIds: ["x-1"], rows: { "x-1": "c1" }, connection: "first" },
+    { clientIds: ["x-1"], rows: { "x-1": "c1" }, connection: "first", sameAs: { "x-1": "ann-and-bob" } },
   ]);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });

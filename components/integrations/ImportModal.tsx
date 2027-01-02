@@ -83,8 +83,10 @@ type Kind = "clients" | "jobs";
 interface Reason {
   text: string;
   /** The customer it may be, when somebody here has the same email. */
-  same?: ImportMatch & { externalId: string };
+  same?: ImportMatch & { externalId: string; rowId: string };
 }
+
+const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 export default function ImportModal({
   isOpen,
@@ -101,6 +103,7 @@ export default function ImportModal({
   const [activeTab, setActiveTab] = useState<"clients" | "jobs">("clients");
   const [clients, setClients] = useState<ExternalClient[]>([]);
   const [jobs, setJobs] = useState<ExternalJob[]>([]);
+  // By row: record numbers are only unique in one company.
   const [selectedClientIds, setSelectedClientIds] = useState<Set<string>>(
     new Set(),
   );
@@ -124,6 +127,10 @@ export default function ImportModal({
   const [unanswered, setUnanswered] = useState<ReadonlyMap<string, string>>(new Map());
   /** What the lists held when they were read. null once an import changed one. */
   const versions = useRef<Record<Kind, string | null>>({ clients: null, jobs: null });
+  /** The connection the lists are from. Another one each time it is connected. */
+  const connection = useRef<string | null>(null);
+  /** Where the lists went on from already. */
+  const usedCursors = useRef<Record<Kind, Set<string>>>({ clients: new Set(), jobs: new Set() });
   /** The import this window is waiting for. A closed window waits for none. */
   const importRun = useRef(Symbol("none"));
 
@@ -183,6 +190,7 @@ export default function ImportModal({
   const handleSelectProvider = async (provider: string) => {
     if (!connectedIntegrations.some(connection => connection.provider === provider)) return;
     setSelectedProvider(provider);
+    connection.current = null;
     // Chosen for the last provider's jobs, and it cannot be changed once saved.
     setLossType("");
     setReasons([]);
@@ -200,14 +208,55 @@ export default function ImportModal({
     if (!res.ok) throw new Error("Import data unavailable");
     const data = await res.json();
     const rows: unknown = data[kind];
-    if (!Array.isArray(rows)) throw new Error("Invalid import data");
+    if (
+      !Array.isArray(rows) ||
+      !rows.every((row) => isText(row?.id) && isText(row?.externalId)) ||
+      new Set(rows.map((row) => row.id)).size !== rows.length ||
+      new Set(rows.map((row) => row.externalId)).size !== rows.length
+    ) {
+      throw new Error("Invalid import data");
+    }
     const total: unknown = data.pagination?.total;
+    const cursor: unknown = data.pagination?.next;
+    if (!Number.isSafeInteger(total) || (total as number) < 0) {
+      throw new Error("Invalid import data");
+    }
+    // One that ends before all of it was shown hides the rest.
+    if (!after && !isText(cursor) && rows.length < (total as number)) {
+      throw new Error("Import data is not all of it");
+    }
+    // A list that goes on from where it was would never end.
+    const used = after ? usedCursors.current[kind] : new Set<string>();
+    if (after) used.add(after);
+    if (
+      (data.pagination?.hasMore === true && !isText(cursor)) ||
+      (isText(cursor) && used.has(cursor))
+    ) {
+      throw new Error("Import data does not go on");
+    }
     return {
       rows,
-      total: typeof total === "number" ? total : rows.length,
+      total: total as number,
       version: typeof data.pagination?.version === "string" ? data.pagination.version : null,
-      next: typeof data.pagination?.next === "string" ? data.pagination.next : null,
+      next: isText(cursor) ? cursor : null,
+      connection: typeof data.connection === "string" ? data.connection : "",
     };
+  };
+
+  /**
+   * Clears what was ticked, asked and chosen when these lists are from another
+   * connection than the last ones: it was about the other one's records.
+   */
+  const startOver = (from: string) => {
+    const before = connection.current;
+    connection.current = from;
+    if (before === null || before === from) return;
+    setSelectedClientIds(new Set());
+    setSelectedJobIds(new Set());
+    setReasons([]);
+    setUnanswered(new Map());
+    setLossType("");
+    toast("It was connected again, so the lists were loaded again. Choose again what to import.");
   };
 
   const loadMore = async (kind: Kind) => {
@@ -215,28 +264,40 @@ export default function ImportModal({
     const version = requestVersion.current;
     const from = next[kind];
     if (!from) return;
-    const add = <T extends { id: string }>(rows: T[], more: T[]) => {
+    const add = <T extends { id: string; externalId: string }>(rows: T[], more: T[]) => {
       const known = new Set(rows.map((row) => row.id));
+      const numbers = new Map(rows.map((row) => [row.externalId, row.id]));
+      // What is ticked is sent by its number, so that is one row's only.
+      if (more.some((row) => (numbers.get(row.externalId) ?? row.id) !== row.id)) {
+        throw new Error("Invalid import data");
+      }
       return [...rows, ...more.filter((row) => !known.has(row.id))];
     };
-    const onlyShown = (rows: Array<{ externalId: string }>) => (now: Set<string>) =>
-      new Set(rows.map((row) => row.externalId).filter((id) => now.has(id)));
+    const onlyShown = (rows: Array<{ id: string }>) => (now: Set<string>) =>
+      new Set(rows.map((row) => row.id).filter((id) => now.has(id)));
     setLoadingMore(true);
     try {
-      const page = await fetchPage(
-        selectedProvider.toLowerCase(),
-        kind,
-        from,
-      );
-      const { rows, total } = page;
+      const page = await fetchPage(selectedProvider.toLowerCase(), kind, from);
+      const { rows } = page;
+      // Nothing changed since the first page, so the most it said is how many.
+      const total = Math.max(page.total, totals[kind]);
       if (version !== requestVersion.current) return;
-      const before = versions.current[kind];
-      versions.current[kind] = page.version;
-      if (before !== null && page.version !== before) {
+      if (page.connection !== connection.current) {
+        await fetchData(selectedProvider);
+        return;
+      }
+      if (page.version !== versions.current[kind]) {
         // Somebody imported or synced meanwhile, so the rows above may be in.
+        // After an import here nobody can tell what else changed.
         const first = await fetchPage(selectedProvider.toLowerCase(), kind);
         if (version !== requestVersion.current) return;
+        if (first.connection !== connection.current) {
+          await fetchData(selectedProvider);
+          return;
+        }
+        // Only with its rows, or the next page would be added to the old ones.
         versions.current[kind] = first.version;
+        usedCursors.current[kind] = new Set();
         if (kind === "clients") {
           setClients(first.rows as ExternalClient[]);
           setSelectedClientIds(onlyShown(first.rows as ExternalClient[]));
@@ -249,6 +310,8 @@ export default function ImportModal({
         toast("The list changed, so it was loaded again from the start.");
         return;
       }
+      const shown = add<{ id: string; externalId: string }>(kind === "clients" ? clients : jobs, rows).length;
+      if (!page.next && shown < total) throw new Error("Import data is not all of it");
       if (kind === "clients") setClients((now) => add(now, rows as ExternalClient[]));
       else setJobs((now) => add(now, rows as ExternalJob[]));
       setTotals((now) => ({ ...now, [kind]: total }));
@@ -279,6 +342,11 @@ export default function ImportModal({
         fetchPage(slug, "jobs"),
       ]);
       if (version !== requestVersion.current) return;
+      if (clientsData.connection !== jobsData.connection) {
+        throw new Error("Connected again between the two lists");
+      }
+      startOver(clientsData.connection);
+      usedCursors.current = { clients: new Set(), jobs: new Set() };
       setClients(clientsData.rows as ExternalClient[]);
       setJobs(jobsData.rows as ExternalJob[]);
       setTotals({ clients: clientsData.total, jobs: jobsData.total });
@@ -295,8 +363,10 @@ export default function ImportModal({
   const handleImport = async (same?: Reason["same"]) => {
     if (!selectedProvider) return;
 
-    const clientIds = same ? [same.externalId] : Array.from(selectedClientIds);
-    const jobIds = same ? [] : Array.from(selectedJobIds);
+    const ticked = (rows: Array<{ id: string; externalId: string }>, chosen: Set<string>) =>
+      rows.filter((row) => chosen.has(row.id)).map((row) => row.externalId);
+    const clientIds = same ? [same.externalId] : ticked(clients, selectedClientIds);
+    const jobIds = same ? [] : ticked(jobs, selectedJobIds);
 
     if (clientIds.length === 0 && jobIds.length === 0) {
       toast.error("Please select at least one item to import");
@@ -310,6 +380,8 @@ export default function ImportModal({
     }
 
     const slug = selectedProvider.toLowerCase();
+    // What was ticked is from this one, whatever is connected by the time it is sent.
+    const readFrom = connection.current ?? undefined;
     // Closed, or showing another connection, by the time the answers are in.
     const run = Symbol("import");
     importRun.current = run;
@@ -322,7 +394,7 @@ export default function ImportModal({
     setReasons(
       same ? reasons.filter((reason) => reason.same?.externalId !== same.externalId) : open,
     );
-    // The rows that were ticked. Record numbers are only unique in one company.
+    // The rows that were ticked, for the server to check they are still those.
     const rowIds = new Map(
       (
         [
@@ -330,9 +402,11 @@ export default function ImportModal({
           ["jobs", jobs],
         ] as const
       ).flatMap(([kind, list]) =>
-        list.map((row) => [`${kind}:${row.externalId}`, [[row.externalId, row.id]]] as const),
+        list.map((row) => [`${kind}:${row.externalId}`, row.id] as const),
       ),
     );
+    // The one that was compared, whatever is listed now.
+    if (same) rowIds.set(`clients:${same.externalId}`, same.rowId);
     try {
       // RA-7663 — count what the server says arrived, never what was ticked.
       const importBatch = async (
@@ -344,7 +418,8 @@ export default function ImportModal({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              rows: Object.fromEntries(ids.flatMap((id) => rowIds.get(`${kind}:${id}`) ?? [])),
+              connection: readFrom,
+              rows: Object.fromEntries(ids.map((id) => [id, rowIds.get(`${kind}:${id}`)])),
               ...(kind === "clients"
                 ? {
                     clientIds: ids,
@@ -415,7 +490,9 @@ export default function ImportModal({
             text: id
               ? `${match?.incoming ?? names.get(`${kind}:${id}`) ?? id}: ${error}`
               : error,
-            ...(match ? { same: { externalId: id, ...match } } : {}),
+            ...(match
+              ? { same: { externalId: id, rowId: rowIds.get(`${kind}:${id}`) ?? "", ...match } }
+              : {}),
           }));
         const explained = [...explain("clients", clientResult), ...explain("jobs", jobResult)];
         setUnanswered(unclear);
@@ -430,11 +507,11 @@ export default function ImportModal({
           // What else was ticked or asked stays as it was.
           setUnanswered(unclear);
           versions.current.clients = null;
-          setClients((now) => now.filter((row) => row.externalId !== same.externalId));
+          setClients((now) => now.filter((row) => row.id !== same.rowId));
           setTotals((now) => ({ ...now, clients: Math.max(0, now.clients - 1) }));
           setSelectedClientIds((now) => {
             const left = new Set(now);
-            left.delete(same.externalId);
+            left.delete(same.rowId);
             return left;
           });
           return;
@@ -480,14 +557,14 @@ export default function ImportModal({
     setSelectedClientIds(
       selectedClientIds.size === clients.length
         ? new Set()
-        : new Set(clients.map((c) => c.externalId)),
+        : new Set(clients.map((c) => c.id)),
     );
 
   const selectAllJobs = () =>
     setSelectedJobIds(
       selectedJobIds.size === jobs.length
         ? new Set()
-        : new Set(jobs.map((j) => j.externalId)),
+        : new Set(jobs.map((j) => j.id)),
     );
 
   /** It ticks the rows shown, so it says when there are others. */
@@ -685,19 +762,19 @@ export default function ImportModal({
                       {byName(clients, (client) => client.name).map((client) => (
                         <div
                           key={client.id}
-                          onClick={() => toggleClient(client.externalId)}
+                          onClick={() => toggleClient(client.id)}
                           className={`p-3 rounded-lg border cursor-pointer transition-colors ${
-                            selectedClientIds.has(client.externalId)
+                            selectedClientIds.has(client.id)
                               ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20"
                               : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600"
                           }`}
                         >
                           <div className="flex items-start gap-3">
                             <Checkbox
-                              checked={selectedClientIds.has(client.externalId)}
+                              checked={selectedClientIds.has(client.id)}
                               disabled={importing}
                               onCheckedChange={() =>
-                                toggleClient(client.externalId)
+                                toggleClient(client.id)
                               }
                             />
                             <div className="flex-1 min-w-0">
@@ -747,18 +824,18 @@ export default function ImportModal({
                       {byName(jobs, (job) => job.title).map((job) => (
                         <div
                           key={job.id}
-                          onClick={() => toggleJob(job.externalId)}
+                          onClick={() => toggleJob(job.id)}
                           className={`p-3 rounded-lg border cursor-pointer transition-colors ${
-                            selectedJobIds.has(job.externalId)
+                            selectedJobIds.has(job.id)
                               ? "border-blue-500 bg-blue-50 dark:bg-blue-900/20"
                               : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600"
                           }`}
                         >
                           <div className="flex items-start gap-3">
                             <Checkbox
-                              checked={selectedJobIds.has(job.externalId)}
+                              checked={selectedJobIds.has(job.id)}
                               disabled={importing}
-                              onCheckedChange={() => toggleJob(job.externalId)}
+                              onCheckedChange={() => toggleJob(job.id)}
                             />
                             <div className="flex-1 min-w-0">
                               <p className="font-medium text-slate-900 dark:text-white truncate">

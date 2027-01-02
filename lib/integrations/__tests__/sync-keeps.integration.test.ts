@@ -196,7 +196,8 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
       })).map((log) => [log.syncType, log.status, log.recordsProcessed, log.recordsFailed]);
     const client = await sync({ clients: [person("one"), person("bad", "a\0b"), person("two")] });
     expect(client.notSaved).toBe(1);
-    expect(await prisma.externalClient.count({ where: { integrationId: ids.integration } })).toBe(2);
+    // The other is noted as not read, and offered to nobody.
+    expect((await unimported("clients")).clients.map((row: { externalId: string }) => row.externalId).sort()).toEqual(["one", "two"]);
     expect(await logged()).toEqual([["CLIENTS", "PARTIAL", 2, 1]]);
     // Nothing could be saved: that is not a success with none.
     await expect(sync({ jobs: [{ ...job("bad"), title: "a\0b" }] })).rejects.toThrow();
@@ -294,16 +295,23 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
     await use(0);
   });
 
-  it("fills a blank in from a customer imported before, and still never replaces", async () => {
-    await sync({ clients: [person("ann")] });
-    await send("clients", ["ann"]);
+  it("does not put back what was cleared on a customer imported before", async () => {
     await sync({ clients: [person("ann", "ann", { phone: "0400 000 000" })] });
-    expect(await send("clients", ["ann"])).toMatchObject({ imported: 1 });
-    const read = () => prisma.client.findFirstOrThrow({ where: { userId: ids.user } });
-    expect((await read()).phone).toBe("0400 000 000");
-    await sync({ clients: [person("ann", "ann", { phone: "0499 999 999" })] });
     await send("clients", ["ann"]);
-    expect((await read()).phone).toBe("0400 000 000");
+    const { id } = await prisma.client.findFirstOrThrow({ where: { userId: ids.user } });
+    await prisma.client.update({ where: { id }, data: { phone: null } });
+    expect(await send("clients", ["ann"])).toMatchObject({ imported: 1 });
+    expect((await prisma.client.findUniqueOrThrow({ where: { id } })).phone).toBeNull();
+  });
+
+  it("does not replace a phone number that was corrected here", async () => {
+    await sync({ clients: [person("ann", "ann", { phone: "0400 000 000" })] });
+    await send("clients", ["ann"]);
+    const { id } = await prisma.client.findFirstOrThrow({ where: { userId: ids.user } });
+    await prisma.client.update({ where: { id }, data: { phone: "0411 111 111" } });
+    await sync({ clients: [person("ann", "ann", { phone: "0422 222 222" })] });
+    await send("clients", ["ann"]);
+    expect((await prisma.client.findUniqueOrThrow({ where: { id } })).phone).toBe("0411 111 111");
   });
 
   describe("two customers with one mailbox", () => {
@@ -492,6 +500,20 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
       expect(await count()).toEqual([1, 1, 1, 1]);
     });
 
+    it("does not put back from another record what was cleared here", async () => {
+      const client = await zoho();
+      const list = vi.spyOn(client, "fetchClients");
+      const ann = person("contact:1", "Ann", { email: "ann@example.com", phone: "0400 000 000" });
+      list.mockResolvedValue([ann]);
+      await client.syncClients();
+      const { id } = await prisma.client.findFirstOrThrow({ where: { userId: ids.user } });
+      await prisma.client.update({ where: { id }, data: { phone: "" } });
+      // The same person is in Zoho twice, the second with something new.
+      list.mockResolvedValue([ann, { ...ann, externalId: "contact:2", address: "1 New St" }]);
+      await client.syncClients();
+      expect(await prisma.client.findUniqueOrThrow({ where: { id } })).toMatchObject({ phone: "", address: "1 New St" });
+    });
+
     it("clears what Zoho cleared from the history too", async () => {
       const client = await zoho();
       const list = vi.spyOn(client, "fetchJobs");
@@ -503,6 +525,17 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
       list.mockResolvedValue([{ ...lead, address: undefined as never, rawData: {} as never }]);
       await client.syncJobs();
       expect(await read()).toMatchObject({ address: null, customerName: null });
+    });
+
+    it("keeps the mobile of a lead who gave no other number", async () => {
+      const client = await zoho();
+      vi.spyOn(client, "fetchJobs").mockResolvedValue([
+        { externalId: "lead:4", title: "T", rawData: { Full_Name: "Lee", Mobile: "0400 000 000" } },
+      ]);
+      await client.syncJobs();
+      expect(
+        await prisma.externalClient.findFirstOrThrow({ where: { externalId: "lead:4", integration: { userId: ids.user } } }),
+      ).toMatchObject({ phone: "0400 000 000" });
     });
 
     it("takes a lost customer off the list without touching the leads", async () => {

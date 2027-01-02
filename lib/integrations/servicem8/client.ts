@@ -7,17 +7,12 @@ import {
   BaseIntegrationClient,
   type ExternalClientData,
   type ExternalJobData,
+  type CallbackDetails,
   type TokenResponse,
   getClientId,
   getClientSecret,
 } from "../base-client";
-import {
-  getTokens,
-  assertOAuthIntegration,
-  storeTokens,
-  markIntegrationError,
-  disconnectIntegration,
-} from "../oauth-handler";
+import { assertOAuthIntegration } from "../oauth-handler";
 import { prisma } from "@/lib/prisma";
 import { isOAuthIntegration } from "../identity";
 
@@ -85,8 +80,10 @@ export class ServiceM8Client extends BaseIntegrationClient {
   async exchangeCodeForTokens(
     code: string,
     redirectUri: string,
+    _codeVerifier?: string,
+    said?: CallbackDetails,
   ): Promise<TokenResponse> {
-    await assertOAuthIntegration(this.integrationId, this.provider);
+    const before = await this.beforeConnecting(said);
     const clientId = getClientId("SERVICEM8");
     const clientSecret = getClientSecret("SERVICEM8");
 
@@ -110,7 +107,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
     }
 
     const tokenResponse: TokenResponse = await response.json();
-    await this.handleTokenResponse(tokenResponse);
+    await this.keepConnection(before, tokenResponse);
 
     return tokenResponse;
   }
@@ -119,56 +116,22 @@ export class ServiceM8Client extends BaseIntegrationClient {
    * Refresh access token using refresh token
    */
   async refreshAccessToken(): Promise<void> {
-    const tokens = await getTokens(this.integrationId, this.provider);
-
-    if (!tokens.refreshToken) {
-      throw new Error("No refresh token available");
-    }
-
-    const clientId = getClientId("SERVICEM8");
-    const clientSecret = getClientSecret("SERVICEM8");
-
-    const response = await fetch(this.config.tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: tokens.refreshToken,
-      }),
+    await this.renew((refreshToken) => {
+      const clientId = getClientId("SERVICEM8");
+      const clientSecret = getClientSecret("SERVICEM8");
+      return fetch(this.config.tokenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: clientId,
+          client_secret: clientSecret,
+          refresh_token: refreshToken,
+        }),
+      });
     });
-
-    if (!response.ok) {
-      const error = await response.text();
-      // RA-1308 — 400 invalid_grant / 401 / 403 = terminal auth failure,
-      // user must reconnect. Other failures stay in ERROR so retry works.
-      const isTerminal =
-        response.status === 401 ||
-        response.status === 403 ||
-        (response.status === 400 && /invalid_grant/i.test(error));
-      if (isTerminal) {
-        await disconnectIntegration(this.integrationId, this.provider);
-      } else {
-        await markIntegrationError(
-          this.integrationId,
-          `Token refresh failed: ${error}`,
-          this.provider,
-        );
-      }
-      throw new Error(`Token refresh failed: ${error}`);
-    }
-
-    const tokenResponse: TokenResponse = await response.json();
-    await storeTokens(
-      this.integrationId,
-      tokenResponse.access_token,
-      tokenResponse.refresh_token || tokens.refreshToken,
-      tokenResponse.expires_in,
-      this.provider,
-    );
   }
 
   /**
@@ -179,11 +142,9 @@ export class ServiceM8Client extends BaseIntegrationClient {
     const clients = await this.makeRequest<ServiceM8ClientRecord[]>(
       "/client.json?%24filter=active%20eq%201",
     );
-    if (!Array.isArray(clients)) throw new Error("ServiceM8 clients were not a list");
-
-    return clients.map((client) => ({
+    return this.each(clients, "clients").map((client) => ({
       externalId: client.uuid,
-      name: client.company_name || `${client.first} ${client.last}`.trim(),
+      name: client.company_name || [client.first, client.last].filter(Boolean).join(" "),
       email: client.email || undefined,
       phone: client.phone || client.mobile || undefined,
       address: this.formatAddress(client),
@@ -199,9 +160,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
     const jobs = await this.makeRequest<ServiceM8Job[]>(
       "/job.json?%24filter=active%20eq%201",
     );
-    if (!Array.isArray(jobs)) throw new Error("ServiceM8 jobs were not a list");
-
-    return jobs.map((job) => ({
+    return this.each(jobs, "jobs").map((job) => ({
       externalId: job.uuid,
       title: job.generated_job_id || `Job ${job.uuid.slice(0, 8)}`,
       status: this.mapJobStatus(job.status),
@@ -210,6 +169,14 @@ export class ServiceM8Client extends BaseIntegrationClient {
       description: job.job_description || undefined,
       rawData: job as unknown as Record<string, unknown>,
     }));
+  }
+
+  /** Each record once, and every one with the id it is known by. */
+  private each<T extends { uuid: string }>(rows: T[], kind: string): T[] {
+    if (!Array.isArray(rows) || !rows.every((row) => typeof row?.uuid === "string" && row.uuid)) {
+      throw new Error(`ServiceM8 ${kind} were not a list`);
+    }
+    return [...new Map(rows.map((row) => [row.uuid, row])).values()];
   }
 
   /**

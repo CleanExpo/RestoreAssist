@@ -62,7 +62,7 @@ describe("disconnect with the Zoho switch off", () => {
   it("still finds and revokes an existing Zoho connection", async () => {
     const res = await disconnect("zoho");
     expect(res.status).toBe(200);
-    expect(disconnectIntegration).toHaveBeenCalledWith("zoho_1", "ZOHO");
+    expect(disconnectIntegration).toHaveBeenCalledWith("zoho_1", "ZOHO", expect.anything());
     const where = JSON.stringify(integrationFindMany.mock.calls[0][0].where);
     expect(where).toContain('"ZOHO"');
     expect(where).not.toContain('"XERO"');

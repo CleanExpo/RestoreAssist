@@ -65,6 +65,7 @@ export async function getValidQuickBooksAccessToken(
       integrationId,
       "QuickBooks token expired and no refresh token — user must re-connect",
       "QUICKBOOKS",
+      tokens,
     );
     return fail("RECONNECT_REQUIRED", {
       detail: "Token expired and no refresh token available",

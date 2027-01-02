@@ -8,10 +8,12 @@ const mocks = vi.hoisted(() => ({
   updateMany: vi.fn(),
   log: vi.fn(),
 }));
-vi.mock("@/lib/prisma", () => ({ prisma: {
+vi.mock("@/lib/prisma", () => { const prisma = {
+  $transaction: async (run: (tx: unknown) => unknown) => { const before = { ...state.row }; try { return await run(prisma); } catch (error) { state.row = before; throw error; } },
+  $executeRaw: vi.fn(async () => 0),
   integration: { findUnique: vi.fn(async ({ select }: { select?: Record<string, boolean> }) => select ? Object.fromEntries(Object.keys(select).map(key => [key, state.row[key]])) : state.row), update: mocks.update, updateMany: mocks.updateMany },
   integrationSyncLog: { create: mocks.log },
-} }));
+}; return { prisma }; });
 vi.mock("@/lib/credential-vault", () => ({ decrypt: mocks.decrypt, encrypt: mocks.encrypt }));
 vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => false, MOCK_CREDENTIALS: {} }));
 
@@ -37,7 +39,7 @@ const genuine = (provider = "XERO") => ({
 beforeEach(() => {
   vi.clearAllMocks(); state.row = genuine();
   mocks.updateMany.mockImplementation(async ({ where, data }) => {
-    const same = Object.entries(where).every(([key, value]) => value instanceof Date ? +(state.row[key] as Date) === +value : state.row[key] === value);
+    const same = Object.entries(where).every(([key, value]) => value instanceof Date ? +(state.row[key] as Date) === +value : value && typeof value === "object" && "not" in value ? state.row[key] !== value.not : state.row[key] === value);
     if (!same) return { count: 0 };
     Object.assign(state.row, data); return { count: 1 };
   });
@@ -108,25 +110,27 @@ describe("Xero organisation readiness on OAuth completion", () => {
     await complete();
     expect(state.row.tenantId).toBe("synthetic-org");
   });
-  it("does not silently switch an old tenant to the first of multiple new organisations", async () => {
+  it("keeps a working connection as it was when it is not one of several new organisations", async () => {
     discovery(new Response(JSON.stringify([{ tenantId: "new-org-a" }, { tenantId: "new-org-b" }])));
+    const before = { ...state.row };
     await expect(complete()).rejects.toThrow(/organisation/i);
-    expect(state.row.status).toBe("ERROR");
-    expect(state.row.tenantId).toBeNull();
+    expect(state.row).toEqual(before);
   });
-  it("clears the old active tenant when new-grant discovery is interrupted", async () => {
+  it("keeps a working connection when new-grant discovery is interrupted", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "new-access", expires_in: 3600 }))).mockRejectedValueOnce(new Error("Synthetic network interruption"));
+    const before = { ...state.row };
     await expect(complete()).rejects.toThrow(/organisation lookup was interrupted/);
-    expect(state.row).toMatchObject({ status: "ERROR", tenantId: null, accessToken: "encrypted:synthetic-access" });
+    expect(state.row).toEqual(before);
   });
   it.each([
     ["empty", "[]", 200],
     ["unavailable", "Synthetic outage", 503],
     ["different sole organisation", JSON.stringify([{ tenantId: "different-org" }]), 200],
-  ] as const)("does not retain or silently replace the previous organisation on %s discovery", async (_name, body, status) => {
+  ] as const)("neither ends nor replaces a working connection on %s discovery", async (_name, body, status) => {
     discovery(new Response(body, { status }));
+    const before = { ...state.row };
     await expect(complete()).rejects.toThrow(/organisation/i);
-    expect(state.row).toMatchObject({ status: "ERROR", tenantId: null, accessToken: "encrypted:synthetic-access" });
+    expect(state.row).toEqual(before);
     expect(mocks.updateMany.mock.calls.some(([args]) => args.data.status === "CONNECTED")).toBe(false);
   });
 });

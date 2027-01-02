@@ -333,7 +333,7 @@ it("allows a lapsed owner to disconnect without a base or Bookkeeping grant", as
   user = { ...persistedUser(), subscriptionStatus: "CANCELED", lifetimeAccess: false };
   addon = null;
   expect((await disconnect(request(), context())).status).toBe(200);
-  expect(h.disconnect).toHaveBeenCalledExactlyOnceWith("synthetic-xero", "XERO");
+  expect(h.disconnect).toHaveBeenCalledExactlyOnceWith("synthetic-xero", "XERO", expect.objectContaining({ deleteData: false }));
   expect(h.user).not.toHaveBeenCalled(); expect(h.entitlement).not.toHaveBeenCalled();
 });
 

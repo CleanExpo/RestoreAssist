@@ -43,6 +43,8 @@ export interface InboundPage {
   errorCode?: string;
   /** Why these rows cannot stand for the list. */
   malformed?: string;
+  /** Which page Zoho says this is. */
+  page?: number;
 }
 
 export interface RaCustomerPush {
@@ -65,6 +67,9 @@ export interface RaJobPush {
   customerName?: string | null;
   zohoDealId?: string | null;
 }
+
+/** Written at the end of every deal that is sent, so a sync knows it. */
+export const dealSource = (inspectionId: string) => `RestoreAssist job ${inspectionId}`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -151,6 +156,7 @@ export function readZohoPage(body: unknown): InboundPage {
       rows: body.data.filter(isRecord),
       more,
       ...(nextPageToken ? { nextPageToken } : {}),
+      ...(info.page != null ? { page: Number(info.page) } : {}),
       ...(malformed ? { malformed } : {}),
     };
   }
@@ -323,13 +329,11 @@ export function dealUpsertBody(job: RaJobPush): {
 } {
   const number = job.number?.trim();
   const dealName = `${number ? `${number} — ` : ""}${job.address}`.slice(0, 120);
-  const description = [
-    job.description?.trim(),
-    `RestoreAssist job ${job.id}`,
-  ]
+  // Which job it is stays whole, however long the rest is.
+  const source = dealSource(job.id);
+  const description = [job.description?.trim().slice(0, 32000 - source.length - 2), source]
     .filter(Boolean)
-    .join("\n\n")
-    .slice(0, 32000);
+    .join("\n\n");
   const record: Record<string, unknown> = {
     Deal_Name: dealName || `RestoreAssist ${job.id}`.slice(0, 120),
     Stage: zohoDealStage(job.status),
@@ -353,5 +357,5 @@ export const ZOHO_MODULE_FIELDS: Record<ZohoModule, string> = {
     "id,Account_Name,Phone,Billing_Street,Billing_City,Billing_State,Billing_Code,Billing_Country",
   Deals: "id,Deal_Name,Stage,Description,Account_Name,Contact_Name",
   Leads:
-    "id,First_Name,Last_Name,Full_Name,Company,Email,Phone,Lead_Status,Street,City,State,Zip_Code,Country,Description",
+    "id,First_Name,Last_Name,Full_Name,Company,Email,Phone,Mobile,Lead_Status,Street,City,State,Zip_Code,Country,Description",
 };

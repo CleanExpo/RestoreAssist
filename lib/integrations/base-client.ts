@@ -7,18 +7,30 @@ import {
   TX,
   saveSyncedClients,
   saveSyncedJobs,
+  stopIfSuperseded,
   syncOwner,
   type Saved,
   type SyncOwner,
 } from "@/lib/integrations/save-synced";
 import {
   ConnectionChangedError,
-  holdCompany,
+  SupersededError,
+  SyncStoppedError,
+  changeCompany,
+  companyOf,
+  holdConnection,
   markGone,
   markStale,
+  noteUnreadClients,
+  newlyMissing,
   settleCompany,
 } from "@/lib/integrations/synced-marks";
+import { mayReplace, newConnection } from "./connection";
+import { isOAuthIntegration } from "./identity";
 import {
+  InvalidOAuthIntegrationError,
+  disconnectIntegration,
+  encryptToken,
   getTokens,
   assertOAuthIntegration,
   storeTokens,
@@ -29,6 +41,7 @@ import {
 } from "./oauth-handler";
 import { isIntegrationDevMode, MOCK_CREDENTIALS } from "./dev-mode";
 import { MOCK_CLIENTS, MOCK_JOBS } from "./mock-data";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 export interface ExternalClientData {
@@ -57,6 +70,51 @@ export interface TokenResponse {
   token_type?: string;
 }
 
+/** What the provider says beside the code when somebody comes back from it. */
+export interface CallbackDetails {
+  /** The QuickBooks company. */
+  realmId?: string | null;
+  /** Where the Zoho account is. */
+  region?: string | null;
+  /** The MYOB company file. */
+  businessId?: string | null;
+  /** When this sign-in was begun. Now, when nobody says. */
+  askedAt?: Date;
+}
+
+type Tokens = Awaited<ReturnType<typeof getTokens>>;
+
+/** Records left the list while it was read, so some may have been passed over. */
+export class ListMovedError extends Error {}
+
+/** The most a list has said it holds. Throws once it says less. */
+export function atLeast(
+  what: string,
+  before: number | undefined,
+  said: number | string | null | undefined,
+): number | undefined {
+  if (said === null || said === undefined) return before;
+  const now = typeof said === "string" && /^\d+$/.test(said) ? Number(said) : said;
+  if (typeof now !== "number" || !Number.isInteger(now) || now < 0) {
+    throw new Error(`${what} list gave a count that is not a number of records`);
+  }
+  if (before !== undefined && now < before) {
+    throw new ListMovedError(`${what} list kept changing while it was read. Sync again shortly`);
+  }
+  return now;
+}
+
+/** Reads a whole list again when it moved, a few times at most. */
+export async function readWhole<T>(read: () => Promise<T>): Promise<T> {
+  for (let again = 2; ; again--) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof ListMovedError) || again === 0) throw error;
+    }
+  }
+}
+
 export abstract class BaseIntegrationClient {
   protected integrationId: string;
   protected provider: IntegrationProvider;
@@ -74,12 +132,14 @@ export abstract class BaseIntegrationClient {
   abstract getAuthUrl(redirectUri: string, state: string): string;
 
   /**
-   * Exchange authorization code for tokens
+   * Exchanges the code for tokens and keeps them with whose they are, all at
+   * once: until then it is still the connection it was.
    */
   abstract exchangeCodeForTokens(
     code: string,
     redirectUri: string,
     codeVerifier?: string,
+    said?: CallbackDetails,
   ): Promise<TokenResponse>;
 
   /**
@@ -97,6 +157,207 @@ export abstract class BaseIntegrationClient {
    */
   abstract fetchJobs(): Promise<ExternalJobData[]>;
 
+  /** `Integration.config` of the connection this works for. */
+  private began: string | null | undefined;
+
+  /** Works for this connection and no later one. Otherwise for the first it reads. */
+  forConnection(config: string | null | undefined): this {
+    if (this.began !== undefined && this.began !== (config ?? null)) {
+      throw new ConnectionChangedError();
+    }
+    this.began = config ?? null;
+    return this;
+  }
+
+  /** The tokens there are now, as long as it is still the same connection. */
+  protected async tokens(): Promise<Tokens> {
+    const tokens = await getTokens(this.integrationId, this.provider);
+    this.forConnection(tokens.config);
+    return tokens;
+  }
+
+  /** Notes a failure on the connection it happened on. */
+  protected async noteError(message: string): Promise<void> {
+    await markIntegrationError(this.integrationId, message, this.provider, {
+      config: this.began,
+    });
+  }
+
+  /** The connection as it is before somebody connects it. */
+  protected async beforeConnecting(said?: CallbackDetails) {
+    const askedAt = said?.askedAt ?? new Date();
+    const row = await prisma.integration.findUnique({
+      where: { id: this.integrationId },
+      select: {
+        provider: true,
+        name: true,
+        icon: true,
+        config: true,
+        tenantId: true,
+        realmId: true,
+        companyId: true,
+        tokenExpiresAt: true,
+        userId: true,
+        workspaceId: true,
+      },
+    });
+    if (!row || !isOAuthIntegration(row, this.provider)) throw new InvalidOAuthIntegrationError();
+    return { ...row, askedAt };
+  }
+
+  /**
+   * Keeps new credentials together with whose they are and when they came.
+   * Refused when it was disconnected, or a later sign-in came back, since this
+   * one was begun: see `mayReplace`.
+   */
+  protected async keepConnection(
+    before: Awaited<ReturnType<BaseIntegrationClient["beforeConnecting"]>>,
+    tokens: TokenResponse,
+    owner: { tenantId?: string; realmId?: string; companyId?: string } = {},
+  ): Promise<void> {
+    if (typeof tokens.access_token !== "string" || !tokens.access_token.trim()) {
+      throw new Error("Token exchange returned invalid credentials");
+    }
+    let config = "";
+    await prisma.$transaction(async (tx) => {
+      const now = await this.takeConnection(tx, before, owner.tenantId);
+      // Once nothing of the connection before can be kept any more, so all it
+      // brought in is from before this moment.
+      config = newConnection(new Date(), before.askedAt);
+      await tx.integration.updateMany({
+        where: { id: this.integrationId },
+        data: {
+          accessToken: encryptToken(tokens.access_token),
+          refreshToken: tokens.refresh_token ? encryptToken(tokens.refresh_token) : null,
+          tokenExpiresAt: tokens.expires_in
+            ? new Date(Date.now() + tokens.expires_in * 1000)
+            : null,
+          ...owner,
+          status: "CONNECTED",
+          syncError: null,
+          config,
+        },
+      });
+      await changeCompany(
+        tx,
+        { id: this.integrationId, provider: this.provider },
+        companyOf(now),
+        companyOf({ ...now, ...owner }),
+      );
+    }, TX);
+    this.began = config;
+  }
+
+  /**
+   * Takes hold of the connection there is, to put another in its place. What
+   * was still being kept for it is in by then. `tenantId` is refused when it
+   * was picked for being the company before, and that is another one by now.
+   */
+  private async takeConnection(
+    tx: Prisma.TransactionClient,
+    before: Awaited<ReturnType<BaseIntegrationClient["beforeConnecting"]>>,
+    tenantId?: string,
+  ) {
+    // Each time round somebody else has just changed it.
+    for (let tries = 0; tries < 5; tries++) {
+      const now = await tx.integration.findUnique({
+        where: { id: this.integrationId },
+        select: {
+          provider: true,
+          config: true,
+          tenantId: true,
+          realmId: true,
+          companyId: true,
+          userId: true,
+          workspaceId: true,
+        },
+      });
+      if (!now || !mayReplace(now.config, before.askedAt)) break;
+      if (now.userId !== before.userId || now.workspaceId !== before.workspaceId) break;
+      if (tenantId && tenantId === before.tenantId && now.tenantId !== before.tenantId) break;
+      const { count } = await tx.integration.updateMany({
+        where: { id: this.integrationId, config: now.config, tenantId: now.tenantId },
+        data: { syncError: null },
+      });
+      if (count > 0) return now;
+    }
+    throw new ConnectionChangedError();
+  }
+
+  /**
+   * Renews the tokens. What comes back is only for the connection, and the
+   * token, it was asked with. Another request may have renewed it meanwhile,
+   * and then theirs are the ones to use. `endsIt` is for a provider whose
+   * refusal means somebody must connect again.
+   */
+  protected async renew(
+    ask: (refreshToken: string) => Promise<Response>,
+    endsIt = true,
+  ): Promise<void> {
+    const tokens = await this.tokens();
+    if (!tokens.refreshToken) {
+      throw new Error("No refresh token available");
+    }
+    const response = await ask(tokens.refreshToken);
+    if (!response.ok) {
+      const error = await response.text();
+      // RA-1308 — 400 invalid_grant / 401 / 403 means the refresh token is
+      // permanently dead (user revoked app, reauth needed). DISCONNECT so the
+      // UI can prompt reconnect. Other failures (5xx, network) stay in ERROR
+      // so retry can recover.
+      const isTerminal =
+        response.status === 401 ||
+        response.status === 403 ||
+        (response.status === 400 && /invalid_grant/i.test(error));
+      return this.renewalFailed(
+        tokens,
+        new Error(`Token refresh failed: ${error}`),
+        endsIt && isTerminal,
+      );
+    }
+    await this.keepRenewed(tokens, await response.json());
+  }
+
+  private async renewedMeanwhile(asked: Tokens): Promise<boolean> {
+    const now = await this.tokens();
+    return now.accessToken !== null && now.sealed !== asked.sealed;
+  }
+
+  /** Throws `error`, unless another request has renewed them. */
+  protected async renewalFailed(asked: Tokens, error: Error, isTerminal: boolean): Promise<void> {
+    if (await this.renewedMeanwhile(asked)) return;
+    const held = { config: asked.config, sealed: asked.sealed };
+    if (isTerminal) {
+      await disconnectIntegration(this.integrationId, this.provider, { held });
+    } else {
+      await markIntegrationError(this.integrationId, error.message, this.provider, held);
+    }
+    throw error;
+  }
+
+  protected async keepRenewed(
+    asked: Tokens,
+    answer: TokenResponse,
+    tenantId?: string,
+  ): Promise<void> {
+    if (typeof answer?.access_token !== "string" || !answer.access_token.trim()) {
+      throw new Error("Token refresh returned invalid credentials");
+    }
+    try {
+      await storeTokens(
+        this.integrationId,
+        answer.access_token,
+        answer.refresh_token || asked.refreshToken || undefined,
+        answer.expires_in,
+        this.provider,
+        { renews: { config: asked.config, sealed: asked.sealed }, tenantId },
+      );
+    } catch (error) {
+      if (error instanceof ConnectionChangedError && (await this.renewedMeanwhile(asked))) return;
+      throw error;
+    }
+  }
+
   /**
    * Make an authenticated API request
    */
@@ -104,7 +365,7 @@ export abstract class BaseIntegrationClient {
     endpoint: string,
     options: RequestInit = {},
   ): Promise<T> {
-    const tokens = await getTokens(this.integrationId, this.provider);
+    const tokens = await this.tokens();
 
     if (!tokens.accessToken) {
       throw new Error("No access token available");
@@ -124,7 +385,7 @@ export abstract class BaseIntegrationClient {
     if (needsRefresh && tokens.refreshToken) {
       await this.refreshAccessToken();
       // Re-fetch tokens after refresh
-      const newTokens = await getTokens(this.integrationId, this.provider);
+      const newTokens = await this.tokens();
       if (!newTokens.accessToken) {
         throw new Error("Failed to refresh access token");
       }
@@ -146,11 +407,7 @@ export abstract class BaseIntegrationClient {
 
     if (!response.ok) {
       const errorText = await response.text();
-      await markIntegrationError(
-        this.integrationId,
-        `API Error ${response.status}: ${errorText}`,
-        this.provider,
-      );
+      await this.noteError(`API Error ${response.status}: ${errorText}`);
       throw new Error(`API request failed: ${response.status} ${errorText}`);
     }
 
@@ -158,22 +415,8 @@ export abstract class BaseIntegrationClient {
   }
 
   /**
-   * Store tokens after successful OAuth exchange
-   */
-  protected async handleTokenResponse(
-    tokenResponse: TokenResponse,
-  ): Promise<void> {
-    await storeTokens(
-      this.integrationId,
-      tokenResponse.access_token,
-      tokenResponse.refresh_token,
-      tokenResponse.expires_in,
-      this.provider,
-    );
-  }
-
-  /**
-   * Log a sync operation
+   * Log a sync operation. With `tx` it is noted together with what it did, or
+   * not at all.
    */
   protected async logSyncResult(
     syncType: "CLIENTS" | "JOBS" | "FULL",
@@ -181,6 +424,7 @@ export abstract class BaseIntegrationClient {
     failed: number = 0,
     error?: string,
     startedAt?: Date,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
     const status = error ? "FAILED" : failed > 0 ? "PARTIAL" : "SUCCESS";
     await logSync(
@@ -192,6 +436,8 @@ export abstract class BaseIntegrationClient {
       error,
       this.provider,
       startedAt,
+      tx,
+      { config: this.began },
     );
   }
 
@@ -206,56 +452,65 @@ export abstract class BaseIntegrationClient {
    * Reads a whole list, keeps it, then says how that went. Success is noted
    * only once the records are saved, and records the other system no longer
    * has are noted only when the list was read to its end. Each step ends when
-   * the connection has been given to another company meanwhile.
+   * the connection has changed meanwhile, or a later sync has been.
+   * `covers` are the tables the list speaks for, and the kinds of id in them.
    */
   protected async syncList<T extends { externalId: string }>(
     kind: "clients" | "jobs",
     fetchAll: () => Promise<T[]>,
     save: (records: T[], readFrom: Date, owner: SyncOwner) => Promise<Saved>,
-    idKinds?: string[],
+    covers: Array<{ table: "clients" | "jobs"; kinds?: string[] }> = [{ table: kind }],
   ): Promise<number> {
     const syncType = kind === "clients" ? "CLIENTS" : "JOBS";
     let kept: Saved = { saved: 0, failed: [] };
     this.unsaved[kind] = 0;
-    const readFrom = new Date();
+    let readFrom = new Date();
     try {
       const owner = await syncOwner(this.integrationId);
-      await prisma.$transaction((tx) => settleCompany(tx, this.integrationId, owner.company), TX);
-      const records = await fetchAll();
-      // One that began later has read it all since. This list is the older one.
-      const newer = await prisma.integrationSyncLog.findFirst({
-        where: {
-          integrationId: this.integrationId,
-          syncType,
-          status: { in: ["SUCCESS", "PARTIAL"] },
-          startedAt: { gt: readFrom },
-        },
-        select: { id: true },
-      });
-      if (newer) return 0;
+      // The same one for clients and jobs, or nothing of the second.
+      this.forConnection(owner.config);
+      await prisma.$transaction(async (tx) => {
+        await holdConnection(tx, this.integrationId, owner, true);
+        await settleCompany(tx, this.integrationId, owner.company);
+        // No two begin at the same moment, so one of them is always the later:
+        // the connection is held until the moment has passed.
+        readFrom = new Date();
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }, TX);
+      const records = await this.readUntilSure(fetchAll, covers, readFrom);
       kept = await save(records, readFrom, owner);
       const { saved, failed, error } = kept;
       await prisma.$transaction(async (tx) => {
-        await holdCompany(tx, this.integrationId, owner.company);
-        await markStale(tx, kind, this.integrationId, failed, readFrom);
+        await holdConnection(tx, this.integrationId, owner, true);
+        await stopIfSuperseded(tx, this.integrationId, syncType, readFrom);
+        for (const { table } of covers) {
+          await markStale(tx, table, this.integrationId, failed, readFrom);
+          if (kind === "clients") {
+            const source = { integrationId: this.integrationId, company: owner.company };
+            await noteUnreadClients(tx, source, failed, readFrom);
+          }
+        }
         // Not one could be kept, so it is not the records, and nothing is known
         // to be gone.
         if (saved === 0 && failed.length > 0) return;
-        await markGone(
-          tx,
-          kind,
-          this.integrationId,
-          records.map((record) => record.externalId),
-          readFrom,
-          idKinds,
-        );
+        const listed = records.map((record) => record.externalId);
+        for (const { table, kinds } of covers) {
+          await markGone(tx, table, this.integrationId, listed, readFrom, kinds);
+        }
+        await this.logSyncResult(syncType, saved, failed.length, undefined, readFrom, tx);
       }, TX);
       if (saved === 0 && failed.length > 0) throw error;
       this.unsaved[kind] = failed.length;
-      await this.logSyncResult(syncType, saved, failed.length, undefined, readFrom);
       return saved;
     } catch (error) {
-      if (error instanceof ConnectionChangedError && error.kept) kept = error.kept;
+      if (error instanceof SyncStoppedError && error.kept) kept = error.kept;
+      // The later one says how the list is. This one is not a failure.
+      if (error instanceof SupersededError) {
+        this.unsaved[kind] = error.unsaved;
+        return kept.saved;
+      }
+      // Nothing is noted on a connection this sync is not for.
+      if (error instanceof ConnectionChangedError) throw error;
       await this.logSyncResult(
         syncType,
         kept.saved,
@@ -265,6 +520,44 @@ export abstract class BaseIntegrationClient {
       );
       throw error;
     }
+  }
+
+  /**
+   * The whole list. A provider gives it in pages, and counts places: one taken
+   * off while it is read moves the rest up, and one is passed over although the
+   * number of records agrees. So what is here and was not listed is looked for
+   * in another reading, until one brings none of it back.
+   */
+  private async readUntilSure<T extends { externalId: string }>(
+    fetchAll: () => Promise<T[]>,
+    covers: Array<{ table: "clients" | "jobs"; kinds?: string[] }>,
+    readFrom: Date,
+  ): Promise<T[]> {
+    // One listed twice is one record, and is counted as one.
+    const records = new Map<string, T>();
+    let missing: Set<string> | null = null;
+    for (let reads = 0; reads < 4; reads++) {
+      for (const record of await fetchAll()) {
+        if (typeof record.externalId !== "string" || !record.externalId.trim()) {
+          throw new Error(`${this.config.name} gave a record without its number. Nothing was saved`);
+        }
+        records.set(record.externalId, record);
+      }
+      const still = await newlyMissing(
+        prisma,
+        covers,
+        this.integrationId,
+        [...records.keys()],
+        readFrom,
+      );
+      if (still.size === 0 || (missing !== null && still.size === missing.size)) {
+        return [...records.values()];
+      }
+      missing = still;
+    }
+    throw new ListMovedError(
+      `${this.config.name} list kept changing while it was read. Sync again shortly`,
+    );
   }
 
   /**

@@ -29,6 +29,14 @@ describe("classifyOAuthCallbackFailure (RA-8968)", () => {
     expect(r.kind).toBe("connection_changed");
   });
 
+  it.each([
+    ["MYOB company file list had none for this sign-in", "connection_not_ready"],
+    ["QuickBooks company was not named in the sign-in", "connection_not_ready"],
+    ["The connection changed while this was running. Nothing more was saved. Try again", "connection_changed"],
+  ])("names what %j means", (message, kind) => {
+    expect(classifyOAuthCallbackFailure(new Error(message)).kind).toBe(kind);
+  });
+
   it("falls back to unknown without leaking the raw message", () => {
     const r = classifyOAuthCallbackFailure(new Error("secret=abc123 exploded"));
     expect(r.kind).toBe("unknown");

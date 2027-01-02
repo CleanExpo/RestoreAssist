@@ -10,6 +10,8 @@ const decryptMock = vi.fn((v: string) => v.replace(/^encrypted:/, ""));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $transaction: (run: (tx: unknown) => unknown) => run(prismaForTests()),
+    $executeRaw: vi.fn(async () => 0),
     integration: {
       findUnique: (...args: unknown[]) => integrationFindUnique(...args),
       update: (...args: unknown[]) => integrationUpdate(...args),
@@ -27,11 +29,16 @@ vi.mock("@/lib/credential-vault", () => ({
   decrypt: (...args: [string]) => decryptMock(...args),
 }));
 
+import { prisma } from "@/lib/prisma";
 import {
   disconnectIntegration,
   generateOAuthState,
   validateOAuthState,
 } from "../oauth-handler";
+
+function prismaForTests() {
+  return prisma;
+}
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -133,14 +140,16 @@ describe("disconnectIntegration", () => {
     integrationFindUnique.mockResolvedValue({
       name: "MYOB",
       provider: "MYOB", // no revoke endpoint — exercises the "skip revoke" path
+      config: "as it was",
       accessToken: "encrypted:access-1",
       refreshToken: "encrypted:refresh-1",
     });
 
     await disconnectIntegration("integration_1");
 
-    expect(integrationUpdate).toHaveBeenCalledWith({
-      where: { id: "integration_1" },
+    expect(integrationUpdateMany).toHaveBeenCalledWith({
+      // Only the connection that was read, not one made since.
+      where: { id: "integration_1", config: "as it was" },
       data: expect.objectContaining({
         status: "DISCONNECTED",
         accessToken: null,

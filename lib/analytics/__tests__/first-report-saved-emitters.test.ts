@@ -155,6 +155,7 @@ vi.mock("@/lib/report-limits", () => ({
 vi.mock("@/lib/organization-credits", () => ({
   getEffectiveSubscription: (...a: unknown[]) =>
     h.getEffectiveSubscription(...a),
+  getOrganizationOwner: async () => null,
 }));
 vi.mock("@/lib/bulk-operations", () => ({
   rateLimit: vi.fn(() => ({ allowed: true })),
@@ -531,13 +532,21 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     description: "Water damage, rear bedroom",
     address: "1 Test St",
     status: "SCHEDULED",
+    lastSyncedAt: new Date(),
   });
+  let importer = "u-import";
+  let held: unknown[] = [];
 
   beforeEach(() => {
+    importer = "u-import";
+    held = [];
     h.db.integration.findFirst.mockResolvedValue({ id: "integration-1" });
-    h.db.integration.findMany.mockResolvedValue([{ id: "integration-1", userId: "u-import", workspaceId: null,
+    const connected = { id: "integration-1", userId: "u-import", workspaceId: null,
       provider: "XERO", name: "Xero", icon: null, config: null, status: "CONNECTED", tenantId: "org",
-      realmId: null, companyId: null, tokenExpiresAt: null }]);
+      realmId: null, companyId: null, tokenExpiresAt: null };
+    h.db.integration.findMany.mockResolvedValue([connected]);
+    h.db.$queryRaw.mockImplementation((async (query: { sql?: string }) =>
+      query.sql?.includes('"Integration"') ? [{ ...connected, userId: importer }] : held) as never);
     h.db.externalJob.findUniqueOrThrow.mockImplementation(
       async ({ where }: { where: { id: string } }) => {
         const lists = await Promise.all(
@@ -581,7 +590,8 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     h.db.externalJob.findMany.mockResolvedValueOnce([job("A", "report-existing")]);
     h.db.report.findFirst.mockResolvedValue({ id: "report-existing", hazardType: "Water" });
     // It is held while that is checked, so it has to be there to hold.
-    h.db.$queryRaw.mockResolvedValue([{ id: "report-existing" }] as never);
+    held = [{ id: "report-existing" }];
+    importer = user;
 
     const res = await postImportJobs(
       jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A"], rows: { A: "ej-A" }, jobType: "WATER" }),

@@ -21,6 +21,7 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 }));
 vi.mock("@/lib/integrations", () => ({
   createClientForIntegration: vi.fn(async () => ({
+    forConnection: vi.fn(),
     syncClients: vi.fn(async () => 3),
     syncJobs: vi.fn(async () => 5),
   })),
@@ -30,6 +31,7 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findFirst: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
   },
 }));

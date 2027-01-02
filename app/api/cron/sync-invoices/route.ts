@@ -146,8 +146,9 @@ async function syncInvoicesOnce() {
         }
       }
 
-      await prisma.integration.update({
-        where: { id: integration.id },
+      // Not on a connection made while these were being queued.
+      await prisma.integration.updateMany({
+        where: { id: integration.id, config: integration.config },
         data: { lastSyncAt: new Date() },
       });
     } catch (error) {

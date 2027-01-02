@@ -18,7 +18,7 @@ import { NextRequest } from "next/server";
 const integrationFindMany = vi.fn();
 const integrationUpdate = vi.fn();
 const invoiceFindMany = vi.fn();
-const zohoSyncJobFindMany = vi.fn();
+const zohoSyncJobAsked = vi.fn();
 const cronJobRunUpdate = vi.fn();
 
 function unmigratedEnumGuard(args: unknown) {
@@ -41,8 +41,9 @@ vi.mock("@/lib/prisma", () => ({
     },
     invoice: { findMany: (...a: unknown[]) => invoiceFindMany(...a) },
     zohoSyncJob: {
-      findMany: async (args: unknown) => {
-        zohoSyncJobFindMany(args);
+      // The first thing a drain asks of the table.
+      updateMany: async (args: unknown) => {
+        zohoSyncJobAsked(args);
         throw Object.assign(new Error('relation "ZohoSyncJob" does not exist'), { code: "P2021" });
       },
     },
@@ -109,7 +110,7 @@ describe("cron routes against a database that has not applied the Zoho migration
     });
     expect(integrationFindMany).toHaveBeenCalledTimes(1);
     // The drain is attempted and its P2021 is contained by drainZoho.
-    expect(zohoSyncJobFindMany).toHaveBeenCalledTimes(1);
+    expect(zohoSyncJobAsked).toHaveBeenCalledTimes(1);
   });
 
   it("positive control: with Zoho switched on, the same fake database refuses the query", async () => {

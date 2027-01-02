@@ -27,6 +27,7 @@ import {
   applyServerFieldError,
   type ClientFormValues,
 } from "@/lib/clients/form";
+import { changedFields } from "@/lib/clients/changed-fields";
 import type { Client, ClientWithReportFlag } from "@/lib/clients/types";
 import { AddClientModal } from "@/components/clients/add-client-modal";
 import { EditClientModal } from "@/components/clients/edit-client-modal";
@@ -115,6 +116,18 @@ function renderOpenJobsBadge(client: {
   }
   return null;
 }
+
+/** A client as the edit form shows them. */
+const clientFormValues = (client: Client): ClientFormValues => ({
+  name: client.name,
+  email: client.email,
+  phone: client.phone || "",
+  address: client.address || "",
+  company: client.company || "",
+  contactPerson: client.contactPerson || "",
+  notes: client.notes || "",
+  status: client.status,
+});
 
 export default function ClientsPage() {
   const router = useRouter();
@@ -274,7 +287,13 @@ export default function ClientsPage() {
       const response = await fetch(`/api/clients/${selectedClient.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...values, loadedEmail: selectedClient.email }),
+        // Only what was changed here, so what somebody else has saved since is
+        // not put back. The email goes with the one it opened with.
+        body: JSON.stringify({
+          ...changedFields(values, clientFormValues(selectedClient)),
+          email: values.email,
+          loadedEmail: selectedClient.email ?? "",
+        }),
       });
 
       if (response.ok) {
@@ -344,16 +363,7 @@ export default function ClientsPage() {
   };
 
   const openEditModal = (client: Client) => {
-    const values: ClientFormValues = {
-      name: client.name,
-      email: client.email,
-      phone: client.phone || "",
-      address: client.address || "",
-      company: client.company || "",
-      contactPerson: client.contactPerson || "",
-      notes: client.notes || "",
-      status: client.status,
-    };
+    const values = clientFormValues(client);
 
     // Check if this is a report-based client (can't edit directly, need to create real client)
     if ((client as ClientWithReportFlag)._isFromReport) {

@@ -43,6 +43,35 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+describe("a report whose client has another name now", () => {
+  const button = () => screen.queryByRole("button", { name: "Use New Name" });
+  const open = async (report: object) => {
+    Object.assign(stored, { clientId: "c", client: { name: "New Name" }, status: "DRAFT", ...report });
+    render(<EditReportPage params={Promise.resolve({ id: "synthetic-report" })} />);
+    await screen.findByRole("button", { name: "Save Inspection" });
+  };
+
+  it("takes the name on its own, and keeps what else was typed", async () => {
+    await open({});
+    fireEvent.change(screen.getByLabelText("Property Address *"), { target: { value: "2 Test Street" } });
+    fireEvent.click(button()!);
+    await waitFor(() => expect(button()).toBeNull());
+    expect(JSON.parse(String(puts()[0][1].body))).toEqual({
+      clientName: "New Name",
+      customerShown: { clientId: "c", clientName: "Synthetic Client" },
+    });
+    expect(screen.getByLabelText("Property Address *")).toHaveValue("2 Test Street");
+  });
+
+  it.each([{ status: "COMPLETED" }, { clientId: null }, { clientName: "New Name" }])(
+    "does not offer it on %o",
+    async (report) => {
+      await open(report);
+      expect(button()).toBeNull();
+    },
+  );
+});
+
 function puts() { return fetchMock.mock.calls.filter(([, options]) => options?.method === "PUT"); }
 
 describe("RA-8758 report edit keeps the stored description", () => {
