@@ -299,7 +299,8 @@ test('only the internal exec suite can pass the .codex check; the CLI review and
   const co = mkdtempSync(join(tmpdir(), 'nexus-pc-'));
   const saved = process.env.NEXUS_CODEX_BIN;
   try {
-    spawnSync('git', ['init', '-q'], { cwd: co }); // the hidden-files check needs a repository (RA-9197)
+    spawnSync('git', ['init', '-q'], { cwd: co }); // the hidden-files check needs a repository with a commit (RA-9197)
+    spawnSync('git', ['-c', 'user.name=f', '-c', 'user.email=f@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x'], { cwd: co });
     mkdirSync(join(co, '.codex'));
     process.env.NEXUS_CODEX_BIN = join(co, 'no-such-codex');
     const allowed = await captured(() => reviewIn(co, { allowProjectConfig: true }));

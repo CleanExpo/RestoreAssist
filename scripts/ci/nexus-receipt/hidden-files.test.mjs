@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, hiddenBlobs, hiddenFileChanged, hiddenProblems, hideFiles,
+  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, copyExclusions, hiddenBlobs, hiddenCopies, hiddenFileChanged, hiddenProblems, hideFiles,
 } from './hidden-files.mjs';
 import { diffCommand, reviewPrompt } from './sandbox-lib.mjs';
 import { runReview } from './sandbox-run.mjs';
@@ -118,6 +118,33 @@ test('a version that comes back is noticed, and an unreadable repository is neve
   }
 });
 
+test('a copy under another name stops the review, and stays out of the panel\'s diff', async () => {
+  for (const name of ['docs/renamed "text" [1].md', 'docs/café.md']) {
+    await withCloneAsync(async (pr) => {
+      for (const [k, v] of [['user.email', 'f@example.invalid'], ['user.name', 'fake'], ['core.autocrlf', 'false']])
+        git(pr, 'config', k, v);
+      assert.deepEqual(hiddenCopies(pr), []);
+      assert.deepEqual(copyExclusions(pr, 'main'), []);
+      commit(pr, 'docs/empty.txt', '');
+      mkdirSync(join(pr, 'docs'), { recursive: true });
+      git(pr, 'mv', FILE, name);
+      commit(pr, 'app.txt', 'renamed\n');
+      const list = await captured(() => main(['exclusions', '--checkout', pr, '--base', 'main']));
+      assert.equal(list.value, 0);
+      const specs = list.out.split('\0').filter(Boolean);
+      assert.deepEqual(specs, [`:(top,exclude,literal)${name}`]);
+      const diff = (...more) => git(pr, 'diff', 'origin/main...HEAD', '--', '.', `:(exclude)${FILE}`, ...more);
+      assert.match(diff(), /FAKE-SUMMARY/, 'the rename alone would be sent');
+      assert.doesNotMatch(diff(...specs), /FAKE-SUMMARY/);
+      assert.match(diff(...specs), /renamed/);
+      const hide = await captured(() => main(['hide', '--checkout', pr, '--base', 'main']));
+      assert.equal(hide.value, HIDDEN_EXIT, hide.out);
+      assert.match(hide.out, /is a copy of a hidden file; a person must review/);
+      assert.ok(!hide.out.includes('FAKE-SUMMARY'));
+    });
+  }
+});
+
 test('a shared object store is refused, so nobody\'s working copy loses history', () => {
   withClone((pr) => {
     const wt = join(dirname(pr), 'wt');
@@ -160,12 +187,13 @@ test('the prompt leaves the files out of the diff and says why they are missing'
   assert.match(p, /withheld from you on purpose/);
 });
 
-test('the other two automatic AI reviewers are told to leave the files out', () => {
+test('the other automatic AI reviewers are told to leave the files out', () => {
   const read = (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), 'utf8');
   for (const p of HIDDEN_PATHS) {
     assert.ok(read('.github/workflows/pr-review-panel.yml').includes(` ':(exclude)${p}'`), 'review panel');
     assert.match(read('.coderabbit.yaml'), /^ {2}path_filters:\r?\n {4}- '!/m);
     assert.ok(read('.coderabbit.yaml').includes(`    - '!${p}'`), 'CodeRabbit');
+    assert.ok(read('.cursorignore').split(/\r?\n/).includes(`/${p}`), 'Cursor');
   }
 });
 

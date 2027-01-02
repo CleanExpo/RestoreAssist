@@ -88,9 +88,13 @@ jobs:
       - name: Collect the diff
         if: steps.configured.outputs.any == 'true'
         run: |
+          # A renamed or copied one has its old text under a new name.
+          node scripts/ci/nexus-receipt/sandbox.mjs exclusions --checkout . \
+            --base "${{ github.event.pull_request.base.ref }}" > /tmp/copies
+          mapfile -d '' -t copies < /tmp/copies
           git diff --unified=3 \
             "origin/${{ github.event.pull_request.base.ref }}...HEAD" \
-            -- . ':(exclude)scripts/data/standards-corpus.json' ':(exclude)package-lock.json' ':(exclude)**/*.snap' \
+            -- . ':(exclude)scripts/data/standards-corpus.json' ':(exclude)package-lock.json' ':(exclude)**/*.snap' "${copies[@]}" \
             > /tmp/pr.diff
           echo "diff bytes: $(wc -c < /tmp/pr.diff)"
 

@@ -12,7 +12,7 @@ import {
   codexPackageDir, findCodex, hasProjectConfig, install, run, runReview, runScript, writeConfig,
 } from './sandbox-run.mjs';
 import {
-  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, hiddenFileChanged, hiddenProblems, hideFiles,
+  HIDDEN_EXIT, HIDDEN_PATHS, HIDDEN_REFUSAL, copyExclusions, hiddenFileChanged, hiddenProblems, hideFiles,
 } from './hidden-files.mjs';
 import { runExecSuite, runSuite } from './sandbox-probe.mjs';
 
@@ -151,6 +151,13 @@ function hide(f) {
   return 0;
 }
 
+// For the review panel's diff: one NUL-ended pathspec for each copy of a hidden file.
+function exclusions(f) {
+  if (!f.checkout || !validBaseRef(f.base)) { process.stderr.write('usage: exclusions --checkout DIR --base REF\n'); return 2; }
+  process.stdout.write(copyExclusions(f.checkout, f.base).map((p) => `${p}\0`).join(''));
+  return 0;
+}
+
 async function review(f) {
   if (!f.checkout || !validBaseRef(f.base) || !f.schema || !f.out || !f.log) {
     say('usage: review --checkout DIR --base REF --schema FILE --out FILE --log FILE');
@@ -185,7 +192,7 @@ export async function main(argv = process.argv.slice(2)) {
     say(`wrote ${PROFILE} profile to ${join(home, 'config.toml')}`);
     return 0;
   }
-  const table = { observe, 'prepare-host': prepareHost, probe, 'exec-probe': execProbe, hide, preflight, review, summary };
+  const table = { observe, 'prepare-host': prepareHost, probe, 'exec-probe': execProbe, hide, exclusions, preflight, review, summary };
   if (!table[cmd]) { say(`unknown command: ${cmd ?? '(none)'}`); return 2; }
   return table[cmd](f);
 }

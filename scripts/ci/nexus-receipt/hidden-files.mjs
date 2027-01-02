@@ -13,8 +13,10 @@
 //
 // WHAT THIS COSTS. The reviewer cannot check a change to these files, so a
 // person must; `hide` prints a warning on the run when a PR changes one.
-// KNOWN LIMIT. Versions are found by path. The same content under another name
-// is hidden too (same object id), but an edited copy under another name is not.
+// A COPY under another name (a rename, say) has the same object id. Its history
+// goes with the rest, but its file on disk would not, so a PR that holds one is
+// refused: a person reviews it. The panel leaves it out of the diff it sends.
+// KNOWN LIMIT. An EDITED copy under another name is not recognised.
 //
 // Never print the contents of a hidden file here, not even in an error.
 import { spawnSync } from 'node:child_process';
@@ -52,6 +54,30 @@ export function hiddenBlobs(checkout) {
   return ids;
 }
 
+// An empty file is not standards text, and every empty file shares its id.
+const EMPTY = new Set(['e69de29bb2d1d6434b8b29ae775ad8c2e48c5391',
+  '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813']);
+
+/** Files at `refs`, under any other name, whose text is exactly a version of a hidden file. */
+export function hiddenCopies(checkout, refs = ['HEAD']) {
+  const ids = hiddenBlobs(checkout);
+  const found = new Set();
+  for (const ref of refs) {
+    for (const entry of git(checkout, ['ls-tree', '-r', '-z', '--full-tree', ref]).split('\0')) {
+      const m = /^\d+ blob ([0-9a-f]+)\t([^]+)$/.exec(entry);
+      if (m && ids.has(m[1]) && !EMPTY.has(m[1]) && !HIDDEN_PATHS.includes(m[2])) found.add(m[2]);
+    }
+  }
+  return [...found];
+}
+
+/** Pathspecs that also keep those copies out of a PR's diff, added or removed. */
+export function copyExclusions(checkout, baseRef) {
+  const dir = resolve(checkout);
+  const base = git(dir, ['merge-base', `origin/${baseRef}`, 'HEAD']).trim();
+  return hiddenCopies(dir, [base, 'HEAD']).map((p) => `:(top,exclude,literal)${p}`);
+}
+
 function readable(checkout, ids) {
   if (ids.size === 0) return [];
   const out = git(checkout, ['cat-file', '--batch-check=%(objectname)'], `${[...ids].join('\n')}\n`);
@@ -65,6 +91,7 @@ export function hiddenProblems(checkout) {
     const problems = HIDDEN_PATHS.filter((p) => onDisk(join(dir, p))).map((p) => `${p} is on disk`);
     const left = readable(dir, hiddenBlobs(dir)).length;
     if (left > 0) problems.push(`${left} version(s) are still in git history`);
+    for (const p of hiddenCopies(dir)) problems.push(`${JSON.stringify(p)} is a copy of a hidden file; a person must review this PR`);
     return problems;
   } catch (e) {
     return [`could not check: ${e.message}`];
