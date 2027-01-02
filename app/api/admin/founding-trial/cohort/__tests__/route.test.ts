@@ -103,6 +103,20 @@ describe("/api/admin/founding-trial/cohort", () => {
     ]);
   });
 
+  it("gives a clock to be read after the wait, not the time of the press", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2027-03-01T00:00:00Z"));
+      await post({ organizationId: "o1", action: "close", early: true });
+      const later = new Date("2027-03-01T00:00:09Z");
+      vi.setSystemTime(later);
+      const clock = applyFounderDecision.mock.calls[0][3] as () => Date;
+      expect(clock()).toEqual(later);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not say a trial is closed when it was reopened first", async () => {
     trialRecords.mockResolvedValue([onRecord({ closedAt: null })]);
     const res = await post({ organizationId: "o1", action: "close" });

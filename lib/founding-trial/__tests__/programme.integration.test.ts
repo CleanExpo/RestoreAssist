@@ -6,13 +6,18 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AddonSku, type Prisma } from "@prisma/client";
+import type Stripe from "stripe";
 import TrialFeedbackPage from "@/app/trial-feedback/page";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
+import { stripe } from "@/lib/stripe";
+import { retryClash } from "@/lib/pilot-tester/turns";
+import { applyRecurringAddonSubscription } from "@/lib/billing/fulfill-recurring-addon";
 import {
   TechnicianSeatLimitReached,
   assertTechnicianSeatAvailable,
   isTrialSeatLocked,
+  seatWorkspaceFor,
   seatsNeededToBuy,
   technicianSeatUsage,
 } from "@/lib/billing/technician-seats";
@@ -1849,6 +1854,94 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       data: { active: true, seats: 1, stripePriceId: "price_x", stripeSubscriptionId: `sub_s_${b.owner.id}` },
     });
     expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(false);
+  });
+
+  it.each([true, false])("keeps them waiting when a seat checkout is abandoned or declined (seat row there: %s)", async (row) => {
+    const b = await business({ endsIn: -1 });
+    await technicians(b.org.id, 1);
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    if (!row) await prisma.featureEntitlement.deleteMany({ where: { workspaceId: b.workspace.id } });
+    vi.spyOn(stripe.subscriptions, "list").mockResolvedValue({ data: [] } as never);
+    const event = (status: string) =>
+      ({
+        id: `sub_try_${b.owner.id}`,
+        status,
+        customer: "cus_x",
+        metadata: { type: "technician_seats_addon", workspaceId: b.workspace.id },
+        items: { data: [{ price: { id: "price_x" }, quantity: 1 }] },
+      }) as unknown as Stripe.Subscription;
+    for (const status of ["incomplete", "past_due", "unpaid", "incomplete_expired"]) {
+      await applyRecurringAddonSubscription(event(status));
+      await owes(b.org.id, 1);
+    }
+    await applyRecurringAddonSubscription(event("active"));
+    expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(false);
+    // Seats paid for and then cancelled are owed again.
+    await applyRecurringAddonSubscription(event("canceled"));
+    await owes(b.org.id, 1);
+  });
+
+  it("finds the seats they pay for though an older workspace turns up", async () => {
+    const b = await business({ endsIn: -1 });
+    await technicians(b.org.id, 3);
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    await prisma.featureEntitlement.updateMany({
+      where: { workspaceId: b.workspace.id },
+      data: { active: true, seats: 3, stripePriceId: "price_x", stripeSubscriptionId: `sub_w_${b.owner.id}` },
+    });
+    await workspaceFor(b.owner.id, `${b.workspace.id}-old`, ago(400));
+    expect(await technicianSeatUsage(prisma, b.org.id)).toMatchObject({ purchased: 3, used: 3 });
+    expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(false);
+    // Checkout adds to those seats, and does not sell a second lot.
+    expect(await seatWorkspaceFor(prisma, b.owner.id)).toEqual({ id: b.workspace.id });
+  });
+
+  it.each([5, 15, 16])("gives no unused free seat after an early close, and covers one technician only to day 15 (day %i)", async (day) => {
+    const b = await business();
+    expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    await prisma.user.update({ where: { id: b.owner.id }, data: { createdAt: new Date(Date.now() - day * DAY) } });
+    expect(await technicianSeatUsage(prisma, b.org.id)).toMatchObject({ free: 0, used: 0 });
+    await expect(prisma.$transaction((tx) => assertTechnicianSeatAvailable(tx, b.org.id))).rejects.toBeInstanceOf(TechnicianSeatLimitReached);
+    // Someone invited before the close can still take it up.
+    expect((await technicianSeatUsage(prisma, b.org.id, { excludeInviteId: "theirs" })).free).toBe(day >= 15 ? 0 : 1);
+    await technicians(b.org.id, 1);
+    expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(day >= 15);
+    await expect(prisma.$transaction((tx) => assertTechnicianSeatAvailable(tx, b.org.id))).rejects.toBeInstanceOf(TechnicianSeatLimitReached);
+    await technicians(b.org.id, 2);
+    await owes(b.org.id, 3);
+  });
+
+  it("counts again when an invite waited behind a role change in the owner's other business", async () => {
+    const b = await business();
+    const second = await prisma.organization.create({ data: { name: `${S}-ser`, ownerId: b.owner.id } });
+    const member = await prisma.user.create({ data: { email: `${S}-ser@test.local`, role: "MANAGER", organizationId: b.org.id } });
+    made.push(member.id);
+    await takesPlan(b.owner.id);
+    await prisma.featureEntitlement.updateMany({
+      where: { workspaceId: b.workspace.id },
+      data: { active: true, seats: 1, stripePriceId: "price_x", stripeSubscriptionId: `sub_ser_${b.owner.id}` },
+    });
+    let tries = 0;
+    let invite: Promise<unknown> = Promise.resolve();
+    await prisma.$transaction(async (tx) => {
+      await assertTechnicianSeatAvailable(tx, b.org.id);
+      invite = retryClash(() =>
+        prisma.$transaction(
+          async (also) => {
+            tries += 1;
+            await assertTechnicianSeatAvailable(also, second.id);
+          },
+          { isolationLevel: "Serializable" },
+        ),
+      ).catch((err) => err);
+      await someoneWaits(tx);
+      await tx.user.update({ where: { id: member.id }, data: { role: "USER" } });
+    });
+    expect(await invite).toBeInstanceOf(TechnicianSeatLimitReached);
+    expect(tries).toBe(2);
   });
 
   it("does not sell one seat twice to an owner of two businesses, even at the same moment", async () => {

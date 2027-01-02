@@ -29,9 +29,11 @@
  * counted across all of them wherever a seat is counted, taken or sold.
  *
  * Once a Founding Trial is closed (lib/founding-trial/enrolment.ts) its technicians
- * lock until seats are bought. That is read from the closed trial itself, which
- * belongs to the person who had it, and not from a mark on a workspace, which can
- * change hands.
+ * lock while no seats are being paid for: an unpaid checkout or a cancelled seat
+ * does not free them. That is read from the closed trial itself, which belongs to
+ * the person who had it, and not from a mark on a workspace, which can change hands.
+ * Inside the 15 days from signup, one technician already there keeps the free seat;
+ * it is not offered to anyone new.
  *
  * Known limit (founder ruling 04/12/2026, "Yes, fix it next"; RA-8895): a
  * business holding a bought seat row gets no marker for technicians added
@@ -73,29 +75,21 @@ export interface TechnicianSeatUsage {
 }
 
 /**
- * The one workspace a business's seats live on: the owner's oldest READY one.
+ * The one workspace a business's seats live on: the one whose seats are being paid
+ * for, so another workspace cannot hide them, or else the owner's oldest READY one.
  * Seat counting and seat checkout both read it, so a paid seat always lands
  * where the count looks. Never a workspace the owner is merely a member of.
  */
-export function seatWorkspaceFor(db: SeatDb, ownerId: string) {
-  return db.workspace.findFirst({
-    where: { ownerId, status: "READY" },
-    orderBy: { createdAt: "asc" },
-    select: { id: true },
-  });
+export async function seatWorkspaceFor(db: SeatDb, ownerId: string) {
+  const oldest = (where: Prisma.WorkspaceWhereInput = {}) =>
+    db.workspace.findFirst({
+      where: { ownerId, status: "READY", ...where },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+  const paidFor = { sku: TECHNICIAN_SEATS_SKU, active: true, stripeSubscriptionId: { not: null } };
+  return (await oldest({ featureEntitlements: { some: paidFor } })) ?? (await oldest());
 }
-
-type SeatRow = {
-  active: boolean;
-  seats: number | null;
-  stripePriceId: string | null;
-  stripeSubscriptionId: string | null;
-} | null;
-
-/** No seat was ever bought on this row: there is none, or it only held free ones. */
-const neverBought = (row: SeatRow) =>
-  !row ||
-  (!row.active && !row.stripeSubscriptionId && (!row.stripePriceId || row.stripePriceId === COMPLIMENTARY_PRICE_ID));
 
 /** Whether this person had a Founding Trial that staff closed. */
 async function hadClosedTrial(db: SeatDb, ownerId: string): Promise<boolean> {
@@ -111,10 +105,10 @@ async function readSeatState(db: SeatDb, organizationId: string) {
     where: { id: organizationId },
     select: { ownerId: true },
   });
-  if (!org) return { ownerId: null, workspaceId: null, row: null, windowOpen: false, onTrial: false, seatsDue: false };
+  if (!org) return { ownerId: null, workspaceId: null, row: null, windowOpen: false, onTrial: false, marked: false, closed: false };
 
   const workspace = await seatWorkspaceFor(db, org.ownerId);
-  const row: SeatRow = workspace
+  const row = workspace
     ? await db.featureEntitlement.findUnique({
         where: {
           workspaceId_sku: {
@@ -122,7 +116,7 @@ async function readSeatState(db: SeatDb, organizationId: string) {
             sku: TECHNICIAN_SEATS_SKU,
           },
         },
-        select: { active: true, seats: true, stripePriceId: true, stripeSubscriptionId: true },
+        select: { active: true, seats: true, stripePriceId: true },
       })
     : null;
   // The owner's plan is read even when seats were bought: on a current trial
@@ -132,6 +126,7 @@ async function readSeatState(db: SeatDb, organizationId: string) {
     select: { subscriptionStatus: true, trialEndsAt: true, createdAt: true },
   });
   const trialRuns = hasTrialFullPlan(owner);
+  const marked = row?.stripePriceId === TRIAL_SEAT_PRICE_ID;
   return {
     ownerId: org.ownerId,
     workspaceId: workspace?.id ?? null,
@@ -141,10 +136,10 @@ async function readSeatState(db: SeatDb, organizationId: string) {
       (!!owner && Date.now() < owner.createdAt.getTime() + TRIAL_SEAT_MS),
     // With no workspace there is nowhere for the trial's seats to be.
     onTrial: trialRuns && !!workspace,
-    /** Free seats were used and none bought since, so technicians wait on payment. */
-    seatsDue:
-      row?.stripePriceId === TRIAL_SEAT_PRICE_ID ||
-      (!trialRuns && neverBought(row) && (await hadClosedTrial(db, org.ownerId))),
+    /** The free trial seat was taken here and no seat was bought since. */
+    marked,
+    /** Their Founding Trial was closed and no seats are on now. */
+    closed: !marked && !trialRuns && !row?.active && (await hadClosedTrial(db, org.ownerId)),
   };
 }
 
@@ -155,15 +150,6 @@ export async function technicianSeatUsage(
 ): Promise<TechnicianSeatUsage> {
   const state = await readSeatState(db, organizationId);
   const purchased = state.row?.active ? (state.row.seats ?? 0) : 0;
-  // A taken seat lasts to day 15 even if the owner buys the plan on day 5. A row
-  // of any other kind means seats were bought, and bought seats replace it.
-  const free =
-    state.workspaceId &&
-    state.windowOpen &&
-    (state.seatsDue || (!state.row && state.onTrial))
-      ? 1
-      : 0;
-
   // Nobody, for a business that no longer exists.
   const organization = { ownerId: state.ownerId ?? "" };
   const [members, invites] = await Promise.all([
@@ -179,7 +165,15 @@ export async function technicianSeatUsage(
     }),
   ]);
 
-  return { purchased, free, used: members + invites, unlimited: state.onTrial };
+  const used = members + invites;
+  // A taken seat lasts to day 15 even if the owner buys the plan on day 5. A row
+  // of any other kind means seats were bought, and bought seats replace it.
+  // After a close it covers someone already there, or whose invite is being accepted.
+  const taken = used > 0 || !!opts.excludeInviteId;
+  const open = state.marked || (!state.row && state.onTrial) || (state.closed && taken);
+  const free = state.workspaceId && state.windowOpen && open ? 1 : 0;
+
+  return { purchased, free, used, unlimited: state.onTrial };
 }
 
 /**
@@ -189,6 +183,10 @@ export async function technicianSeatUsage(
  * organisation row first and then its owner, in the order a grant and a close do,
  * so two seat-taking writes for one pool of seats run one after the other: without
  * it, two concurrent role switches each saw the last free seat and both committed.
+ *
+ * The owner is locked by writing their row unchanged. A Serializable caller that
+ * waited for the lock counted from before the other write, and only a changed row
+ * makes Postgres refuse it, so that it starts again (retryClash).
  */
 export async function assertTechnicianSeatAvailable(
   db: SeatDb,
@@ -199,8 +197,8 @@ export async function assertTechnicianSeatAvailable(
     Prisma.sql`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`,
   );
   await db.$queryRaw(
-    Prisma.sql`SELECT u."id" FROM "User" u JOIN "Organization" o ON o."ownerId" = u."id"
-      WHERE o."id" = ${organizationId} FOR UPDATE OF u`,
+    Prisma.sql`UPDATE "User" u SET "role" = u."role" FROM "Organization" o
+      WHERE o."ownerId" = u."id" AND o."id" = ${organizationId} RETURNING u."id"`,
   );
   const { purchased, free, used, unlimited } = await technicianSeatUsage(
     db,
@@ -234,10 +232,11 @@ export async function isTrialSeatLocked(
   db: SeatDb,
   organizationId: string,
 ): Promise<boolean> {
-  const state = await readSeatState(db, organizationId);
-  if (!state.seatsDue || state.windowOpen) return false;
-  if (state.row?.stripePriceId === TRIAL_SEAT_PRICE_ID) return true;
-  return (await technicianSeatUsage(db, organizationId)).used > 0;
+  const { marked, closed, windowOpen } = await readSeatState(db, organizationId);
+  if (marked) return !windowOpen;
+  if (!closed) return false;
+  const { free, used } = await technicianSeatUsage(db, organizationId);
+  return used > free;
 }
 
 /**
@@ -255,7 +254,9 @@ export async function seatsNeededToBuy(
 ): Promise<number> {
   const { purchased, free, used } = await technicianSeatUsage(db, organizationId);
   const state = await readSeatState(db, organizationId);
-  if (!state.seatsDue) return requested;
-  const adding = free || opts.addingTechnician;
+  if (!state.marked && !state.closed) return requested;
+  // After a close, more technicians than the free seat are locked: paying unlocks them.
+  const locked = state.closed && used > free;
+  const adding = (free && !locked) || opts.addingTechnician;
   return Math.max(requested, used - purchased + (adding ? requested : 0));
 }
