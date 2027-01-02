@@ -96,7 +96,7 @@ vi.mock("@/lib/billing/fulfill-recurring-addon", () => ({
     examined: 0,
     granted: 0,
   })),
-  hasOpenSeatSubscription: vi.fn(async () => false),
+  openSeatSubscription: vi.fn(async () => null),
   applyRecurringAddonSubscription: vi.fn(async () => true),
 }));
 vi.mock("@/lib/billing/require-billing-owner", () => ({
@@ -119,7 +119,7 @@ import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { ensureWorkspaceForUser } from "@/lib/workspace/provision";
 import {
   applyRecurringAddonSubscription,
-  hasOpenSeatSubscription,
+  openSeatSubscription,
   syncRecurringAddonsFromStripe,
 } from "@/lib/billing/fulfill-recurring-addon";
 import {
@@ -327,6 +327,7 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
     const charged = () => stripeMock.subscriptions.update.mock.calls.map((c) => c[1].items[0].quantity);
 
     beforeEach(() => {
+      vi.mocked(openSeatSubscription).mockReset().mockResolvedValue(null);
       vi.mocked(prisma.user.findUnique).mockResolvedValue({
         role: "ADMIN",
         subscriptionStatus: "ACTIVE",
@@ -421,17 +422,63 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
           needs(3, 1);
           return { examined: 1, granted: 1 };
         });
+      // As Stripe answers once it is paid: that is not an unpaid invoice.
+      vi.mocked(openSeatSubscription).mockResolvedValue("paid");
       expect((await order(0, 3)).status).toBe(409);
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
     });
 
     it("opens no second checkout while a subscription that can still charge is unpaid", async () => {
       needs(0, 3);
-      vi.mocked(hasOpenSeatSubscription).mockResolvedValueOnce(true);
+      vi.mocked(openSeatSubscription).mockResolvedValueOnce("unpaid");
       expect((await order(0, 3)).status).toBe(402);
-      expect(hasOpenSeatSubscription).toHaveBeenCalledWith("cus_1", "ws_9");
+      expect(openSeatSubscription).toHaveBeenCalledWith("cus_1", "ws_9");
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
     });
+
+    it("opens no checkout when the team grew while the old links were being closed", async () => {
+      needs(0, 3);
+      vi.mocked(syncRecurringAddonsFromStripe)
+        .mockResolvedValueOnce({ examined: 0, granted: 0 })
+        .mockImplementationOnce(async () => {
+          needs(0, 4);
+          return { examined: 0, granted: 0 };
+        });
+      expect((await order(0, 3)).status).toBe(409);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("never calls a paid subscription the count has missed a debt, and sells nothing beside it", async () => {
+      needs(0, 3);
+      vi.mocked(openSeatSubscription).mockResolvedValueOnce("paid");
+      expect((await order(0, 3)).status).toBe(409);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    it("sells seats again when Stripe no longer has the old subscription", async () => {
+      paying(1);
+      needs(0, 3);
+      stripeMock.subscriptions.retrieve.mockRejectedValueOnce(Object.assign(new Error("gone"), { code: "resource_missing" }));
+      expect((await order(0, 3)).status).toBe(200);
+      stripeMock.checkout.sessions.create.mockClear();
+      stripeMock.subscriptions.retrieve.mockRejectedValueOnce(new Error("Stripe is down"));
+      expect((await order(0, 3)).status).toBeGreaterThanOrEqual(500);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    });
+
+    // Only a true `true` is an order for an invite: 4 seats here, against 3 without one.
+    it.each([[true, 4], [undefined, 3], [false, 3], ["yes", 3], ["true", 3], [1, 3]])(
+      "addingTechnician %j orders %i seats",
+      async (flag, seats) => {
+        const press = (seatTotal: number) =>
+          POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", expectedSeats: 0, seatTotal, addingTechnician: flag }));
+        needs(0, 3, 4);
+        expect((await press(seats === 4 ? 3 : 4)).status).toBe(409);
+        expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+        expect((await press(seats)).status).toBe(200);
+        expect(stripeMock.checkout.sessions.create.mock.calls[0][0].line_items[0].quantity).toBe(seats);
+      },
+    );
 
     it("a first order that outlived its hold closes nobody's link, and opens none", async () => {
       needs(0, 3);
@@ -483,7 +530,8 @@ describe("POST /api/addons/checkout — TECHNICIAN_SEATS per-seat quantity (RA-6
         id: "sub_seats_1",
         status: "active",
         metadata: { lastSeatOrder: ORDER_NAME },
-        items: { data: [{ id: "si_1", quantity: 3 }] },
+        // A later change made it five; that order still brought them to three.
+        items: { data: [{ id: "si_1", quantity: 5 }] },
       });
       const res = await order(1, 3);
       // Marked as an earlier answer, so the page doesn't say a seat was just added.

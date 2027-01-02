@@ -12,18 +12,24 @@ export async function stripeCustomerFor(
   userId: string,
   details: Omit<Stripe.CustomerCreateParams, "metadata">,
 ): Promise<string> {
-  const saved = async () =>
-    (await prisma.user.findUnique({ where: { id: userId }, select: { stripeCustomerId: true } }))
-      ?.stripeCustomerId;
-  const already = await saved();
+  const already = await savedCustomer(userId);
   if (already) return already;
   const created = await stripe.customers.create({ ...details, metadata: { userId } });
+  return saveStripeCustomer(userId, created.id);
+}
+
+/** Saves a customer for someone who has none. Returns theirs: the first one saved. */
+export async function saveStripeCustomer(userId: string, customerId: string): Promise<string> {
   const { count } = await prisma.user.updateMany({
     where: { id: userId, stripeCustomerId: null },
-    data: { stripeCustomerId: created.id },
+    data: { stripeCustomerId: customerId },
   });
-  if (count === 1) return created.id;
-  const winner = await saved();
+  if (count === 1) return customerId;
+  const winner = await savedCustomer(userId);
   if (!winner) throw new Error("the Stripe customer could not be saved for this account");
   return winner;
 }
+
+const savedCustomer = async (userId: string) =>
+  (await prisma.user.findUnique({ where: { id: userId }, select: { stripeCustomerId: true } }))
+    ?.stripeCustomerId;

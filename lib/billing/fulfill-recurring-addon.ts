@@ -232,17 +232,30 @@ async function writeSeatRow(
 }
 
 /**
- * Whether the business has a seat subscription that can still charge, paid or not. The
- * row can't say: an unpaid one is not written over a free trial seat.
+ * The business's seat subscription that can still charge, if it has one: `paid`, or
+ * `unpaid`. The row can't say: an unpaid one is not written over a free trial seat.
  */
-export async function hasOpenSeatSubscription(customerId: string, workspaceId: string): Promise<boolean> {
-  const { data } = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100 });
-  return data.some(
-    (sub) =>
-      !isOver(sub) &&
-      sub.metadata?.workspaceId === workspaceId &&
-      !!getRecurringAddonBySubscriptionType(sub.metadata?.type ?? "")?.perSeat,
-  );
+export async function openSeatSubscription(
+  customerId: string,
+  workspaceId: string,
+): Promise<"paid" | "unpaid" | null> {
+  let found: "paid" | null = null;
+  for (let after: string | undefined; ; ) {
+    const page = await stripe.subscriptions.list({
+      customer: customerId,
+      status: "all",
+      limit: 100,
+      ...(after ? { starting_after: after } : {}),
+    });
+    for (const sub of page.data) {
+      if (isOver(sub) || sub.metadata?.workspaceId !== workspaceId) continue;
+      if (!getRecurringAddonBySubscriptionType(sub.metadata?.type ?? "")?.perSeat) continue;
+      if (!isRunningAddon(sub)) return "unpaid";
+      found = "paid";
+    }
+    after = page.data.at(-1)?.id;
+    if (!page.has_more || !after) return found;
+  }
 }
 
 /** The guarded write. The sync calls it directly: it applies running ones last. */

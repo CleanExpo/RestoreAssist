@@ -3,6 +3,7 @@ import { refuseNonOwner } from "@/lib/billing/require-billing-owner";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { PRICING_CONFIG } from "@/lib/pricing";
@@ -43,7 +44,7 @@ import {
 } from "@/lib/billing/addon-checkout-workspace";
 import {
   applyRecurringAddonSubscription,
-  hasOpenSeatSubscription,
+  openSeatSubscription,
   syncRecurringAddonsFromStripe,
 } from "@/lib/billing/fulfill-recurring-addon";
 import { ensureWorkspaceForUser } from "@/lib/workspace/provision";
@@ -468,9 +469,13 @@ export async function POST(request: NextRequest) {
             if (existingSeats?.stripeSubscriptionId) {
               const seatSubscriptionId = existingSeats.stripeSubscriptionId;
               try {
-                const seatSubscription = await stripe.subscriptions.retrieve(
-                  seatSubscriptionId,
-                );
+                const seatSubscription = await stripe.subscriptions
+                  .retrieve(seatSubscriptionId)
+                  .catch((error) => {
+                    // One Stripe no longer has is over, as the row's writer reads it.
+                    if ((error as { code?: string }).code !== "resource_missing") throw error;
+                    return { id: seatSubscriptionId, status: "canceled", items: { data: [] } } as unknown as Stripe.Subscription;
+                  });
                 // Decide on Stripe's status, not the row: the row can lag a
                 // webhook, and past_due marks it inactive while Stripe still
                 // bills. Only a finished subscription may be replaced by a new
@@ -499,7 +504,8 @@ export async function POST(request: NextRequest) {
                       : null;
                   if (orderName && seatSubscription.metadata?.lastSeatOrder === orderName) {
                     return NextResponse.json(
-                      { updated: true, seats: current },
+                      // What that order brought them to; a later one may have moved it since.
+                      { updated: true, seats: seatTotal },
                       { headers: { "Idempotent-Replayed": "true" } },
                     );
                   }
@@ -600,9 +606,11 @@ export async function POST(request: NextRequest) {
               // One paid since the count was read is in neither list. No other link
               // can be paid now, so this count is the one the order is made against.
               await syncRecurringAddonsFromStripe(customerId);
-              // One that is unpaid counts as no seats, but it can still charge.
-              if (await hasOpenSeatSubscription(customerId, workspaceId)) return seatsUnsettled();
               if ((await agreedOrder(0)) !== quantity) return orderChanged();
+              // One that is unpaid counts as no seats, but it can still charge. A paid
+              // one the count has not caught up with isn't a debt.
+              const other = await openSeatSubscription(customerId, workspaceId);
+              if (other) return other === "unpaid" ? seatsUnsettled() : orderChanged();
               await hold?.renew();
             }
 

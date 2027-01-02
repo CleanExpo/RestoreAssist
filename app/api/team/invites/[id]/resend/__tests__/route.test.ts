@@ -7,6 +7,8 @@ import { NextRequest } from "next/server";
 const getServerSession = vi.fn();
 const inviteFindUnique = vi.fn();
 const inviteUpdate = vi.fn();
+const inviteFindFirst = vi.fn();
+const takeSeat = vi.fn();
 const userFindUnique = vi.fn();
 const userFindFirst = vi.fn();
 const sendInviteEmail = vi.fn();
@@ -49,20 +51,34 @@ vi.mock("@/lib/api-errors", () => ({
     Response.json({ error: o.message }, { status: o.status }),
   fromException: () => Response.json({ error: "server" }, { status: 500 }),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
     userInvite: {
       findUnique: (...a: unknown[]) => inviteFindUnique(...a),
+      findFirst: (...a: unknown[]) => inviteFindFirst(...a),
       update: (...a: unknown[]) => inviteUpdate(...a),
     },
     user: {
       findUnique: (...a: unknown[]) => userFindUnique(...a),
       findFirst: (...a: unknown[]) => userFindFirst(...a),
     },
-  },
+    $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+  };
+  return { prisma };
+});
+vi.mock("@/lib/email-identity", () => ({
+  canonicalEmail: (email: string) => email.toLowerCase(),
+  lockEmailIdentity: vi.fn(),
+}));
+vi.mock("@/lib/analytics/track", () => ({ track: vi.fn() }));
+vi.mock("@/lib/billing/technician-seats", () => ({
+  TECHNICIAN_SEAT_REQUIRED_MESSAGE: "seat needed",
+  TechnicianSeatLimitReached: class TechnicianSeatLimitReached extends Error {},
+  assertTechnicianSeatAvailable: (...a: unknown[]) => takeSeat(...a),
 }));
 
 import { POST } from "../route";
+import { TechnicianSeatLimitReached } from "@/lib/billing/technician-seats";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -97,6 +113,8 @@ beforeEach(() => {
     return null;
   });
   userFindFirst.mockResolvedValue(null);
+  inviteFindFirst.mockResolvedValue(null);
+  takeSeat.mockReset();
 });
 
 describe("POST /api/team/invites/[id]/resend — org-scoped extend", () => {
@@ -311,5 +329,44 @@ describe("POST /api/team/invites/[id]/resend — org-scoped extend", () => {
     expect(res.status).toBe(409);
     expect(inviteUpdate).not.toHaveBeenCalled();
     expect(sendInviteEmail).not.toHaveBeenCalled();
+  });
+
+  describe("bringing back an expired invite", () => {
+    const resend = () =>
+      POST(
+        new NextRequest("http://localhost/api/team/invites/inv1/resend", { method: "POST" }),
+        { params: Promise.resolve({ id: "inv1" }) },
+      );
+
+    it("needs a free seat, and a refusal is looked at again on the next press", async () => {
+      takeSeat.mockRejectedValueOnce(new TechnicianSeatLimitReached());
+      const res = await resend();
+      expect(res.status).toBe(402);
+      expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
+      expect(inviteUpdate).not.toHaveBeenCalled();
+      expect(sendInviteEmail).not.toHaveBeenCalled();
+      expect((await resend()).status).toBe(200);
+      expect(takeSeat).toHaveBeenCalledWith(expect.anything(), "org1");
+    });
+
+    it("is refused when a newer invite to the same person is still open", async () => {
+      inviteFindFirst.mockResolvedValueOnce({ id: "inv2" });
+      const res = await resend();
+      expect(res.status).toBe(409);
+      expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
+      expect(inviteUpdate).not.toHaveBeenCalled();
+    });
+
+    it("takes no seat for a manager, or for an invite that still has its own", async () => {
+      const invite = {
+        id: "inv1", token: "a".repeat(48), email: "e@x.com", usedAt: null, createdById: "admin1",
+        createdBy: { id: "admin1", name: "Admin" }, organization: { name: "Org" },
+      };
+      inviteFindUnique.mockResolvedValueOnce({ ...invite, role: "MANAGER", expiresAt: new Date(Date.now() - 1000) });
+      expect((await resend()).status).toBe(200);
+      inviteFindUnique.mockResolvedValueOnce({ ...invite, role: "USER", expiresAt: new Date(Date.now() + 60_000) });
+      expect((await resend()).status).toBe(200);
+      expect(takeSeat).not.toHaveBeenCalled();
+    });
   });
 });

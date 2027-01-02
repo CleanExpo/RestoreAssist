@@ -30,6 +30,7 @@ vi.mock("@/lib/app-url", () => ({
 
 import { assertTechnicianSeatAvailable } from "@/lib/billing/technician-seats";
 import { POST } from "../route";
+import { POST as RESEND } from "../[id]/resend/route";
 
 describe.skipIf(!process.env.DATABASE_URL)(
   "POST /api/team/invites concurrent active-invite contract",
@@ -171,6 +172,42 @@ describe.skipIf(!process.env.DATABASE_URL)(
         await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { seats: 10 } });
         await prisma.user.delete({ where: { id: member.id } });
         await prisma.organization.delete({ where: { id: second.id } });
+      }
+    });
+
+    it("brings an expired invite back only when its seat is still free", async () => {
+      const made = (name: string, expiresAt: Date) =>
+        prisma.userInvite.create({
+          data: {
+            token: `${name}-${runId}`, email: `invite-${name}-${runId}@test.local`, role: "USER",
+            organizationId, createdById: userId, expiresAt,
+          },
+        });
+      const first = await made("expired", new Date(Date.now() - 1000));
+      const second = await made("newer", new Date(Date.now() + 60_000));
+      const live = await prisma.userInvite.count({ where: { organizationId, usedAt: null, expiresAt: { gt: new Date() } } });
+      // The newer invite has the last seat.
+      await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { seats: live } });
+      // The page sends the same key until a press succeeds.
+      const resend = () =>
+        RESEND(
+          new NextRequest(`https://restoreassist.app/api/team/invites/${first.id}/resend`, {
+            method: "POST",
+            headers: { origin: "https://restoreassist.app", "idempotency-key": `revive-${runId}` },
+          }),
+          { params: Promise.resolve({ id: first.id }) },
+        );
+      try {
+        expect((await resend()).status).toBe(402);
+        expect(await prisma.userInvite.findUnique({ where: { id: first.id } })).toMatchObject({
+          token: first.token, expiresAt: first.expiresAt,
+        });
+        await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { seats: live + 1 } });
+        expect((await resend()).status).toBe(200);
+        expect((await prisma.userInvite.findUniqueOrThrow({ where: { id: first.id } })).expiresAt > new Date()).toBe(true);
+      } finally {
+        await prisma.userInvite.deleteMany({ where: { id: { in: [first.id, second.id] } } });
+        await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { seats: 10 } });
       }
     });
 

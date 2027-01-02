@@ -491,7 +491,29 @@ export async function proxy(req: NextRequest) {
     !pathname.startsWith("/api/auth/");
   if (apiMutation || pathname.startsWith("/dashboard")) {
     const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
-    if ((token as { seatLocked?: boolean } | null)?.seatLocked) {
+    const seat = token as { sub?: string; seatLocked?: boolean; seatUnknown?: boolean } | null;
+    let seatLocked = seat?.seatLocked === true;
+    if (seat?.sub && seat.seatUnknown) {
+      // The session could not read the seats, so its answer may be old either way.
+      try {
+        const { isSeatLockedFor } = await import("@/lib/billing/seat-lock-check");
+        seatLocked = await isSeatLockedFor(seat.sub);
+      } catch {
+        // Nothing can be saved while the database is out of reach, so nothing is lost.
+        if (apiMutation) {
+          return NextResponse.json(
+            {
+              error: {
+                code: "SERVICE_UNAVAILABLE",
+                message: "We couldn't check your technician seat just now. Nothing was saved. Try again in a minute.",
+              },
+            },
+            { status: 503, headers: { "Retry-After": "60", "x-restoreassist-offline-paused": "1" } },
+          );
+        }
+      }
+    }
+    if (seatLocked) {
       if (apiMutation) {
         return NextResponse.json(
           { error: { code: "PAYMENT_REQUIRED", message: TRIAL_SEAT_ENDED_MESSAGE } },

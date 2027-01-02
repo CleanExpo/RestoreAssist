@@ -12,7 +12,10 @@ vi.mock("@/lib/trial-handling", () => ({
   getTrialStatus: vi.fn().mockResolvedValue({ showHardWall: false }),
 }));
 
+vi.mock("@/lib/billing/seat-lock-check", () => ({ isSeatLockedFor: vi.fn() }));
+
 import { getToken } from "next-auth/jwt";
+import { isSeatLockedFor } from "@/lib/billing/seat-lock-check";
 import { proxy } from "../../proxy";
 
 function request(pathname: string, method = "GET") {
@@ -31,12 +34,13 @@ function request(pathname: string, method = "GET") {
   } as never;
 }
 
-const signedIn = (seatLocked: boolean) =>
+const signedIn = (seatLocked: boolean | undefined, seatUnknown?: boolean) =>
   vi.mocked(getToken).mockResolvedValue({
     sub: "tech",
     role: "USER",
     setupCompletedAt: "2026-01-01T00:00:00.000Z",
     seatLocked,
+    seatUnknown,
   } as never);
 
 describe("the day 15 seat lock", () => {
@@ -78,5 +82,40 @@ describe("the day 15 seat lock", () => {
     expect(write.status).not.toBe(402);
     const page = await proxy(request("/dashboard"));
     expect(page.headers.get("location") ?? "").not.toContain("/seat-required");
+  });
+
+  describe("when the session could not read the seats", () => {
+    it.each([[undefined], [true], [false]])("asks for itself, whatever the last answer was (%s)", async (last) => {
+      signedIn(last, true);
+      vi.mocked(isSeatLockedFor).mockResolvedValue(true);
+      expect((await proxy(request("/api/inspections", "POST"))).status).toBe(402);
+      expect((await proxy(request("/dashboard"))).headers.get("location")).toContain("/seat-required");
+
+      vi.mocked(isSeatLockedFor).mockResolvedValue(false);
+      expect((await proxy(request("/api/inspections", "POST"))).status).toBe(200);
+      expect((await proxy(request("/dashboard"))).headers.get("location") ?? "").not.toContain("/seat-required");
+      expect(isSeatLockedFor).toHaveBeenCalledWith("tech");
+    });
+
+    it("saves nothing while it still can't tell, and offline queues hold the work", async () => {
+      vi.mocked(isSeatLockedFor).mockRejectedValue(new Error("db down"));
+      for (const last of [undefined, true, false]) {
+        signedIn(last, true);
+        const reply = await proxy(request("/api/inspections", "POST"));
+        expect(reply.status).toBe(503);
+        expect(reply.headers.get("x-restoreassist-offline-paused")).toBe("1");
+      }
+      // Pages go by the last answer.
+      signedIn(true, true);
+      expect((await proxy(request("/dashboard"))).headers.get("location")).toContain("/seat-required");
+      signedIn(false, true);
+      expect((await proxy(request("/dashboard"))).headers.get("location") ?? "").not.toContain("/seat-required");
+    });
+
+    it("asks nothing when the session knows", async () => {
+      signedIn(false);
+      await proxy(request("/api/inspections", "POST"));
+      expect(isSeatLockedFor).not.toHaveBeenCalled();
+    });
   });
 });

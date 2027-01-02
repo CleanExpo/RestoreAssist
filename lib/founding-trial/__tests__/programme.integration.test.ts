@@ -11,6 +11,7 @@ import TrialFeedbackPage from "@/app/trial-feedback/page";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 import { applyRecurringAddonSubscription } from "@/lib/billing/fulfill-recurring-addon";
+import { isSeatLockedFor } from "@/lib/billing/seat-lock-check";
 import { stripeCustomerFor } from "@/lib/billing/stripe-customer";
 import { oneSeatOrderAtATime } from "@/lib/billing/seat-order-hold";
 import {
@@ -1777,6 +1778,12 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(true);
     expect((await technicianSeatUsage(prisma, b.org.id)).buy).toBe(3);
     expect(await seatsOn(b.workspace.id)).toMatchObject({ active: false, stripePriceId: null });
+    // The proxy's own reading, by person: technicians only, whoever's trial it was.
+    const person = (organizationId: string) => prisma.user.findFirstOrThrow({ where: { organizationId, role: "USER" } });
+    expect(await isSeatLockedFor((await person(b.org.id)).id)).toBe(true);
+    expect(await isSeatLockedFor((await person(taker.org.id)).id)).toBe(false);
+    expect(await isSeatLockedFor(b.owner.id)).toBe(false);
+    expect(await isSeatLockedFor("nobody")).toBe(false);
     expect(await isTrialSeatLocked(prisma, taker.org.id)).toBe(false);
   });
 
@@ -2107,13 +2114,16 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const b = await business({ endsIn: -1 });
     await prisma.user.update({ where: { id: b.owner.id }, data: { stripeCustomerId: null } });
     let made = 0;
+    let open!: () => void;
+    const all = new Promise<void>((resolve) => (open = resolve));
     createCustomer.mockImplementation(async () => {
       const id = `cus_${S}_${(made += 1)}`;
-      await new Promise((resolve) => setTimeout(resolve, 50)); // all have looked by now
+      if (made === 3) open();
+      await all; // none is saved until all three have looked
       return { id };
     });
     const used = await Promise.all([1, 2, 3].map(() => stripeCustomerFor(b.owner.id, { email: "x@test.local" })));
-    expect(made).toBeGreaterThan(1);
+    expect(made).toBe(3);
     expect(new Set(used).size).toBe(1);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).stripeCustomerId).toBe(used[0]);
   });

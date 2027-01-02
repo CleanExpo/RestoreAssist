@@ -11,7 +11,17 @@ import {
   deliverEmailOnce,
   EmailDeliveryPending,
 } from "@/lib/email-delivery-ledger";
+import {
+  assertTechnicianSeatAvailable,
+  TechnicianSeatLimitReached,
+  TECHNICIAN_SEAT_REQUIRED_MESSAGE,
+} from "@/lib/billing/technician-seats";
+import { canonicalEmail, lockEmailIdentity } from "@/lib/email-identity";
+import { retryClash } from "@/lib/pilot-tester/turns";
+import { track } from "@/lib/analytics/track";
 import { randomBytes } from "node:crypto";
+
+class ActiveInviteConflict extends Error {}
 
 function canResendInvite(role?: string) {
   return role === "ADMIN" || role === "MANAGER";
@@ -143,21 +153,41 @@ export async function POST(
         });
       }
 
-      // A resend is a security rotation, not an expiry revival. Rotate the
-      // bearer token before provider I/O so every previously copied link stays
-      // invalid even if the replacement email has an ambiguous outcome.
+      // Rotate the bearer token before provider I/O so every previously copied
+      // link stays invalid even if the replacement email has an ambiguous outcome.
+      // An expired invite gave its seat back, so bringing it back takes one, by the
+      // same rules as a new invite.
       const effectiveExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
       const rotatedToken = randomBytes(24).toString("hex");
-      await prisma.userInvite.update({
-        where: {
-          id,
-          organizationId,
-          usedAt: null,
-          role: inviteRole,
-          token: invite.token,
+      await retryClash(() => prisma.$transaction(
+        async (tx) => {
+          if (invite.expiresAt <= new Date()) {
+            await lockEmailIdentity(tx, canonicalEmail(invite.email));
+            const another = await tx.userInvite.findFirst({
+              where: {
+                id: { not: id },
+                email: { equals: invite.email, mode: "insensitive" },
+                usedAt: null,
+                expiresAt: { gt: new Date() },
+              },
+              select: { id: true },
+            });
+            if (another) throw new ActiveInviteConflict();
+            if (inviteRole === "USER") await assertTechnicianSeatAvailable(tx, organizationId);
+          }
+          await tx.userInvite.update({
+            where: {
+              id,
+              organizationId,
+              usedAt: null,
+              role: inviteRole,
+              token: invite.token,
+            },
+            data: { token: rotatedToken, expiresAt: effectiveExpiresAt },
+          });
         },
-        data: { token: rotatedToken, expiresAt: effectiveExpiresAt },
-      });
+        { isolationLevel: "Serializable" },
+      ));
       const deliveryKey = `team-invite-resend:${invite.id}:${rotatedToken}`;
       const inviteLink = `${getAppUrl()}/invite/${rotatedToken}`;
 
@@ -212,6 +242,27 @@ export async function POST(
         },
       });
     } catch (error: any) {
+      // Not saved against the key: the page keeps it, and once a seat is bought or
+      // the other invite has gone, the same press must be looked at again.
+      const refused =
+        error instanceof TechnicianSeatLimitReached
+          ? apiError(req, {
+              code: "PAYMENT_REQUIRED",
+              message: TECHNICIAN_SEAT_REQUIRED_MESSAGE,
+              status: 402,
+            })
+          : error instanceof ActiveInviteConflict
+            ? apiError(req, {
+                code: "CONFLICT",
+                message: "An active invitation already exists for this email",
+                status: 409,
+              })
+            : null;
+      if (refused) {
+        if (refused.status === 402) await track(userId, "seat_limit_hit", { organizationId });
+        refused.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        return refused;
+      }
       console.error("Error resending invite:", error);
       return fromException(req, error, { stage: "resend-invite" });
     }

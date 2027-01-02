@@ -44,7 +44,7 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeApi }));
 
 import {
   applyRecurringAddonSubscription,
-  hasOpenSeatSubscription,
+  openSeatSubscription,
   fulfillRecurringAddonFromSession,
   syncRecurringAddonsFromStripe,
 } from "../fulfill-recurring-addon";
@@ -595,10 +595,17 @@ describe("a seat count that arrives late", () => {
     expect(db.row).toMatchObject({ active: true, stripeSubscriptionId: "sub_older" });
   });
 
-  it("finds a seat subscription that can still charge, paid or not", async () => {
-    for (const [status, open] of [["incomplete", true], ["past_due", true], ["active", true], ["canceled", false], ["incomplete_expired", false]] as const) {
-      stripeApi.subscriptions.list.mockResolvedValue({ data: [seats(1, status), sub("sub_books", "active", 100)] });
-      expect(await hasOpenSeatSubscription("cus_1", "ws")).toBe(open);
+  it("finds a seat subscription that can still charge, and says whether it is paid", async () => {
+    const other = sub("sub_books", "active", 100);
+    for (const [status, open] of [["incomplete", "unpaid"], ["past_due", "unpaid"], ["active", "paid"], ["trialing", "paid"], ["canceled", null], ["incomplete_expired", null]] as const) {
+      stripeApi.subscriptions.list.mockResolvedValue({ data: [other, seats(1, status)] });
+      expect(await openSeatSubscription("cus_1", "ws")).toBe(open);
     }
+    // A debt is named even beside a paid one, and on a later page.
+    stripeApi.subscriptions.list
+      .mockResolvedValueOnce({ data: [seats(1), other], has_more: true })
+      .mockResolvedValueOnce({ data: [sub("sub_owed", "past_due", 10, "TECHNICIAN_SEATS")], has_more: false });
+    expect(await openSeatSubscription("cus_1", "ws")).toBe("unpaid");
+    expect(stripeApi.subscriptions.list).toHaveBeenLastCalledWith(expect.objectContaining({ starting_after: "sub_books" }));
   });
 });
