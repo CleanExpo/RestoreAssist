@@ -26,6 +26,11 @@ export function meterScale(unit: string | null | undefined): MeterScale | null {
   return ["PERCENT_MC", "%MC", "MC"].includes(name) ? "% MC" : null;
 }
 
+/** The same rule as a database filter: readings whose unit names a meter scale. */
+export const NAMES_A_SCALE = {
+  unit: { in: ["WME", "PERCENT_MC", "%MC", "% MC", "MC"], mode: "insensitive" as const },
+};
+
 /** A moisture level as people read it, with its meter scale when one is known. */
 export function moistureText(level: number | string, unit: string | null | undefined): string {
   const scale = meterScale(unit);

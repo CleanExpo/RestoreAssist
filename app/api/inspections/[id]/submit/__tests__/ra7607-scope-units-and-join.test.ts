@@ -108,8 +108,10 @@ const mockAffectedAreaUpdate = vi.fn().mockResolvedValue({});
 const mockScopeItemCreateMany = vi.fn().mockResolvedValue({ count: 0 });
 const mockCostEstimateCreateMany = vi.fn().mockResolvedValue({ count: 0 });
 
+const sketchRooms = vi.fn(async (): Promise<Array<{ name: string }>> => []);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    sketchRoom: { findMany: () => sketchRooms() },
     inspection: {
       findUnique: (...a: unknown[]) => mockInspectionFindUnique(...a),
       updateMany: (...a: unknown[]) => mockInspectionUpdateMany(...a),
@@ -302,6 +304,14 @@ describe("submit route — RA-7607 scope units and room join", () => {
     const carpet = at("carpet", 1, { moistureLevel: 40 });
     const wall = at("wall", 2, { surfaceType: "Plasterboard", moistureLevel: 30 });
     expect(await removed([carpet, wall])).toEqual(["demolish_drywall", "remove_carpet"]);
+    // A withdrawn reading condemns nothing, but the scale it named still leaves the others unconfirmed.
+    const dryWall = at("dry", 2, { surfaceType: "Plasterboard", moistureLevel: 1 });
+    expect(await removed([{ ...carpet, invalidatedAt: new Date() }, dryWall])).toEqual([]);
+    const described = () => createdScopeItems().find((item) => item.itemType === "remove_carpet")?.description;
+    await removed([carpet, { ...wall, unit: "WME", invalidatedAt: new Date() }]);
+    expect(described()).toContain("only if another reading confirms it needs removing");
+    await removed([carpet]);
+    expect(described()).toBe("Remove Affected Carpet");
     // Neither humidity, a reference nor a wall since dried condemns anything.
     expect(
       await removed([
@@ -312,6 +322,42 @@ describe("submit route — RA-7607 scope units and room join", () => {
         at("dried", 5, { surfaceType: "Plasterboard", moistureLevel: 8 }),
       ]),
     ).toEqual(["remove_carpet"]);
+
+    // Two rooms on the plan share this name, so the later reading may be of the other one.
+    sketchRooms.mockResolvedValue([{ name: "Living Room" }, { name: "Living room" }]);
+    expect(await removed([carpet, at("dry", 3, { moistureLevel: 1 })])).toEqual(["remove_carpet"]);
+    expect(described()).toContain("only if another reading confirms it needs removing");
+    sketchRooms.mockResolvedValue([]);
+    expect(await removed([carpet, at("dry", 3, { moistureLevel: 1 })])).toEqual([]);
+  });
+
+  it("leaves the job in draft when the plan's rooms can't be read, so it can be submitted again", async () => {
+    mockInspectionFindUnique.mockResolvedValue({ ...ra7607Inspection });
+    mockInspectionUpdateMany.mockClear();
+    sketchRooms.mockRejectedValueOnce(new Error("database is away"));
+    const { POST } = await import("../route");
+    expect((await POST(makeSubmitRequest(), params)).status).toBe(500);
+    expect(mockInspectionUpdateMany).not.toHaveBeenCalled();
+    // The same request goes through once the rooms can be read.
+    expect((await POST(makeSubmitRequest(), params)).status).toBe(200);
+    expect(mockInspectionUpdateMany).toHaveBeenCalled();
+  });
+
+  it("black water in one room doesn't take up the dry carpet of a clean one", async () => {
+    mockInspectionFindUnique.mockResolvedValue({
+      ...ra7607Inspection,
+      moistureReadings: [
+        { ...livingRoomReading, unit: "PERCENT_MC", moistureLevel: 1, recordedAt: new Date(0) },
+        { ...livingRoomReading, id: "mr-2", location: "Bath", unit: "PERCENT_MC", moistureLevel: 1, recordedAt: new Date(0) },
+      ],
+      affectedAreas: [
+        { ...livingRoomArea, waterSource: "Clean Water" },
+        { ...livingRoomArea, id: "area-2", roomZoneId: "Bath", affectedAreaSqm: 5, waterSource: "Black Water" },
+      ],
+    });
+    const { POST } = await import("../route");
+    expect((await POST(makeSubmitRequest(), params)).status).toBe(200);
+    expect(createdScopeItems().find((i) => i.itemType === "remove_carpet")?.quantity).toBe(5);
   });
 
   it("leaves classifyIICRC on square feet so class stays 2 for this 22 m² fixture", async () => {

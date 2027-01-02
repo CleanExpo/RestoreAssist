@@ -2348,6 +2348,7 @@ export default function InspectionDetailPage({
                 id: r.id,
                 location: r.location,
                 moistureLevel: r.moistureLevel,
+                unit: r.unit ?? null,
               }))}
               onApplied={() => fetchInspection()}
             />

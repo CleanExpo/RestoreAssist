@@ -54,6 +54,7 @@ const h = vi.hoisted(() => {
       update: fn(),
     },
     client: { findFirst: fn(), create: fn(), update: fn() },
+    sketchRoom: { findMany: fn() },
     inspection: {
       create: fn(),
       findUnique: fn(),
@@ -351,6 +352,7 @@ beforeEach(() => {
   h.db.idempotencyRecord.updateMany.mockResolvedValue({ count: 1 });
   // No walkthrough on these water jobs: the real fire gate runs and lets them through.
   h.db.voiceCopilotObservation.findMany.mockResolvedValue([]);
+  h.db.sketchRoom.findMany.mockResolvedValue([]);
   h.db.report.create.mockImplementation(async () => ({
     id: newId("report"),
     user: { name: "Tester", email: "t@example.com" },

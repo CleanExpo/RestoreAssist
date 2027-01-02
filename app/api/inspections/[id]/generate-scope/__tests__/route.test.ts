@@ -16,6 +16,7 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    sketchRoom: { findMany: async () => [] },
     user: { findUnique: (...args: unknown[]) => userFindUnique(...args) },
     inspection: {
       findFirst: (...args: unknown[]) => inspectionFindFirst(...args),

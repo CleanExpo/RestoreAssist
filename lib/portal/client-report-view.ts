@@ -19,12 +19,9 @@
 import type { Prisma } from "@prisma/client";
 import { shownCompletionDate } from "@/lib/analytics/report-period";
 import { prisma } from "@/lib/prisma";
-import {
-  moistureRowGoal,
-  pickReferenceReadings,
-} from "@/lib/iicrc-dry-standards";
+import { hasSavedReadings, reportMoisture, type ReportMoisture } from "@/lib/drying-goal/report-goals";
+import { NAMES_A_SCALE } from "@/lib/moisture/units";
 import { lineTotal } from "@/lib/estimate-lines";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
 import {
   prepareReportPhotos,
@@ -45,11 +42,11 @@ import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
 } from "@/lib/reports/workspace-business";
+import { MAX_WORK_ITEMS } from "@/lib/portal/work-item-limit";
 
 const MAX_ROWS = 500;
 /** RA-9362: a late reading is filed early, so a short list would drop the newest. */
 const MAX_READINGS = 5000;
-const MAX_WORK_ITEMS = 200;
 /** Photos fetched on each page load, and the bytes of them drawn. */
 const MAX_PAGE_PHOTOS = 6;
 const MAX_PAGE_PHOTO_BYTES = 4 * 1024 * 1024;
@@ -161,6 +158,7 @@ export const CLIENT_REPORT_SELECT = {
           moistureLevel: true,
           unit: true,
           isBaseline: true,
+          isMonitoringPoint: true,
           recordedAt: true,
           createdAt: true,
         },
@@ -182,7 +180,14 @@ export const CLIENT_REPORT_SELECT = {
           mimeType: true,
         },
       },
-      _count: { select: { photos: true, roomObservations: true } },
+      _count: {
+        select: {
+          photos: true,
+          roomObservations: true,
+          // RA-9363: every reading that names its meter scale, withdrawn ones included.
+          moistureReadings: { where: NAMES_A_SCALE },
+        },
+      },
     },
   },
 } satisfies Prisma.ReportSelect;
@@ -262,6 +267,8 @@ export interface ClientReportView {
   affectedArea: number | null;
   rooms: ClientRoom[];
   moistureReadings: ClientMoistureReading[];
+  /** Those readings with their goals, as judged from the whole saved source. The PDF prints this and never judges again. */
+  moistureTable: ReportMoisture;
   psychrometricReadings: ClientPsychrometricReading[];
   equipment: EquipmentDeploymentRow[];
   mouldAssessment: MouldLabAssessment | null;
@@ -394,72 +401,23 @@ function moisture(
   relational: unknown,
   column: unknown,
   structured: Rec,
-): ClientMoistureReading[] {
+  scaleNamed: boolean,
+): ReportMoisture {
   const live = Array.isArray(relational) ? relational : [];
-  let rows: Rec[] =
-    live.length > 0
-      ? relationalMoistureToPdfRows(live as RelationalMoistureReading[])
-      : [];
-  if (rows.length === 0) {
-    const parsed = parseJson(column);
-    rows = list(Array.isArray(parsed) ? parsed : Object.values(rec(parsed)));
+  const sources = [
+    relationalMoistureToPdfRows(live as RelationalMoistureReading[]),
+    column,
+    structured.moistureReadings,
+  ];
+  for (const source of sources) {
+    // RA-8508: the same reader, goal and status as the PDF. Text that isn't a
+    // figure could be anyone's note, so a client copy leaves it out.
+    const judged = reportMoisture(source, scaleNamed);
+    const rows = judged.rows.filter((r) => r.moistureLevel !== null);
+    // An older source never stands in for one whose readings can't be shown.
+    if (hasSavedReadings(source)) return { ...judged, rows };
   }
-  if (rows.length === 0) rows = list(structured.moistureReadings);
-
-  const picked = rows
-    .map((r) => ({
-      location: str(r.location, r.room, r.roomZoneId),
-      material: str(r.material, r.materialType, r.surfaceType),
-      surfaceType: str(r.surfaceType),
-      moistureLevel: num(r.moistureLevel, r.value, r.reading, r.moisture),
-      unit: str(r.unit),
-      isBaseline: r.isBaseline === true,
-      date: dateText(r.date, r.readingDate),
-    }))
-    .filter((r) => r.moistureLevel !== null);
-
-  // RA-8508: the same goal and status the PDF prints, from their owner.
-  const references = pickReferenceReadings(
-    picked.map((r) => ({
-      surfaceType: r.surfaceType ?? r.material,
-      moistureLevel: r.moistureLevel as number,
-      isBaseline: r.isBaseline,
-      unit: r.unit,
-      invalidatedAt: null,
-      recordedAt: r.date,
-    })),
-  );
-  return picked.map((r) => {
-    // Only what the shared owner (lib/moisture/units.ts) counts as moisture
-    // content is a percentage of it and has a drying goal. Anything else is
-    // printed in its own unit and not judged, so a humidity figure never gets a
-    // moisture verdict on a client copy.
-    const content = isMoistureContentUnit(r.unit);
-    const goal = content
-      ? moistureRowGoal(
-          {
-            material: r.material,
-            surfaceType: r.surfaceType,
-            moistureLevel: r.moistureLevel as number,
-            isBaseline: r.isBaseline,
-            unit: r.unit,
-          },
-          references,
-        )
-      : { goalText: "—", status: "—" };
-    return {
-      ...r,
-      readingText: ownUnit(r.moistureLevel as number, content ? "%" : r.unit),
-      goalText: goal.goalText,
-      status: goal.status,
-    };
-  });
-}
-
-/** A figure followed by its unit; a percent sign sits against the number. */
-function ownUnit(level: number, unit: string | null): string {
-  const named = unit?.trim() ?? "";
-  return `${level}${named.startsWith("%") ? "" : " "}${named}`.trimEnd();
+  return reportMoisture([]);
 }
 
 function psychrometric(
@@ -575,6 +533,17 @@ export function toClientReportView(source: unknown): ClientReportView {
     .map(photo)
     .filter((p): p is InspectionPhotoRow => p !== null);
   const counts = rec(inspection?._count);
+  const goals = moisture(
+    inspection?.moistureReadings,
+    r.moistureReadings,
+    structured,
+    (num(counts.moistureReadings) ?? 0) > 0,
+  );
+  // A date that can't be read is none, on the page and in the PDF alike.
+  const moistureTable = {
+    ...goals,
+    rows: goals.rows.map((row) => ({ ...row, date: dateText(row.date) })),
+  };
   const roomObservations = observations(inspection?.roomObservations);
   const inspectionId = str(inspection?.id);
 
@@ -617,11 +586,8 @@ export function toClientReportView(source: unknown): ClientReportView {
     sourceOfWater: str(r.sourceOfWater, incident.waterSource),
     affectedArea: num(r.affectedArea),
     rooms: rooms(r.scopeAreas, structured),
-    moistureReadings: moisture(
-      inspection?.moistureReadings,
-      r.moistureReadings,
-      structured,
-    ),
+    moistureReadings: moistureTable.rows,
+    moistureTable,
     psychrometricReadings: psychrometric(
       r.psychrometricReadings,
       r.psychrometricAssessment,
@@ -678,7 +644,7 @@ export function clientReportPdfData(view: ClientReportView): IICRCReportData {
     user: { ...view.user, ...view.workspace },
     client: view.client,
     clientCopy: true,
-    moistureReadings: view.moistureReadings,
+    moistureTable: view.moistureTable,
     psychrometricReadings: view.psychrometricReadings,
     // Rows already read by the equipment reader, in the keys it reads back.
     equipmentSelection: view.equipment.map((e) => ({

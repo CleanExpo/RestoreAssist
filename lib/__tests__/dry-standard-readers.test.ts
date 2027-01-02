@@ -18,15 +18,14 @@ import { describe, expect, it } from "vitest";
 import { PDFParse } from "pdf-parse";
 import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
 import {
-  dryingGoalTableRows,
   evaluateDryingGoal,
   getDryStandard,
   isProgressReading,
-  moistureRowGoal,
   pickReferenceReadings,
   readingGoalStatus,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
+import { reportMoisture } from "@/lib/drying-goal/report-goals";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
 import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-timeline";
@@ -118,33 +117,32 @@ describe("kind 1: every reader gets the goal from the owner", () => {
   });
 
   it("PDF Section 4 rows judge a reading against the job's reference, not fixed bands", () => {
-    const refs = { timber: 12.5 };
-    const row = moistureRowGoal({ material: "timber", moistureLevel: 15 }, refs);
-    expect(row.goalText).toBe("≤12.5%");
-    expect(row.status).not.toBe("WITHIN GOAL");
-    expect(moistureRowGoal({ material: "timber", moistureLevel: 12 }, refs).status).toBe("WITHIN GOAL");
+    const reference = { material: "timber", moistureLevel: 12.5, isBaseline: true };
+    const judged = (row: Record<string, unknown>) => reportMoisture([row, reference]).rows[0];
+    expect(judged({ material: "timber", moistureLevel: 15 })).toMatchObject({ goalText: "≤12.5%", status: "MONITORING" });
+    expect(judged({ material: "timber", moistureLevel: 12 }).status).toBe("WITHIN GOAL");
     // a reference reading is labelled as such, never judged against itself
-    expect(moistureRowGoal({ material: "timber", moistureLevel: 12.5, isBaseline: true }, refs).status).toBe("REFERENCE");
+    expect(judged(reference).status).toBe("REFERENCE");
     // no reference: the guide value, not a hard-coded 14% / 18%
-    expect(moistureRowGoal({ material: "plasterboard", moistureLevel: 1 }, refs).goalText).toBe(
+    expect(judged({ material: "plasterboard", moistureLevel: 1 }).goalText).toBe(
       `≤${getDryStandard("plasterboard").dryThreshold}%`,
     );
   });
 
   it("PDF Section 9 lists a guide row for every monitored material without a reference", () => {
-    const rows = dryingGoalTableRows([
+    const rows = reportMoisture([
       { surfaceType: "timber", moistureLevel: 12.5, isBaseline: true },
       { surfaceType: "timber", moistureLevel: 15 },
       { surfaceType: "carpet", moistureLevel: 8 },
-    ]);
+    ]).goals;
     expect(rows).toEqual([
-      { material: "timber", target: 12.5, basis: "reference" },
-      { material: "carpet", target: getDryStandard("carpet").dryThreshold, basis: "guide" },
+      { material: "timber", target: "≤12.5% MC", basis: "reference" },
+      { material: "carpet", target: `≤${getDryStandard("carpet").dryThreshold}% MC`, basis: "guide" },
     ]);
   });
 
   it("PDF Section 9 shows the full guide table, marked as a guide, when nothing was measured", () => {
-    const rows = dryingGoalTableRows([]);
+    const rows = reportMoisture([]).goals;
     expect(rows.length).toBeGreaterThan(5);
     expect(rows.every((r) => r.basis === "guide")).toBe(true);
   });
@@ -155,8 +153,8 @@ describe("kind 1: every reader gets the goal from the owner", () => {
       { location: "Lounge", surfaceType: "timber", moistureLevel: 20, unit: null },
     ]);
     expect(rows[0].unit).toBe("RH");
-    const goal = dryingGoalTableRows(rows as never);
-    expect(goal).toEqual([{ material: "timber", target: getDryStandard("timber").dryThreshold, basis: "guide" }]);
+    const goal = reportMoisture(rows).goals;
+    expect(goal).toEqual([{ material: "timber", target: `≤${getDryStandard("timber").dryThreshold}% MC`, basis: "guide" }]);
   });
 
   it("water assessment counts readings with the owner's status, not its own comparison", () => {
@@ -181,6 +179,24 @@ describe("RA-8517 item 7: the PDF Section 4 footer matches the goal basis", () =
     const parser = new PDFParse({ data: bytes });
     return (await parser.getText()).text.replace(/\s+/g, " ");
   }
+
+  it("RA-9363: Section 9 prints the goal of each meter scale, as Section 4 does", async () => {
+    const base = { location: "Hall", surfaceType: "timber", material: "timber", date: "2026-12-01" };
+    const text = await pdfText([
+      { ...base, moistureLevel: 13, unit: "PERCENT_MC" },
+      { ...base, moistureLevel: 11, unit: "PERCENT_MC", isBaseline: true },
+      { ...base, moistureLevel: 22, unit: "WME" },
+      { ...base, moistureLevel: 17, unit: "WME", isBaseline: true },
+      { ...base, surfaceType: "carpet", material: "carpet", moistureLevel: 30, unit: "WME" },
+    ]);
+    const section9 = text.slice(text.indexOf("SECTION 9"));
+    expect(section9).toContain("Timber 11% MC Reference reading");
+    expect(section9).toContain("Timber 17% WME Reference reading");
+    expect(section9).toContain("Carpet Not set Needs a reference on the same meter scale");
+    const section4 = text.slice(0, text.indexOf("SECTION 9"));
+    expect(section4).toContain("22% WME 17% WME");
+    expect(section4).toContain("13% 11%");
+  });
 
   it("does not say every material reaches a reference reading when none was recorded", async () => {
     const text = await pdfText([

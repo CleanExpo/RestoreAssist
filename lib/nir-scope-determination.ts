@@ -43,6 +43,15 @@ export interface ScopeItem {
 
 // ─── INPUT TYPES ──────────────────────────────────────────────────────────────
 
+interface AreaMaterial {
+  surfaceType: string;
+  moistureLevel: number;
+  /** At the job's own goal for it, so it is never removed for being wet. */
+  atGoal?: boolean;
+  /** Read on a scale the limits below aren't on, with no reference to settle it. */
+  unconfirmed?: boolean;
+}
+
 export interface ScopeDeterminationInput {
   category: string;
   class: string;
@@ -53,8 +62,10 @@ export interface ScopeDeterminationInput {
     affectedSquareFootage: number;
     surfaceType?: string;
     moistureLevel?: number;
-    /** Every wet material in the area, when it has more than one. */
-    materials?: Array<{ surfaceType: string; moistureLevel: number }>;
+    /** Every material read in the area. Without any, the single one above counts. */
+    materials?: AreaMaterial[];
+    /** This area's own water category. Without one, the job's applies. */
+    category?: string;
   }>;
   buildingCodeRequirements?: BuildingCodeRequirements;
   buildingCodeTriggers?: {
@@ -94,19 +105,30 @@ const DRYWALL_CLAUSE = "IICRC S500:2021 §6";
 
 type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 
-const DRYWALL = /dry ?wall|gyprock|plaster|sheet ?rock|gypsum|\bgib\b/;
-const CARPET = /carpet/;
+/** Whether a material, as typed, is of one kind. */
+type MaterialKind = RegExp;
+const DRYWALL: MaterialKind = /dry ?wall|gyprock|plaster|sheet ?rock|gypsum|\bgib\b/;
+const CARPET: MaterialKind = /carpet/;
 
 /** The area's materials of one kind, each with its own moisture level. */
-const materialsNamed = (area: ScopeArea, kind: RegExp) =>
-  (area.materials ?? [area]).filter((m) => kind.test(m.surfaceType?.toLowerCase() ?? ""));
+const materialsNamed = (area: ScopeArea, kind: MaterialKind): Array<Partial<AreaMaterial>> => {
+  // The agents pass areas on unchecked, so the list may be empty, or not hold materials.
+  const listed = Array.isArray(area.materials)
+    ? area.materials.filter((m) => typeof m?.surfaceType === "string" && m.surfaceType.trim())
+    : [];
+  const ofKind = (from: Array<Partial<AreaMaterial>>) =>
+    from.filter((m) => typeof m.surfaceType === "string" && kind.test(m.surfaceType.toLowerCase()));
+  const named = ofKind(listed);
+  // A name alone says what is there, not how wet it is, so the area's own reading counts too.
+  return named.some((m) => Number.isFinite(m.moistureLevel)) ? named : [...named, ...ofKind([area])];
+};
 
-const areasWith = (areas: ScopeArea[], kind: RegExp) =>
+const areasWith = (areas: ScopeArea[], kind: MaterialKind) =>
   areas.filter((area) => materialsNamed(area, kind).length > 0);
 
-/** The areas where that material itself reads above the limit, whatever is beside it. */
-const readingAbove = (areas: ScopeArea[], kind: RegExp, limit: number) =>
-  areas.filter((area) => materialsNamed(area, kind).some((m) => (m.moistureLevel ?? 0) > limit));
+/** That material itself reads above the limit in the area, whatever is beside it. */
+const wetIn = (area: ScopeArea, kind: MaterialKind, limit: number) =>
+  materialsNamed(area, kind).filter((m) => !m.atGoal && (m.moistureLevel ?? 0) > limit);
 
 // ─── SCOPE DETERMINATION ──────────────────────────────────────────────────────
 
@@ -196,52 +218,68 @@ export function determineScopeItems(
 
   // ── Drywall: demolish if high moisture or Cat 2/3 ──────────────────────────
 
-  // Contaminated water condemns it in every area; moisture, only where it's wet.
-  const contaminated = input.category === "2" || input.category === "3";
-  const toRemove = (kind: RegExp, limit: number) => {
-    const areas = areasWith(input.affectedAreas, kind);
-    return contaminated ? areas : readingAbove(areas, kind, limit);
+  // Contaminated water condemns it in every area it reached; moisture, only where it's wet.
+  const contaminated = (area: ScopeArea) => {
+    const own = /^\s*(?:cat(?:egory)?[\s_-]*)?([123])\s*$/i.exec(String(area.category ?? ""))?.[1];
+    return ["2", "3"].includes(own ?? input.category);
   };
-  const drywallAreas = toRemove(DRYWALL, 20);
+  const toRemove = (kind: MaterialKind, limit: number) =>
+    areasWith(input.affectedAreas, kind).filter(
+      (area) => contaminated(area) || wetIn(area, kind, limit).length > 0,
+    );
+  /**
+   * What is known to need removing in one item, then an item for each room where it
+   * rests only on a figure the limit isn't meant for. Leaving those out would hide
+   * what may well be wet. The description says the work is conditional, because it is
+   * all a client's copy shows. A room each, because an edited description is cut at
+   * 2,000 characters, and so each can be settled as its reference is taken.
+   */
+  const addRemoval = (
+    kind: MaterialKind,
+    limit: number,
+    item: Omit<ScopeItem, "isRequired" | "quantity" | "unit">,
+  ) => {
+    const areas = toRemove(kind, limit);
+    const unsure = areas.filter(
+      (area) => !contaminated(area) && wetIn(area, kind, limit).every((m) => m.unconfirmed),
+    );
+    const size = (of: ScopeArea[]) => of.reduce((sum, area) => sum + area.affectedSquareFootage, 0);
+    const sure = areas.filter((area) => !unsure.includes(area));
+    if (sure.length > 0) {
+      scopeItems.push({ ...item, isRequired: true, quantity: size(sure), unit: "m²" });
+    }
+    for (const area of unsure) {
+      scopeItems.push({
+        ...item,
+        description: `${item.description} only if another reading confirms it needs removing: ${area.roomZoneId}`,
+        justification: `${item.justification} Confirm before removing it: its reading can't be compared yet, or a later one may be of the same place. Measure it again with the meter scale recorded, and take a reference reading of the same material on that scale.`,
+        isRequired: true,
+        quantity: area.affectedSquareFootage,
+        unit: "m²",
+      });
+    }
+  };
 
-  if (drywallAreas.length > 0) {
-    scopeItems.push({
-      itemType: "demolish_drywall",
-      description: "Demolish Affected Drywall",
-      justification:
-        "Drywall with moisture > 20% or Category 2/3 contamination requires removal per IICRC S500 and NCC 2022.",
-      standardReference: DRYWALL_CLAUSE,
-      clauseRefs: [DRYWALL_CLAUSE, "NCC 2022"],
-      isRequired: true,
-      quantity: drywallAreas.reduce(
-        (sum, area) => sum + area.affectedSquareFootage,
-        0,
-      ),
-      unit: "m²",
-      specification: "Remove to 300 mm above highest moisture reading",
-    });
-  }
+  addRemoval(DRYWALL, 20, {
+    itemType: "demolish_drywall",
+    description: "Demolish Affected Drywall",
+    justification:
+      "Drywall with moisture > 20% or Category 2/3 contamination requires removal per IICRC S500 and NCC 2022.",
+    standardReference: DRYWALL_CLAUSE,
+    clauseRefs: [DRYWALL_CLAUSE, "NCC 2022"],
+    specification: "Remove to 300 mm above highest moisture reading",
+  });
 
   // ── Carpet removal (Cat 2/3 or high moisture) ──────────────────────────────
 
-  const carpetAreas = toRemove(CARPET, 15);
-
-  if (carpetAreas.length > 0) {
-    scopeItems.push({
-      itemType: "remove_carpet",
-      description: "Remove Affected Carpet",
-      justification:
-        "Carpet affected by Category 2/3 water or high moisture requires removal per IICRC S500.",
-      standardReference: EXTRACTION_CLAUSE,
-      clauseRefs: [EXTRACTION_CLAUSE],
-      isRequired: true,
-      quantity: carpetAreas.reduce(
-        (sum, area) => sum + area.affectedSquareFootage,
-        0,
-      ),
-      unit: "m²",
-    });
-  }
+  addRemoval(CARPET, 15, {
+    itemType: "remove_carpet",
+    description: "Remove Affected Carpet",
+    justification:
+      "Carpet affected by Category 2/3 water or high moisture requires removal per IICRC S500.",
+    standardReference: EXTRACTION_CLAUSE,
+    clauseRefs: [EXTRACTION_CLAUSE],
+  });
 
   // ── Building code triggered items ──────────────────────────────────────────
 

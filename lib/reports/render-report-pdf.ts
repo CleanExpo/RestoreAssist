@@ -16,11 +16,13 @@ import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
 } from "@/lib/reports/workspace-business";
+import { NAMES_A_SCALE } from "@/lib/moisture/units";
 import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
 import {
   clientReportPdfData,
   toClientReportView,
 } from "@/lib/portal/client-report-view";
+import { MAX_WORK_ITEMS } from "@/lib/portal/work-item-limit";
 
 /**
  * The one renderer of the report PDF (RA-8773, RA-8800).
@@ -158,12 +160,19 @@ export async function renderReportPdf(
               observedAt: true,
             },
           },
-          _count: { select: { photos: true, roomObservations: true } },
+          _count: {
+            select: {
+              photos: true,
+              roomObservations: true,
+              // RA-9363: every reading that names its meter scale, withdrawn ones included.
+              moistureReadings: { where: NAMES_A_SCALE },
+            },
+          },
           // RA-8847: the client copy lists the captured work to be done.
           scopeItems: {
             where: { isSelected: true },
             orderBy: { createdAt: "asc" },
-            take: 200,
+            take: MAX_WORK_ITEMS,
             select: { description: true, quantity: true, unit: true },
           },
           moistureReadings: {
@@ -268,6 +277,7 @@ export async function renderReportPdf(
         detailedReport: isStructuredReportDocument(report.detailedReport)
           ? null
           : report.detailedReport,
+        moistureScaleNamed: (report.inspection?._count?.moistureReadings ?? 0) > 0,
         moistureReadings: (() => {
           const relational = report.inspection?.moistureReadings?.length
             ? relationalMoistureToPdfRows(report.inspection.moistureReadings)

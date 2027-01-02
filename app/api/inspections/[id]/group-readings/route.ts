@@ -42,7 +42,10 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 
-type GroupResponse = GroupReadingsResult;
+/** With the readings themselves: the page may not have loaded the newest ones. */
+type GroupResponse = GroupReadingsResult & {
+  readings: Array<{ id: string; location: string; moistureLevel: number; unit: string | null }>;
+};
 
 export async function POST(
   request: NextRequest,
@@ -118,8 +121,16 @@ export async function POST(
       return NextResponse.json({
         groups: [],
         unsortedReadingIds: [],
+        readings: [],
       } satisfies GroupResponse);
     }
+
+    const shown = readings.map(({ id, location, moistureLevel, unit }) => ({
+      id,
+      location,
+      moistureLevel,
+      unit,
+    }));
 
     // Short-circuit trivially small sets — one group, no AI call needed.
     if (readings.length === 1) {
@@ -134,6 +145,7 @@ export async function POST(
           },
         ],
         unsortedReadingIds: [],
+        readings: shown,
       } satisfies GroupResponse);
     }
 
@@ -190,7 +202,7 @@ export async function POST(
       );
     }
 
-    return NextResponse.json(result.data satisfies GroupResponse);
+    return NextResponse.json({ ...result.data, readings: shown } satisfies GroupResponse);
   } catch (error) {
     return fromException(request, error, { stage: "group-readings-post" });
   }

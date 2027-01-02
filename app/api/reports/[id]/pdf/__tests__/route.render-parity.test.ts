@@ -221,6 +221,20 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                   "select": {
                     "_count": {
                       "select": {
+                        "moistureReadings": {
+                          "where": {
+                            "unit": {
+                              "in": [
+                                "WME",
+                                "PERCENT_MC",
+                                "%MC",
+                                "% MC",
+                                "MC",
+                              ],
+                              "mode": "insensitive",
+                            },
+                          },
+                        },
                         "photos": true,
                         "roomObservations": true,
                       },
@@ -352,7 +366,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                         "quantity": true,
                         "unit": true,
                       },
-                      "take": 200,
+                      "take": 1000,
                       "where": {
                         "isSelected": true,
                       },
@@ -472,6 +486,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                   "value": 18,
                 },
               ],
+              "moistureScaleNamed": false,
               "mouldAssessment": {
                 "mouldConditionLevel": 2,
               },
@@ -565,6 +580,15 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
         ],
       }
     `);
+  });
+
+  it("tells the PDF when any reading, withdrawn or not, named its meter scale (RA-9363)", async () => {
+    const { inspection } = FIXED_REPORT;
+    reportFindUnique.mockResolvedValue({
+      ...FIXED_REPORT, inspection: { ...inspection, _count: { ...inspection._count, moistureReadings: 1 } },
+    });
+    await GET(req(), ctx);
+    expect(generateIICRCReportPDF.mock.calls[0][0].moistureScaleNamed).toBe(true);
   });
 
   it("a report that no longer exists: 404, nothing is rendered", async () => {

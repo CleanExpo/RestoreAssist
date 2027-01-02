@@ -55,6 +55,9 @@ export function suggestScopeItems(
   input: Omit<ScopeDeterminationInput, "affectedAreas"> & { affectedAreas: PlacedArea[] },
   existing: ScopedAlready[],
 ): ScopeItem[] {
+  // Work still to be confirmed has an item for each room, so one kind can be suggested
+  // several times. What is left of it is worked out once, or it's charged for each time.
+  const workedOut = new Set<string>();
   return determineScopeItems(input).flatMap((suggested) => {
     const work = workOf(suggested.itemType);
     const already = existing.filter((item) => workOf(item.itemType) === work);
@@ -66,6 +69,8 @@ export function suggestScopeItems(
     const settled = already.filter((item) => !item.isSelected || isMeasured(item));
     const done = new Set(settled.flatMap((item) => areasOf(item, input.affectedAreas)));
     if (done.size === 0) return [suggested];
+    if (workedOut.has(suggested.itemType)) return [];
+    workedOut.add(suggested.itemType);
     const left = input.affectedAreas.filter((area) => !done.has(area));
     if (left.length === 0) return [];
     return determineScopeItems({ ...input, affectedAreas: left }).filter(

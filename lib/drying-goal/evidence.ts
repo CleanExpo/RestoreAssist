@@ -86,7 +86,7 @@ export const sameName = (a: string | null | undefined, b: string | null | undefi
 const bareWords = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 
 /** A humidity or temperature reading says nothing about how wet a material is. */
-export const isMoisture = (row: DryingReading) =>
+export const isMoisture = (row: Pick<DryingReading, "unit">) =>
   isMoistureContentUnit(row.unit) || meterScale(row.unit) !== null;
 
 type Db = Pick<PrismaClient, "moistureReading" | "sketchRoom">;
@@ -121,16 +121,21 @@ export function sharedRoomNamesOf(rooms: ReadonlyArray<{ name: string }>): strin
 
 /**
  * Newest first. Two readings taken at the same time put the wetter one first:
- * the order they reached the server says nothing about which came later.
+ * the order they reached the server says nothing about which came later. Two
+ * that are equal in both go in the order the sign-off loads them, so every
+ * screen picks the same one, which a saved "measured again" answer names.
  */
-const newestFirst = (a: DryingReading, b: DryingReading) =>
-  b.recordedAt.getTime() - a.recordedAt.getTime() || b.moistureLevel - a.moistureLevel;
+const newestFirst = (a: GoalReading, b: GoalReading) =>
+  b.recordedAt.getTime() - a.recordedAt.getTime() ||
+  b.moistureLevel - a.moistureLevel ||
+  (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0) ||
+  ((a.id ?? "") < (b.id ?? "") ? -1 : 1);
 
-const sameTime = (a: DryingReading, b: DryingReading) =>
+const sameTime = (a: GoalReading, b: GoalReading) =>
   a.recordedAt.getTime() === b.recordedAt.getTime();
 
 /** The guide's entry for a material the guide itself names, and nothing looser. */
-const guideEntry = (row: DryingReading) => {
+const guideEntry = (row: Pick<DryingReading, "surfaceType">) => {
   const typed = words(row.surfaceType);
   return MOISTURE_GUIDE_VALUES.find(
     (g) => g.material !== "other" && (g.material === typed || words(g.label) === typed),
@@ -138,19 +143,19 @@ const guideEntry = (row: DryingReading) => {
 };
 
 /** One name per material: "Timber / Hardwood" and "timber" are the same entry. */
-const surface = (row: DryingReading) => guideEntry(row)?.material ?? words(row.surfaceType);
+const surface = (row: Pick<DryingReading, "surfaceType">) => guideEntry(row)?.material ?? words(row.surfaceType);
 
 /** What the judge takes as one kind of reading: place, depth, material and meter scale. */
 export const readingKind = (row: DryingReading) =>
   JSON.stringify([words(row.location), words(row.depth), surfaceAndScale(row)]);
 
 /** The guide's own name for a reading's material, or the name as typed. */
-export const materialOf = (row: DryingReading) => surface(row);
+export const materialOf = (row: Pick<DryingReading, "surfaceType">) => surface(row);
 
-const surfaceAndScale = (row: DryingReading) =>
+const surfaceAndScale = (row: Pick<DryingReading, "surfaceType" | "unit">) =>
   JSON.stringify([surface(row), meterScale(row.unit)]);
 
-function guideFor(row: DryingReading, stored: Record<string, number>): number | null {
+function guideFor(row: GoalReading, stored: Record<string, number>): number | null {
   const guide = guideEntry(row);
   // The guide's values are moisture content. They say nothing about a WME reading.
   if (!guide || meterScale(row.unit) === "WME") return null;
@@ -162,6 +167,8 @@ export interface JudgedPoint {
   row: DryingReading;
   /** What the point is held to; null when there is nothing to hold it to. */
   goal: { target: number; basis: DryingGoalBasis } | null;
+  /** Why there is nothing to hold it to; null when there is. */
+  why: NoGoal | null;
   status: "at-goal" | "above-goal" | "not-compared" | "measured-again";
   /** Later readings at goal that may have measured this point again. */
   later: string[];
@@ -170,24 +177,44 @@ export interface JudgedPoint {
   replaced: DryingReading[];
 }
 
-export function judgeDrying(
-  evidence: DryingEvidence,
-  materialTargets: unknown,
-  measuredAgain: MeasuredAgain = {},
+/** What it takes to work out a reading's goal. */
+export type GoalReading = Pick<
+  DryingReading,
+  "surfaceType" | "moistureLevel" | "unit" | "isBaseline" | "isMonitoringPoint" | "recordedAt" | "invalidatedAt"
+> &
+  Partial<Pick<DryingReading, "id" | "createdAt">>;
+
+/** Why a reading has nothing to be held to. */
+export type NoGoal =
+  | "scale-not-recorded"
+  | "reference-on-another-scale"
+  | "wme-without-reference"
+  | "not-in-guide";
+
+type Goal = { target: number; basis: DryingGoalBasis };
+
+/**
+ * The one rule for which goal a reading is held to. The sign-off, the client's
+ * copy and the PDF all use it, so they can't disagree about the same readings.
+ */
+export function goalsFor<T extends GoalReading>(
+  all: T[],
+  stored: Record<string, number> = {},
+  /** True when a reading that isn't in `all`, such as a withdrawn one, names its scale. */
+  scaleNamedElsewhere = false,
 ) {
-  const recorded = evidence.rows.filter(isMoisture);
+  const recorded = all.filter(isMoisture);
   const rows = recorded.filter((row) => !row.invalidatedAt);
-  const stored = (materialTargets ?? {}) as Record<string, number>;
   // Once any reading names its scale, one that doesn't could be on either.
   // Withdrawing that reading doesn't say which scale the others were on.
-  const scaleInUse = recorded.some((row) => meterScale(row.unit));
-  const scaleUnclear = (row: DryingReading) => scaleInUse && !meterScale(row.unit);
+  const scaleInUse = scaleNamedElsewhere || recorded.some((row) => meterScale(row.unit));
+  const scaleUnclear = (row: GoalReading) => scaleInUse && !meterScale(row.unit);
 
   // A point being dried can't be the dry material it is held to.
-  const isReference = (row: DryingReading) => row.isBaseline && !row.isMonitoringPoint;
-  const references = new Map<string, DryingReading>();
+  const isReference = (row: GoalReading) => row.isBaseline && !row.isMonitoringPoint;
+  const references = new Map<string, T>();
   const referencedSurfaces = new Set<string>();
-  const measured: DryingReading[] = [];
+  const measured: T[] = [];
   for (const row of [...rows].sort(newestFirst)) {
     if (!isReference(row)) measured.push(row);
     else if (surface(row)) {
@@ -201,6 +228,27 @@ export function judgeDrying(
       }
     }
   }
+
+  const goalOf = (row: GoalReading): { goal: Goal; why: null } | { goal: null; why: NoGoal } => {
+    if (scaleUnclear(row)) return { goal: null, why: "scale-not-recorded" };
+    const reference = references.get(surfaceAndScale(row));
+    if (reference) return { goal: { target: reference.moistureLevel, basis: "reference" }, why: null };
+    // A reference on the other scale, or on one nobody recorded, means this material needs one on this scale.
+    if (referencedSurfaces.has(surface(row))) return { goal: null, why: "reference-on-another-scale" };
+    const target = guideFor(row, stored);
+    if (target !== null) return { goal: { target, basis: "guide" }, why: null };
+    return { goal: null, why: meterScale(row.unit) === "WME" ? "wme-without-reference" : "not-in-guide" };
+  };
+  return { rows, measured, references, scaleUnclear, goalOf };
+}
+
+export function judgeDrying(
+  evidence: DryingEvidence,
+  materialTargets: unknown,
+  measuredAgain: MeasuredAgain = {},
+) {
+  const stored = (materialTargets ?? {}) as Record<string, number>;
+  const { rows, measured, references, scaleUnclear, goalOf } = goalsFor(evidence.rows, stored);
 
   /** A typed name that two rooms share doesn't say which room was measured. */
   const roomUnclear = (row: DryingReading) =>
@@ -239,21 +287,14 @@ export function judgeDrying(
   const points: JudgedPoint[] = [...readingsAt.values()].map((all) => {
     const [row, ...earlier] = all;
     standsFor.set(row.id, all);
-    const reference = references.get(surfaceAndScale(row));
-    let goal: JudgedPoint["goal"] = null;
-    if (scaleUnclear(row)) goal = null;
-    else if (reference) goal = { target: reference.moistureLevel, basis: "reference" };
-    // A reference on the other scale, or on one nobody recorded, means this material needs one on this scale.
-    else if (!referencedSurfaces.has(surface(row))) {
-      const target = guideFor(row, stored);
-      if (target !== null) goal = { target, basis: "guide" };
-    }
+    const { goal, why } = goalOf(row);
     const target = goal?.target ?? -Infinity;
     const atGoal = row.moistureLevel <= target;
     const pinned = row.mapX !== null && row.mapY !== null;
     return {
       row,
       goal,
+      why,
       status: goal === null ? "not-compared" : atGoal ? "at-goal" : "above-goal",
       later: [],
       measuredAgainBy: null,

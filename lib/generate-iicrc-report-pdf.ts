@@ -37,10 +37,6 @@ import {
 import {
   MOISTURE_GUIDE_HINT,
   MOISTURE_GUIDE_LABEL,
-  dryingGoalTableRows,
-  moistureRowGoal,
-  pickReferenceReadings,
-  type ReferenceCandidate,
 } from "@/lib/iicrc-dry-standards";
 import {
   buildVerificationHandoff,
@@ -60,6 +56,7 @@ import {
   reportStandard,
   resolveClaimProfile,
 } from "@/lib/claims/claim-profiles";
+import { reportMoisture, type ReportMoisture } from "@/lib/drying-goal/report-goals";
 import {
   standardCite,
   standardDesignation,
@@ -71,24 +68,6 @@ import {
   stormFindingRows,
   stormSafetyRows,
 } from "@/lib/reports/storm-assessment-rows";
-
-/**
- * RA-8508: PDF moisture rows as owner inputs. Rows come from the relational
- * adapter (lib/reports/pdf-moisture-readings.ts, which carries `unit`) or from
- * legacy JSON (no unit, no baseline flag, so never a reference).
- */
-function pdfReferenceCandidates(rows: any[]): ReferenceCandidate[] {
-  return rows.map((r) => ({
-    surfaceType: r.surfaceType ?? r.material ?? r.materialType ?? null,
-    moistureLevel:
-      typeof r.moistureLevel === "number" ? r.moistureLevel : Number.parseFloat(String(r.moistureLevel ?? "")),
-    isBaseline: r.isBaseline === true,
-    unit: typeof r.unit === "string" ? r.unit : null,
-    // Relational rows are queried with invalidatedAt: null; JSON rows carry none.
-    invalidatedAt: null,
-    recordedAt: r.date ?? null,
-  }));
-}
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -131,6 +110,10 @@ export interface IICRCReportData {
   };
   insurerClaimNumber?: string | null;
   moistureReadings?: any;
+  /** True when any reading on the job, shown here or not, names its meter scale. */
+  moistureScaleNamed?: boolean;
+  /** A client copy's readings, already judged. Judging the rows it kept could miss what a left-out row said. */
+  moistureTable?: ReportMoisture;
   psychrometricReadings?: any;
   psychrometricAssessment?: any;
   /** Opaque: only stored-equipment-pricing.ts reads inside it. */
@@ -771,15 +754,13 @@ export async function generateIICRCReportPDF(
   }
 
   // ── SECTION 4: Moisture Readings (S500:2021 §10) ──────────────────────────────
-  const moistureArr = Array.isArray(data.moistureReadings)
-    ? data.moistureReadings
-    : data.moistureReadings && typeof data.moistureReadings === "object"
-      ? Object.values(data.moistureReadings as Record<string, any>)
-      : [];
+  // RA-8508: each row's goal and status come from their owner (the job's
+  // reference reading first, then the guide), as do the goals Section 9 prints.
+  const moisture = data.moistureTable ?? reportMoisture(data.moistureReadings, data.moistureScaleNamed);
 
   // RA-8899: Sections 4 to 6 are S500 water sections; a non-water claim
   // profile does not print them, whatever is stored.
-  if (waterClassification && moistureArr.length > 0) {
+  if (waterClassification && moisture.rows.length > 0) {
     w.sectionHeader("SECTION 4 — MOISTURE READINGS (S500:2021 §10)");
     w.gap(2);
     w.text(
@@ -794,44 +775,22 @@ export async function generateIICRCReportPDF(
     const mCols = [
       "Location / Room",
       "Material",
-      data.clientCopy ? "Reading" : "Reading (%)",
+      "Reading",
       "Threshold",
       "Status",
       "Date",
     ];
     const mWidths = [100, 90, 65, 65, 65, 68];
     w.tableRow(mCols, mWidths, true);
-    // RA-8508: each row's goal and status come from the owner (the job's
-    // reference reading first, then the guide), the same goal Section 9 prints.
-    const rowReferences = pickReferenceReadings(pdfReferenceCandidates(moistureArr));
-    moistureArr.forEach((r: any, i: number) => {
-      const val = r.moistureLevel ?? r.value ?? r.reading ?? r.moisture ?? "";
-      const rowGoal = moistureRowGoal(
-        {
-          material: r.material ?? r.materialType,
-          surfaceType: r.surfaceType,
-          moistureLevel: val,
-          isBaseline: r.isBaseline,
-          unit: r.unit,
-        },
-        rowReferences,
-      );
-      const status = rowGoal.status;
-      const [reading, threshold, verdict] = data.clientCopy
-        ? [r.readingText, r.goalText, r.status]
-        : [val ? `${val}%` : "—", rowGoal.goalText, status];
+    moisture.rows.forEach((r, i) => {
       w.tableRow(
         [
-          r.location ?? r.room ?? r.roomZoneId ?? "—",
-          r.material ?? r.materialType ?? "—",
-          reading,
-          threshold,
-          verdict,
-          r.date
-            ? day(r.date)
-            : r.readingDate
-              ? day(r.readingDate)
-              : "—",
+          r.location ?? "—",
+          r.material ?? "—",
+          r.readingText,
+          r.goalText,
+          r.status,
+          r.date ? day(r.date) : "—",
         ],
         mWidths,
         false,
@@ -840,7 +799,7 @@ export async function generateIICRCReportPDF(
     });
     w.gap(4);
     w.text(
-      "Drying goal: the reference reading from unaffected like material in the same building where one was recorded, otherwise a guide value (see Section 9).",
+      "Drying goal: the reference reading from unaffected like material in the same building where one can be compared, otherwise a guide value. Where none is shown, there is nothing to compare the reading with yet (see Section 9).",
       {
         size: 8,
         color: C_MUTED,
@@ -1136,17 +1095,38 @@ export async function generateIICRCReportPDF(
     w.sectionHeader("SECTION 9 — DRYING GOAL BASIS");
     w.gap(4);
     // One row per material with a reference reading, plus a guide row for each
-    // monitored material without one (owner: dryingGoalTableRows).
-    const goalRows = dryingGoalTableRows(pdfReferenceCandidates(moistureArr));
-    const anyReference = goalRows.some((g) => g.basis === "reference");
+    // monitored material without one (owner: reportMoisture).
+    const { goals: goalRows, referenceRecorded } = moisture;
+    const shows = (basis: (typeof goalRows)[number]["basis"]) => goalRows.some((g) => g.basis === basis);
+    const notes = [
+      shows("reference")
+        ? "Reference readings were taken on unaffected like material in the same building."
+        : referenceRecorded
+          ? "A reference reading was recorded, but it can't be compared with the other readings."
+          : "No reference reading was recorded.",
+    ];
+    if (shows("guide")) {
+      notes.push(
+        `Guide values are a starting guide only and are not a published standard. ${MOISTURE_GUIDE_HINT.replace("Replace it with a reference reading", "Replace them with reference readings")}`,
+      );
+    }
+    if (shows(null)) {
+      notes.push(
+        "A material marked \"Not set\" has no drying goal. It needs a reference reading of the same material, with both readings on the same recorded meter scale.",
+      );
+    }
     w.tableRow(["Material", "Drying goal", "Basis"], [170, 120, 160], true);
     goalRows.forEach((g, i) => {
       w.tableRow(
         [
           // RA-8517: capitalised as in Section 4 (the owner returns lower-case keys).
           sanitise(g.material.charAt(0).toUpperCase() + g.material.slice(1)),
-          `≤${g.target}% MC`,
-          g.basis === "reference" ? "Reference reading" : MOISTURE_GUIDE_LABEL,
+          g.target ?? "Not set",
+          g.basis === null
+            ? "Needs a reference on the same meter scale"
+            : g.basis === "reference"
+              ? "Reference reading"
+              : MOISTURE_GUIDE_LABEL,
         ],
         [170, 120, 160],
         false,
@@ -1155,9 +1135,7 @@ export async function generateIICRCReportPDF(
     });
     w.gap(4);
     w.text(
-      anyReference
-        ? `Reference readings were taken on unaffected like material in the same building. ${MOISTURE_GUIDE_HINT.replace("Replace it with", "Materials without one use a guide value; replace it with")}`
-        : `No reference reading was recorded. The values above are a starting guide only and are not a published standard. ${MOISTURE_GUIDE_HINT.replace("Replace it with a reference reading", "Replace them with reference readings")}`,
+      notes.join(" "),
       { size: 8, color: C_MUTED, maxWidth: COL_W },
     );
     w.gap(8);

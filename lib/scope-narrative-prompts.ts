@@ -215,9 +215,12 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
           ? "reference reading from unaffected like material"
           : "starting guide, not a standard";
       lines.push(
-        `- ${r.location} (${r.surfaceType}): ${r.reading} [${r.goal ? `goal ${r.goal.text}, ${basis}` : "needs a matching reference reading"}] ${r.status}`,
+        `- ${r.location} (${r.surfaceType}): ${r.reading} [${r.goal ? `goal ${r.goal.text}, ${basis}` : "no reference on the same meter scale to compare it with"}] ${r.status}`,
       );
     }
+    lines.push(
+      `- Moisture goals above come from the job's reference readings or from starting guide values. Do not attribute these moisture goal numbers to any standard or cite a standard section for them.`,
+    );
     const count = (status: MoistureReadingInput["status"]) =>
       moistureReadings.filter((r) => r.status === status).length;
     lines.push(
@@ -225,7 +228,7 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
     );
     if (count("NOT COMPARED") > 0) {
       lines.push(
-        `- NOT COMPARED points can't be called wet or dry until a reference reading is taken on the same meter scale. Say so; do not treat them as dry.`,
+        `- NOT COMPARED points can't be called wet or dry until the point and a reference are both read on the same, recorded meter scale. Say so; do not treat them as dry.`,
       );
     }
   }

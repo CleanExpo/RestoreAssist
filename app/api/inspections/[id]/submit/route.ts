@@ -53,7 +53,7 @@ import { InspectionStatus } from "@prisma/client";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 import { notifyOfficeOfSubmittedVisit } from "@/lib/office-notice/submit-notice";
 import { attendanceDateFromVisits } from "@/lib/site-visits/attendance-date";
-import { DRYING_READING_SELECT, type DryingReading } from "@/lib/drying-goal/evidence";
+import { DRYING_READING_SELECT, loadSharedRoomNames, type DryingReading } from "@/lib/drying-goal/evidence";
 import { currentReadings, wettestPerSurface } from "@/lib/moisture/current-readings";
 import { linkedReadingsAreaConflict, readingMatchesArea, unlinkedReadingsAreaAmbiguity } from "@/lib/moisture/reading-room-join";
 
@@ -104,14 +104,8 @@ export async function POST(
             },
           },
           moistureReadings: {
-            // RA-8388: a retired reading (invalidatedAt set) is a corrected
-            // mistake. It must not feed the area checks, the "at least one
-            // reading" check, classification or the building-code check.
-            // Same rule as the PDF route.
-            // The workflow's five-reading count is taken from evidence
-            // items; lib/evidence/countable-evidence.ts leaves a retired
-            // reading's record out of that count.
-            where: { invalidatedAt: null },
+            // RA-9363: withdrawn readings are loaded for the meter scale they
+            // named, and split off below before anything counts a reading.
             select: {
               ...DRYING_READING_SELECT,
               sketchRoom: { select: { id: true, name: true, floorNumber: true } },
@@ -156,6 +150,15 @@ export async function POST(
           status: 404,
         });
       }
+
+      // RA-8388: a retired reading (invalidatedAt set) is a corrected mistake.
+      // It must not feed the area checks, the "at least one reading" check,
+      // classification or the building-code check. Same rule as the PDF route.
+      // The workflow's five-reading count is taken from evidence items;
+      // lib/evidence/countable-evidence.ts leaves a retired reading's record
+      // out of that count.
+      const withdrawnReadings = (inspection.moistureReadings ?? []).filter((r) => r.invalidatedAt);
+      inspection.moistureReadings = (inspection.moistureReadings ?? []).filter((r) => !r.invalidatedAt);
 
       // RA-8388: a photograph whose only evidence record is REJECTED does
       // not count. Applied once, here, so every check below reads the same
@@ -392,6 +395,8 @@ export async function POST(
       // OR admin. Status-DRAFT predicate still serialises submits.
       // `updatedAt` pins the row submit validated above: a draft save that
       // committed in between bumps it, so stale children cannot be submitted.
+      // Read before the job leaves DRAFT: if this fails, the technician can submit again.
+      const sharedRoomNames = await loadSharedRoomNames(prisma, id);
       // The fire gate is read again inside the claim's transaction, after
       // the claim holds the row lock that every fire write also takes, so a
       // fire edit cannot slip in between the gate and the claim.
@@ -543,6 +548,8 @@ export async function POST(
           id,
           inspection,
           inspection.userId,
+          sharedRoomNames,
+          withdrawnReadings,
         );
         estimated = "costEstimate" in outcome;
         refused = !estimated;
@@ -652,6 +659,8 @@ async function processInspectionComplete(
   inspectionId: string,
   inspection: any,
   inspectionOwnerId: string,
+  sharedRoomNames: Awaited<ReturnType<typeof loadSharedRoomNames>>,
+  withdrawnReadings: DryingReading[],
 ) {
   // Update status to PROCESSING
   await prisma.inspection.update({
@@ -745,7 +754,11 @@ async function processInspectionComplete(
 
   // Step 3: Check building code triggers
   // Only material readings count: never a reference, humidity or temperature.
-  const points = currentReadings(inspection.moistureReadings as DryingReading[]);
+  const points = currentReadings(
+    // The judge drops the withdrawn ones, but not the scale they were taken on.
+    [...(inspection.moistureReadings as DryingReading[]), ...withdrawnReadings],
+    sharedRoomNames,
+  );
   const maxMoisture = Math.max(...points.map(({ row }) => row.moistureLevel), 0);
 
   const hasDrywall = points.some(
@@ -770,10 +783,12 @@ async function processInspectionComplete(
     category: primaryCategory,
     class: primaryClass,
     waterSource: inspection.affectedAreas[0]?.waterSource || "Clean Water",
-    affectedAreas: inspection.affectedAreas.map((area: any) => {
+    affectedAreas: inspection.affectedAreas.map((area: any, index: number) => {
       return {
         id: area.id as string,
         roomId: area.roomId as string | null | undefined,
+        // Black water in the bathroom says nothing about the clean hall.
+        category: result.areas[index].category,
         roomZoneId: area.roomZoneId,
         // determineScopeItems treats this field as m² (Australian metric).
         affectedSquareFootage: resolveAreaSqm(area),

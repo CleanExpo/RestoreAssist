@@ -104,6 +104,7 @@ const mockCostEstimateCreateMany = vi.fn().mockResolvedValue({ count: 0 });
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    sketchRoom: { findMany: async () => [] },
     inspection: {
       findUnique: (...a: unknown[]) => mockInspectionFindUnique(...a),
       updateMany: (...a: unknown[]) => mockInspectionUpdateMany(...a),
@@ -256,19 +257,27 @@ describe("submit route — RA-7610 SketchRoom join", () => {
   });
 
   // RA-8388: a signed reading cannot be edited, so a mistyped one is retired
-  // (invalidatedAt). Submit read every row, so the retired value still drove
-  // classification and the building-code check. The PDF route already leaves
-  // retired readings out; submit must use the same rule.
-  it("leaves retired moisture readings out of everything submit reads", async () => {
-    const { POST } = await import("../route");
-    await POST(makeSubmitRequest(), params);
-
-    const findArgs = mockInspectionFindUnique.mock.calls[0]?.[0] as {
-      include: { moistureReadings: { where?: unknown } };
+  // (invalidatedAt). Submit must read nothing from it but its meter scale (RA-9363).
+  it("leaves retired moisture readings out of everything submit checks", async () => {
+    const wetElsewhere = {
+      ...linkedReading, id: "mr-shed", unit: "WME", surfaceType: "plasterboard", moistureLevel: 90,
+      sketchRoomId: "sr-shed", sketchRoom: { id: "sr-shed", name: "Shed" },
     };
-    expect(findArgs.include.moistureReadings.where).toEqual({
-      invalidatedAt: null,
-    });
+    const submitWith = async (invalidatedAt: Date | null) => {
+      const job = await mockInspectionFindUnique();
+      mockInspectionFindUnique.mockClear();
+      mockInspectionFindUnique.mockResolvedValueOnce({
+        ...job, moistureReadings: [linkedReading, { ...wetElsewhere, invalidatedAt }],
+      });
+      const { POST } = await import("../route");
+      return (await POST(makeSubmitRequest(), params)).status;
+    };
+    // A live reading in a room with no area of its own is refused; a withdrawn one isn't there to refuse.
+    expect(await submitWith(null)).toBe(422);
+    expect(await submitWith(new Date())).toBe(200);
+    expect(createdScopeItems().map((item) => item.itemType)).not.toContain("demolish_drywall");
+    const { select } = mockInspectionFindUnique.mock.calls[0][0].include.moistureReadings;
+    expect(select.invalidatedAt).toBe(true);
   });
 
   // RA-8388 (founder ruling 17/11/2026): a photograph whose only evidence

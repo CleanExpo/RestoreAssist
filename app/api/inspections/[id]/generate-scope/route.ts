@@ -32,7 +32,7 @@ import {
   type MoistureReadingInput,
   type EquipmentItemInput,
 } from "@/lib/scope-narrative-prompts";
-import { DRYING_READING_SELECT } from "@/lib/drying-goal/evidence";
+import { DRYING_READING_SELECT, loadSharedRoomNames } from "@/lib/drying-goal/evidence";
 import { currentReadings, wettestPerSurface } from "@/lib/moisture/current-readings";
 import { moistureText } from "@/lib/moisture/units";
 import { safeRetrieveSimilarJobs } from "@/lib/ai/rag-context";
@@ -64,7 +64,10 @@ function clauseRefForGeneratedTitle(
   const match =
     determined.find((item) => item.itemType === itemType) ??
     determined.find(
-      (item) => item.description.toLowerCase() === title.toLowerCase(),
+      // Work still to be confirmed says so after the same words.
+      (item) =>
+        item.description.toLowerCase() === title.toLowerCase() ||
+        item.description.toLowerCase().startsWith(`${title.toLowerCase()} only if `),
     );
   return match?.clauseRefs?.[0] ?? null;
 }
@@ -241,6 +244,7 @@ export async function POST(
     // one was recorded; otherwise a guide value, labelled as such in the prompt.
     const points = currentReadings(
       inspection.moistureReadings,
+      await loadSharedRoomNames(prisma, inspectionId),
       inspection.dryingGoalRecord?.materialTargets,
     );
     // The latest reading of each point: an older one says nothing about now.

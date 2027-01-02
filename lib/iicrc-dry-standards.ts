@@ -16,7 +16,7 @@
  *   wet    = reading > wetThreshold
  */
 
-import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 
 export interface DryStandard {
   material: string;
@@ -226,25 +226,6 @@ export function pickReferenceReadings(
 }
 
 /**
- * RA-9362: the references a reading can fairly be held to, which are those taken
- * on its own meter scale. `onlyOnAnotherScale` means the material has a goal of
- * its own, but nobody knows what it is on this scale, so neither that number nor
- * the guide value can call the reading dry.
- */
-export function referencesOnScale(
-  readings: ReadonlyArray<ReferenceCandidate>,
-  reading: { surfaceType: string; unit: string | null | undefined },
-): { references: Record<string, number>; onlyOnAnotherScale: boolean } {
-  const scale = meterScale(reading.unit);
-  const references = pickReferenceReadings(readings.filter((r) => meterScale(r.unit) === scale));
-  const key = materialKey(reading.surfaceType);
-  return {
-    references,
-    onlyOnAnotherScale: !(key in references) && key in pickReferenceReadings(readings),
-  };
-}
-
-/**
  * The drying goal for a material: the reference reading when one exists,
  * otherwise the stored target (a guide snapshot) or the guide value. A
  * reference applies only to a moisture-content reading (`unit`); an RH or
@@ -342,15 +323,6 @@ export function evaluateDryingGoal(
 
 export type MoistureRowStatus = "WITHIN GOAL" | "MONITORING" | "ABOVE GOAL" | "REFERENCE" | "—";
 
-export interface MoistureRowInput {
-  material?: string | null;
-  surfaceType?: string | null;
-  moistureLevel?: number | string | null;
-  isBaseline?: boolean | null;
-  /** Required key: see ReferenceCandidate. */
-  unit: string | null | undefined;
-}
-
 /**
  * Status of one progress reading against its drying goal (reference first,
  * then the stored snapshot, then the guide). Every reader that colours or
@@ -368,66 +340,6 @@ export function readingGoalStatus(
     goal.basis === "reference" ? goal.target : undefined,
   );
   return { goal, status };
-}
-
-/**
- * Goal text and status for one moisture table row, from the owner's goal
- * (reference first, then the guide). A reference reading is labelled as one
- * and never judged against itself.
- */
-export function moistureRowGoal(
-  row: MoistureRowInput,
-  references: Record<string, number>,
-): { goalText: string; status: MoistureRowStatus; basis: DryingGoalBasis } {
-  const material = row.surfaceType ?? row.material ?? "other";
-  const goal = resolveDryingGoal(material, references, undefined, row.unit);
-  const goalText = `≤${goal.target}%`;
-  if (row.isBaseline) return { goalText, status: "REFERENCE", basis: goal.basis };
-  const level = typeof row.moistureLevel === "number" ? row.moistureLevel : parseFloat(String(row.moistureLevel ?? ""));
-  if (!Number.isFinite(level)) return { goalText, status: "—", basis: goal.basis };
-  const { status } = readingGoalStatus(
-    { surfaceType: material, moistureLevel: level, unit: row.unit },
-    references,
-  );
-  return {
-    goalText,
-    status: status === "dry" ? "WITHIN GOAL" : status === "drying" ? "MONITORING" : "ABOVE GOAL",
-    basis: goal.basis,
-  };
-}
-
-export interface DryingGoalTableRow {
-  material: string;
-  target: number;
-  basis: DryingGoalBasis;
-}
-
-/**
- * The drying goal table: one row per material with a reference reading, plus
- * a guide row for every monitored material without one. With no readings at
- * all, the full guide table (every row marked as a guide).
- */
-export function dryingGoalTableRows(
-  readings: ReadonlyArray<ReferenceCandidate>,
-): DryingGoalTableRow[] {
-  const references = pickReferenceReadings(readings);
-  const rows: DryingGoalTableRow[] = Object.entries(references).map(([material, target]) => ({
-    material,
-    target,
-    basis: "reference" as const,
-  }));
-  const seen = new Set(Object.keys(references));
-  for (const r of readings) {
-    if (!isProgressReading(r) || !isMoistureContentUnit(r.unit)) continue;
-    const key = materialKey(r.surfaceType);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    rows.push({ material: key, target: getDryStandard(key).dryThreshold, basis: "guide" });
-  }
-  if (rows.length === 0) {
-    return MOISTURE_GUIDE_VALUES.map((g) => ({ material: g.label, target: g.dryThreshold, basis: "guide" as const }));
-  }
-  return rows;
 }
 
 // ── Charts (RA-8509) ─────────────────────────────────────────────────────────
