@@ -33,6 +33,9 @@ const client = (...all: ReturnType<typeof sub>[]) => ({
       return { data: all.slice(at, at + 1), has_more: at + 1 < all.length };
     }),
   } as unknown as Stripe["subscriptions"],
+  products: {
+    retrieve: vi.fn(async (id: string) => ({ id, metadata: id === "prod_seat" ? { sku: "TECHNICIAN_SEATS" } : {} })),
+  } as unknown as Stripe["products"],
 });
 const put = async (...all: ReturnType<typeof sub>[]) => (await accountFromStripe(account, client(...all)))?.data;
 
@@ -70,5 +73,18 @@ describe("putting an account right from Stripe", () => {
     expect(await put(sub("sub_seat", "active", 9, { metadata: { userId: "u1", sku: "TECHNICIAN_SEATS" } }))).toBeUndefined();
     expect(await put(sub("sub_theirs", "active", 9, { metadata: { userId: "u2" } }))).toBeUndefined();
     expect(await put()).toBeUndefined();
+  });
+
+  it("never takes for the plan a seat that only its product says is one", async () => {
+    const seat = sub("sub_seat", "active", 9, {
+      metadata: {},
+      items: { data: [{ price: { id: "price_seat", product: "prod_seat" } }] },
+    });
+    expect(await put(seat)).toBeUndefined();
+  });
+
+  it("starts the month's reports again for another subscription, and only then", async () => {
+    expect(await put(sub("sub_new", "active", 1))).toMatchObject({ monthlyReportsUsed: 0, monthlyResetDate: expect.any(Date) });
+    expect(await put(sub("sub_old", "active", 1))).not.toHaveProperty("monthlyReportsUsed");
   });
 });

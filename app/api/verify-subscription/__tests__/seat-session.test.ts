@@ -21,15 +21,17 @@ const stripeMock = vi.hoisted(() => ({
   subscriptions: { retrieve: vi.fn() },
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const tx = {
     user: {
       findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
-  },
-}));
+    subscriptionEvent: { findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "event_1" })) },
+  };
+  return { prisma: { ...tx, $transaction: (work: (client: typeof tx) => unknown) => work(tx) } };
+});
 
 import { POST } from "../route";
 import { getServerSession } from "next-auth";

@@ -616,6 +616,7 @@ describe("which subscription takes the account (RA-8431 round 2)", () => {
     // Decided again, against the one it holds now.
     expect(await deliver(make())).toBe(200);
     expect(row.subscriptionId).toBe("sub_other");
+    expect(stripe.subscriptions.retrieve).toHaveBeenCalledWith("sub_other");
   });
 });
 

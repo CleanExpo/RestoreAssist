@@ -61,6 +61,8 @@ import Stripe from "stripe";
 // drifted four versions behind lib/stripe.ts without anything noticing.
 import { STRIPE_API_VERSION } from "../lib/stripe";
 import { accountFromStripe } from "../lib/billing/account-from-stripe";
+import { hasLifetime } from "../lib/billing/lifetime";
+import { recordStatusChange } from "../lib/billing/subscription-history";
 import { planAsItWas } from "../lib/billing/billing-period";
 import { reconcileArgs } from "../lib/billing/reconcile-args";
 import { PG_POOL_CONNECTION_TIMEOUT_MS, pgPoolTls } from "../lib/prisma-pool-config";
@@ -105,6 +107,8 @@ interface UserSnapshot {
   nextBillingDate: Date | null;
   lastBillingDate: Date | null;
   creditsRemaining: number | null;
+  monthlyReportsUsed: number | null;
+  monthlyResetDate: Date | null;
   updatedAt: Date;
 }
 
@@ -168,6 +172,8 @@ async function main() {
     nextBillingDate: true,
     lastBillingDate: true,
     creditsRemaining: true,
+    monthlyReportsUsed: true,
+    monthlyResetDate: true,
     updatedAt: true,
   } as const;
   const users = await prisma.user.findMany({
@@ -193,7 +199,7 @@ async function main() {
     // It can have moved to another customer since it was listed.
     if (ONLY_CUSTOMER && user.stripeCustomerId !== ONLY_CUSTOMER) continue;
     // Lifetime safeguard
-    if (user.lifetimeAccess) {
+    if (hasLifetime(user)) {
       lifetimeSkipCount++;
       continue;
     }
@@ -238,10 +244,16 @@ async function main() {
     drifts.push(drift);
 
     if (APPLY) {
-      const { count } = await prisma.user.updateMany({
-        where: { id: user.id, ...planAsItWas(user) },
-        // What was listed above, and nothing else.
-        data: Object.fromEntries(diffs.map(({ field, desired: wanted }) => [field, wanted])),
+      const { plan, status } = desired;
+      const count = await prisma.$transaction(async (tx) => {
+        const written = await tx.user.updateMany({
+          where: { id: user.id, ...planAsItWas(user) },
+          // What was listed above, and nothing else.
+          data: Object.fromEntries(diffs.map(({ field, desired: wanted }) => [field, wanted])),
+        });
+        // When it began or ended goes on record with it, as everywhere else.
+        if (written.count > 0) await recordStatusChange(tx, user, plan, status);
+        return written.count;
       });
       if (count === 0) {
         changedMeanwhile++;

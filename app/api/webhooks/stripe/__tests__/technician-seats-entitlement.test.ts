@@ -11,13 +11,18 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type Stripe from "stripe";
 
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+vi.mock("@/lib/stripe", async () => ({
+  stripe: (await import("@/lib/billing/__tests__/stripe-delivery")).stripeOfDeliveries,
+}));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { featureEntitlement: { upsert: vi.fn() } },
+  prisma: { featureEntitlement: { findUnique: vi.fn(async () => null), upsert: vi.fn() } },
 }));
 
 import { prisma } from "@/lib/prisma";
-import { handleRecurringAddonSubscription } from "../route";
+import { handleRecurringAddonSubscription as handle } from "../route";
+import { delivering } from "@/lib/billing/__tests__/stripe-delivery";
+
+const handleRecurringAddonSubscription = delivering(handle);
 
 const mockUpsert = (
   prisma as unknown as {

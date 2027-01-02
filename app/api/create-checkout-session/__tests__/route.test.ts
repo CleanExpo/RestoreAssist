@@ -36,7 +36,7 @@ const stripeMock = vi.hoisted(() => ({
   customers: { create: vi.fn() },
   checkout: { sessions: { create: vi.fn() } },
   prices: { create: vi.fn(), retrieve: vi.fn() },
-  products: { update: vi.fn() },
+  products: { update: vi.fn(), retrieve: vi.fn() },
   subscriptions: { list: vi.fn() },
   billingPortal: { sessions: { create: vi.fn() } },
 }));
@@ -340,6 +340,22 @@ describe("POST /api/create-checkout-session", () => {
     const res = await POST(makeRequest({ priceId: MONTHLY }));
     expect(res.status).not.toBe(409);
     expect(stripeMock.checkout.sessions.create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["by its SKU", { metadata: { sku: "TECHNICIAN_SEATS" } }, false],
+    ["by its product", { metadata: {} }, false],
+    ["by nothing at all", { metadata: {} }, true],
+  ])("a live subscription known %s blocks only when it is a plan", async (_what, more, isPlan) => {
+    stripeMock.products.retrieve.mockResolvedValue({
+      id: "prod_1",
+      metadata: isPlan ? {} : { sku: "TECHNICIAN_SEATS" },
+    });
+    stripeMock.subscriptions.list.mockResolvedValue({
+      data: [{ id: "sub_1", status: "active", items: { data: [{ price: { id: "price_1", product: "prod_1" } }] }, ...more }],
+    });
+    expect((await POST(makeRequest({ priceId: MONTHLY }))).status === 409).toBe(isPlan);
+    expect(stripeMock.checkout.sessions.create).toHaveBeenCalledTimes(isPlan ? 0 : 1);
   });
 
   it("E1: a trialing Stripe sub also blocks (local status may be drifted)", async () => {

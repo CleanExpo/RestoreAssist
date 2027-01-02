@@ -65,7 +65,7 @@ vi.mock("@/lib/stripe", async () => {
     stripe: {
       webhooks: { constructEvent },
       subscriptions: { retrieve: vi.fn() },
-      invoices: { retrieve: vi.fn(async (id: string) => ({ id, status: "open", amount_due: 9900, currency: "aud" })) },
+      invoices: { retrieve: vi.fn(async (id: string) => ({ id, status: "open", amount_remaining: 9900, currency: "aud" })) },
       events: eventsAsDelivered(constructEvent),
     },
   };
@@ -267,7 +267,7 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
     expect(subscriptionsRetrieve).toHaveBeenCalledWith("sub_1");
     expect(userUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "u1", ...asRead("sub_1") },
+        where: { id: "u1", AND: [asRead("sub_1")] },
         // All the dates of the period Stripe bills now, none of the invoice's own:
         // left behind, the stored end would let an older answer put them back.
         data: {
@@ -275,6 +275,7 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
           nextBillingDate: new Date(PERIOD_END_UNIX * 1000),
           lastBillingDate: new Date(PERIOD_START_UNIX * 1000),
           creditsRemaining: 999999,
+          subscriptionStatus: "ACTIVE",
         },
       }),
     );
@@ -291,7 +292,7 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
     expect((await POST(makeRequest())).status).toBe(200);
     expect(userUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "u1", ...asRead("sub_1") },
+        where: { id: "u1", AND: [asRead("sub_1")] },
         data: expect.objectContaining({
           nextBillingDate: new Date(PERIOD_END_UNIX * 1000),
           creditsRemaining: 999999,
@@ -368,8 +369,8 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
     await POST(makeRequest());
 
     const renewalWrites = userUpdateMany.mock.calls.filter(
-      ([arg]) => (arg as { where?: { subscriptionId?: string } }).where
-        ?.subscriptionId === "sub_1",
+      ([arg]) => (arg as { where?: { AND?: { subscriptionId?: string }[] } }).where
+        ?.AND?.[0]?.subscriptionId === "sub_1",
     );
     expect(renewalWrites).toHaveLength(2);
     for (const [arg] of renewalWrites) {

@@ -33,10 +33,13 @@ vi.mock("@/lib/billing/addon-registry", () => {
   };
 });
 
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+vi.mock("@/lib/stripe", async () => ({
+  stripe: (await import("@/lib/billing/__tests__/stripe-delivery")).stripeOfDeliveries,
+}));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     featureEntitlement: {
+      findUnique: vi.fn(async () => null),
       upsert: vi.fn(),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
@@ -44,7 +47,10 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 import { prisma } from "@/lib/prisma";
-import { handleRecurringAddonSubscription } from "../route";
+import { handleRecurringAddonSubscription as handle } from "../route";
+import { delivering } from "@/lib/billing/__tests__/stripe-delivery";
+
+const handleRecurringAddonSubscription = delivering(handle);
 
 const { upsert: mockUpsert, updateMany: mockUpdateMany } = (
   prisma as unknown as {
@@ -103,6 +109,8 @@ describe("handleRecurringAddonSubscription — fixture registry entry (RA-6920 B
               { stripeSubscriptionId: "sub_fixture_1" },
             ],
           },
+          // Nor one that was written since it was read: there was none.
+          { id: { in: [] } },
         ],
       },
       create: {

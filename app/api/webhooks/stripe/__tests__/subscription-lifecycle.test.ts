@@ -56,7 +56,7 @@ describe.skipIf(!process.env.DATABASE_URL)("subscription.updated handler", () =>
     const event = {
       id: `evt_act_${Date.now()}`,
       type: "customer.subscription.updated",
-      data: { object: { id: user.subscriptionId, status: "active" } },
+      data: { object: { id: user.subscriptionId, status: "active", items: { data: [{ price: { id: "price_plan" } }] } } },
     };
     stripeHolds(event);
     await handleSubscriptionUpdated(event as never);

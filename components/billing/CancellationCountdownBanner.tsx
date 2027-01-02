@@ -1,7 +1,7 @@
 "use client";
 
 import { apiErrorMessage } from "@/lib/api-error-message";
-import { onSubscriptionChanged } from "@/lib/billing/subscription-changed";
+import { onSubscriptionChanged, subscriptionChanged } from "@/lib/billing/subscription-changed";
 import { useEffect, useState } from "react";
 import { Clock, Loader2 } from "lucide-react";
 import toast from "react-hot-toast";
@@ -16,9 +16,10 @@ import toast from "react-hot-toast";
  */
 export function CancellationCountdownBanner() {
   const [state, setState] = useState<{
-    cancelAtPeriodEnd: boolean;
-    /** Null when Stripe has not given the date. */
-    currentPeriodEnd: number | null;
+    /** The plan that ends. */
+    id: string | null;
+    /** When. Null when Stripe has not given the date. */
+    endsAt: number | null;
   } | null>(null);
   const [reactivating, setReactivating] = useState(false);
 
@@ -32,28 +33,32 @@ export function CancellationCountdownBanner() {
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (!data || request !== newest) return;
+          const plan = data.subscription;
+          // Null: Stripe couldn't be asked. What is shown then still stands.
+          if (plan && plan.cancelAtPeriodEnd === null) return;
           setState(
-            data.subscription?.cancelAtPeriodEnd
-              ? {
-                  cancelAtPeriodEnd: true,
-                  currentPeriodEnd: data.subscription.currentPeriodEnd ?? null,
-                }
+            plan?.cancelAtPeriodEnd
+              ? { id: plan.id ?? null, endsAt: plan.endsAt ?? plan.currentPeriodEnd ?? null }
               : null,
           );
         })
         .catch(() => {});
     };
     ask();
-    const stopListening = onSubscriptionChanged(ask);
+    const stopListening = onSubscriptionChanged((what) => {
+      // Known already, and it must not wait for an answer that may not come.
+      if (what === "resumed") setState(null);
+      ask();
+    });
     return () => {
       newest += 1;
       stopListening();
     };
   }, []);
 
-  if (!state?.cancelAtPeriodEnd) return null;
+  if (!state) return null;
 
-  const endDate = state.currentPeriodEnd ? new Date(state.currentPeriodEnd * 1000) : null;
+  const endDate = state.endsAt ? new Date(state.endsAt * 1000) : null;
   const daysLeft =
     endDate &&
     Math.max(0, Math.ceil((endDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
@@ -75,12 +80,15 @@ export function CancellationCountdownBanner() {
     try {
       const res = await fetch("/api/reactivate-subscription", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subscriptionId: state.id }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         throw new Error(apiErrorMessage(body) ?? `Reactivate failed (${res.status})`);
       }
       toast.success("Subscription reactivated");
+      subscriptionChanged("resumed");
       window.location.reload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to reactivate");

@@ -14,6 +14,8 @@ import {
   untilAccountHolds,
 } from "@/lib/billing/billing-period";
 import { isForAccount, isLiveBaseSubscription, planNameOf } from "@/lib/billing/live-base-subscription";
+import { hasLifetime } from "@/lib/billing/lifetime";
+import { recordStatusChange } from "@/lib/billing/subscription-history";
 import { allowanceFor } from "@/lib/billing/monthly-reset";
 import { mustBeAsRead } from "@/lib/billing/account-as-read";
 import { readSubscription } from "@/lib/billing/customer-subscriptions";
@@ -179,6 +181,7 @@ export async function POST(request: NextRequest) {
             select: {
               stripeCustomerId: true,
               lifetimeAccess: true,
+              subscriptionPlan: true,
               creditsRemaining: true,
               ...PLAN_BEFORE,
             },
@@ -191,7 +194,7 @@ export async function POST(request: NextRequest) {
             });
           }
           // Lifetime access is never traded for a monthly plan.
-          if (account.lifetimeAccess) {
+          if (hasLifetime(account)) {
             return NextResponse.json({
               success: true,
               subscription: { status: "ACTIVE", plan: "Lifetime", creditsRemaining: 999999 },
@@ -246,7 +249,7 @@ export async function POST(request: NextRequest) {
             },
             stripeSubscription,
             true,
-            (id) => stripe.subscriptions.retrieve(id),
+            readSubscription,
           );
           if (!decision.take) {
             await mustBeAsRead(session.user.id, account);
@@ -258,21 +261,32 @@ export async function POST(request: NextRequest) {
           }
 
           const planName = planNameOf(stripeSubscription);
-          const { count } = await prisma.user.updateMany({
-            where: { id: session.user.id, ...planAsItWas(account) },
-            data: {
-              // RA-8431: the owner's reading; the live-base gate above makes it ACTIVE.
-              subscriptionStatus: subscriptionStatusFromStripe(stripeSubscription) ?? undefined,
-              subscriptionPlan: planName,
-              stripeCustomerId: sessionCustomer ?? undefined,
-              subscriptionId,
-              ...billingPeriod(stripeSubscription, account.subscriptionId),
-              // The signup bonus is granted once, by the
-              // checkout.session.completed webhook.
-              ...allowanceFor(subscriptionId, account.subscriptionId),
-            },
+          // RA-8431: the owner's reading; the live-base gate above makes it ACTIVE.
+          const status = subscriptionStatusFromStripe(stripeSubscription);
+          // The beginning goes on record with the write that makes it: the
+          // webhook then finds the account already running.
+          await prisma.$transaction(async (tx) => {
+            const { count } = await tx.user.updateMany({
+              where: { id: session.user.id, ...planAsItWas(account) },
+              data: {
+                subscriptionStatus: status ?? undefined,
+                subscriptionPlan: planName,
+                stripeCustomerId: sessionCustomer ?? undefined,
+                subscriptionId,
+                ...billingPeriod(stripeSubscription, account.subscriptionId),
+                // The signup bonus is granted once, by the
+                // checkout.session.completed webhook.
+                ...allowanceFor(subscriptionId, account.subscriptionId),
+              },
+            });
+            if (count === 0) throw new AccountChanged(session.user.id);
+            await recordStatusChange(
+              tx,
+              { id: session.user.id, subscriptionStatus: account.subscriptionStatus },
+              stripeSubscription,
+              status,
+            );
           });
-          if (count === 0) throw new AccountChanged(session.user.id);
 
           return NextResponse.json({
             success: true,

@@ -125,10 +125,10 @@ describe("POST /api/reactivate-subscription", () => {
   });
 
   it("never reactivates a customer or subscription found by email that names another user", async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue({
-      stripeCustomerId: null,
-      subscriptionId: null,
-    } as never);
+    vi.mocked(prisma.user.findUnique).mockImplementation((async ({ where }: { where: { id?: string } }) =>
+      where.id
+        ? { email: "owner@example.com", stripeCustomerId: null, subscriptionId: null }
+        : null) as never);
     // The retrieved subscription is unowned and belongs to the found customer, so the
     // stored-subscription check passes and ONLY the email-customer guard can refuse.
     stripeMock.customers.list.mockResolvedValue({ data: [{ id: "cus_other", metadata: { userId: "u2" } }] });

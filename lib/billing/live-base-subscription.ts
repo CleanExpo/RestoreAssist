@@ -1,21 +1,26 @@
 import type Stripe from "stripe";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import { getRecurringAddon } from "./addon-registry";
+import {
+  getRecurringAddon,
+  getRecurringAddonBySubscriptionType,
+  type RecurringAddonDescriptor,
+} from "./addon-registry";
 import { subscriptionStatusFromStripe } from "./stripe-status";
 
 type Stamped = { metadata?: Stripe.Metadata | null };
 type Item = Stamped & { price?: (Stamped & { id?: string; product?: unknown }) | null };
 
-const namesAddon = (thing: unknown) => {
+const addonNamedOn = (thing: unknown) => {
   const sku = (thing as Stamped | null | undefined)?.metadata?.sku;
-  return Boolean(sku && getRecurringAddon(sku));
+  return sku ? getRecurringAddon(sku) : undefined;
 };
+const placesOf = (item: Item) => [item, item.price, item.price?.product];
 
 const isBaseItem = (item: Item) => item.price?.id === PRICING_CONFIG.prices.monthly;
 
 /** Checkout names the add-on on the subscription and on the product it sells. */
 const isAddonItem = (item: Item) =>
-  !isBaseItem(item) && [item, item.price, item.price?.product].some(namesAddon);
+  !isBaseItem(item) && placesOf(item).some(addonNamedOn);
 
 /** The line of a subscription that is the plan, wherever it stands in the list. */
 export function planItem<I extends Item>(
@@ -31,7 +36,7 @@ export function planItem<I extends Item>(
  */
 export function unreadProducts(sub: Parameters<typeof isAddonSubscription>[0]): string[] {
   const items = sub.items?.data ?? [];
-  if (isAddonSubscription(sub) || items.some(isBaseItem)) return [];
+  if (addonOf(sub) || items.some(isBaseItem)) return [];
   return items.flatMap(({ price }) => (typeof price?.product === "string" ? [price.product] : []));
 }
 
@@ -39,9 +44,26 @@ export function unreadProducts(sub: Parameters<typeof isAddonSubscription>[0]): 
 export function isAddonSubscription(
   sub: Stamped & { items?: { data?: Item[] } | null },
 ): boolean {
-  if (sub.metadata?.type || namesAddon(sub)) return true;
+  const type = sub.metadata?.type;
+  if ((type && getRecurringAddonBySubscriptionType(type)) || addonNamedOn(sub)) return true;
   const items = sub.items?.data ?? [];
-  return items.length > 0 && items.every(isAddonItem);
+  if (items.some(isBaseItem)) return false;
+  // The app gives a type only to add-ons. One it doesn't know is still no plan.
+  return Boolean(type) || (items.length > 0 && items.every(isAddonItem));
+}
+
+/**
+ * Which add-on a subscription is for: by its type, its SKU, or the SKU on what
+ * it sells. Undefined for a plan, and for an add-on that doesn't say.
+ */
+export function addonOf(
+  sub: Stamped & { items?: { data?: Item[] } | null },
+): RecurringAddonDescriptor | undefined {
+  if (!isAddonSubscription(sub)) return undefined;
+  return (
+    getRecurringAddonBySubscriptionType(sub.metadata?.type ?? "") ??
+    [sub, ...(sub.items?.data ?? []).flatMap(placesOf)].map(addonNamedOn).find(Boolean)
+  );
 }
 
 /**
@@ -87,6 +109,8 @@ export type HeldSubscription = {
   metadata?: Stripe.Metadata | null;
   items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
   customer?: string | { id: string } | null;
+  /** When Stripe ended it. */
+  ended_at?: number | null;
 };
 
 /**
@@ -158,12 +182,11 @@ export const planNameOf = (sub: Stripe.Subscription): string =>
   planItem(sub)?.price?.recurring?.interval === "year" ? "Yearly Plan" : "Monthly Plan";
 
 /**
- * Best-effort human-readable plan name from a Stripe Subscription.
- * Prefers the Product name (e.g. "Monthly Plan - 50 Reports") embedded in
- * the plan item's price.product. Falls back to Price nickname,
- * then the recurring interval ("monthly" / "yearly"). Returns null if
- * Stripe hasn't expanded deep enough — caller should leave subscriptionPlan
- * untouched in that case.
+ * The plan name to keep on the account. The month's allowance goes by it
+ * (lib/report-limits.ts), so it is the plan's own name, which the billing
+ * interval gives, and not what the product happens to be called. Only a price
+ * with no such interval falls back to the product's name or the nickname.
+ * Null when Stripe gives none of these: leave subscriptionPlan as it is.
  */
 export function planNameFromStripe(
   subscription: Stripe.Subscription,
@@ -173,15 +196,14 @@ export function planNameFromStripe(
   const price = item.price;
   if (!price) return null;
 
+  const interval = price.recurring?.interval;
+  if (interval === "month") return "Monthly Plan";
+  if (interval === "year") return "Yearly Plan";
+
   const product = price.product;
   if (product && typeof product === "object" && "name" in product) {
     return (product as Stripe.Product).name ?? null;
   }
 
-  if (price.nickname) return price.nickname;
-
-  const interval = price.recurring?.interval;
-  if (interval === "month") return "Monthly Plan";
-  if (interval === "year") return "Yearly Plan";
-  return null;
+  return price.nickname || null;
 }

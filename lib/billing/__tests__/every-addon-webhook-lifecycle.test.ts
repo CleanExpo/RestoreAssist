@@ -35,8 +35,8 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-vi.mock("@/lib/stripe", () => ({
-  stripe: { subscriptions: { retrieve: vi.fn(), list: vi.fn() } },
+vi.mock("@/lib/stripe", async () => ({
+  stripe: (await import("@/lib/billing/__tests__/stripe-delivery")).stripeOfDeliveries,
 }));
 
 vi.mock("next/headers", () => ({
@@ -52,7 +52,10 @@ process.env.STRIPE_WEBHOOK_SECRET = "whsec_test_secret";
 import { prisma } from "@/lib/prisma";
 import { ADDON_SKUS } from "@/lib/entitlements/types";
 import { RECURRING_ADDONS } from "@/lib/billing/addon-registry";
-import { handleRecurringAddonSubscription } from "@/app/api/webhooks/stripe/route";
+import { handleRecurringAddonSubscription as handle } from "@/app/api/webhooks/stripe/route";
+import { delivering } from "@/lib/billing/__tests__/stripe-delivery";
+
+const handleRecurringAddonSubscription = delivering(handle);
 
 type Mocked = { mock: { calls: unknown[][] } } & ((...a: unknown[]) => unknown);
 const fe = (

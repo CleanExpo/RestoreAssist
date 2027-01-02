@@ -6,21 +6,53 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { syncRecurringAddonsFromStripe } from "@/lib/billing/fulfill-recurring-addon";
 import { resolveLocalSubscriptionPlanDisplay } from "@/lib/pricing";
 import { mustBeAsRead } from "@/lib/billing/account-as-read";
-import { readSubscription } from "@/lib/billing/customer-subscriptions";
-import { findPlan, hasLifetime } from "@/lib/billing/find-plan";
-import { isAddonSubscription, isForAccount, planItem } from "@/lib/billing/live-base-subscription";
+import { isStillBilled, mayChangePlan, planToChange, readSubscription } from "@/lib/billing/customer-subscriptions";
+import { findPlan } from "@/lib/billing/find-plan";
+import { hasLifetime } from "@/lib/billing/lifetime";
+import { isAddonSubscription, isForAccount, planItem, planNameFromStripe } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 import {
   AccountChanged,
   PLAN_BEFORE,
   billingPeriod,
+  isOver,
   planAsItWas,
+  stopsOn,
   untilAccountHolds,
 } from "@/lib/billing/billing-period";
 import { recordStatusChange } from "@/lib/billing/subscription-history";
 
 const inSeconds = (date: Date | null | undefined) =>
   date ? Math.floor(date.getTime() / 1000) : null;
+
+/** A period that ends before it starts is made of two: only its end is known. */
+const periodInSeconds = (from: Date | null | undefined, to: Date | null | undefined) => {
+  const start = inSeconds(from);
+  const end = inSeconds(to);
+  return {
+    currentPeriodStart: start !== null && end !== null && start >= end ? null : start,
+    currentPeriodEnd: end,
+  };
+};
+
+/**
+ * Whether an account that has lifetime access is still charged for a plan it
+ * had before, and which. `id` is null when it isn't. Null when Stripe can't say.
+ */
+async function otherPlanCharged(
+  userId: string,
+  account: { subscriptionId: string | null; stripeCustomerId: string | null },
+): Promise<{ id: string | null } | null> {
+  const customerId = account.stripeCustomerId;
+  if (!customerId) return { id: null };
+  try {
+    const { plan } = await planToChange({ id: userId, subscriptionId: account.subscriptionId }, customerId);
+    return { id: plan && isStillBilled(plan) && mayChangePlan(plan, userId, customerId) ? plan.id : null };
+  } catch (error) {
+    console.error("[subscription] looking for another plan failed:", error instanceof Error ? error.message : error);
+    return null;
+  }
+}
 
 const NOT_ITS_PLAN = new Error("the stored subscription is not this account's plan");
 
@@ -118,7 +150,6 @@ export async function GET(request: NextRequest) {
         await mustBeAsRead(userId, before);
         throw NOT_ITS_PLAN;
       }
-      const price = await stripe.prices.retrieve(item.price.id);
       // RA-6968/6967: when Stripe omits a date, the stored one stays.
       const period = billingPeriod(subscription, before.subscriptionId);
 
@@ -134,6 +165,9 @@ export async function GET(request: NextRequest) {
           where: { id: userId, ...planAsItWas(before) },
           data: {
             ...period,
+            // It can have changed on the same subscription, and the month's
+            // allowance goes by it.
+            subscriptionPlan: planNameFromStripe(subscription) ?? undefined,
             subscriptionStatus: mapped ?? undefined,
             // Credits are only ever given here. Reports count them down
             // meanwhile, so a plan that isn't running leaves them alone.
@@ -149,19 +183,30 @@ export async function GET(request: NextRequest) {
         );
       });
 
-      const start = inSeconds(period.lastBillingDate ?? before.lastBillingDate);
-      const end = inSeconds(period.subscriptionEndsAt ?? before.subscriptionEndsAt);
+      // What was read is saved by now: the price is only for the page, and the
+      // subscription carries its own.
+      const price = await stripe.prices.retrieve(item.price.id).catch((priceErr: unknown) => {
+        console.error(
+          "[subscription] reading the price failed (non-fatal):",
+          priceErr instanceof Error ? priceErr.message : priceErr,
+        );
+        return item.price;
+      });
+      const stops = isOver(subscription) ? null : stopsOn(subscription);
       return {
         id: subscription.id,
         status: subscription.status,
-        // The two can come from different periods when Stripe gives only one.
-        currentPeriodStart: start !== null && end !== null && start >= end ? null : start,
-        currentPeriodEnd: end,
-        cancelAtPeriodEnd: subscription.cancel_at_period_end,
+        ...periodInSeconds(
+          period.lastBillingDate ?? before.lastBillingDate,
+          period.subscriptionEndsAt ?? before.subscriptionEndsAt,
+        ),
+        // Told to stop, at the end of the period or on a day of its own.
+        cancelAtPeriodEnd: stops !== null,
+        endsAt: inSeconds(stops),
         plan: {
-          name: price.nickname || before.subscriptionPlan || "Subscription",
+          name: price.nickname || planNameFromStripe(subscription) || before.subscriptionPlan || "Subscription",
           // Null when Stripe has no single price for it: unknown, not free.
-          amount: price.unit_amount,
+          amount: price.unit_amount ?? null,
           currency: price.currency,
           interval: price.recurring?.interval || "month",
         },
@@ -208,20 +253,27 @@ export async function GET(request: NextRequest) {
     const lifetime = hasLifetime(user);
     const status = lifetime ? "ACTIVE" : user.subscriptionStatus;
     const localPlan = resolveLocalSubscriptionPlanDisplay(lifetime ? "Lifetime" : user.subscriptionPlan);
+    const alsoCharged = lifetime ? await otherPlanCharged(userId, user) : null;
     return NextResponse.json({
       subscription:
         (notItsPlan === null || notItsPlan !== user.subscriptionId) && status != null && status !== "TRIAL"
           ? {
               id: user.subscriptionId,
               status: status.toLowerCase(),
-              currentPeriodStart: lifetime ? null : inSeconds(user.lastBillingDate),
-              currentPeriodEnd: lifetime
-                ? null
-                : inSeconds(status === "CANCELED" ? user.subscriptionEndsAt : user.nextBillingDate),
+              ...(lifetime
+                ? { currentPeriodStart: null, currentPeriodEnd: null }
+                : periodInSeconds(
+                    user.lastBillingDate,
+                    status === "CANCELED"
+                      ? user.subscriptionEndsAt
+                      : (user.nextBillingDate ?? user.subscriptionEndsAt),
+                  )),
               // RA-8430: CANCELED means the plan has already ended; a
-              // scheduled cancel stays ACTIVE. With no stored flag, the
-              // database fallback cannot know about a scheduled cancel.
-              cancelAtPeriodEnd: false,
+              // scheduled cancel stays ACTIVE, and only Stripe knows of it.
+              // When it can't be asked that is unknown (null), not "no".
+              cancelAtPeriodEnd: stripeFailed && status !== "CANCELED" ? null : false,
+              endsAt: null,
+              ...(lifetime ? { alsoCharged } : {}),
               plan: {
                 name: localPlan.name,
                 amount: stripeFailed ? null : localPlan.amountCents,

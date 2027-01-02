@@ -99,7 +99,6 @@ vi.mock("@/lib/prisma", () => {
         findUnique: async ({ where }: any) => {
           if (mocks.failNextRead && !open) {
             mocks.failNextRead = false;
-  mocks.invoiceNow = null;
             throw new Error("database connection lost");
           }
           return pick(where)[0] ?? null;
@@ -236,6 +235,7 @@ beforeEach(() => {
   mocks.send.mockResolvedValue({ data: { id: "msg_1" }, error: null });
   mocks.reportError.mockReset();
   mocks.failNextRead = false;
+  mocks.invoiceNow = null;
   mocks.webhookRetries.mockReset();
   mocks.webhookRetries.mockResolvedValue(0);
   mocks.retrieveSubscription.mockReset();
@@ -288,6 +288,7 @@ function failed(over: Record<string, any> = {}, metadata: any = { userId: "u1" }
       object: {
         id: "in_1",
         amount_due: 9900,
+        amount_remaining: 9900,
         currency: "aud",
         next_payment_attempt: null,
         parent: { subscription_details: { subscription: "sub_1", metadata } },
@@ -360,7 +361,7 @@ describe("a failed renewal", () => {
   });
 
   it("is told with what is owed now", async () => {
-    mocks.invoiceNow = { amount_due: 4500 };
+    mocks.invoiceNow = { amount_due: 9900, amount_remaining: 4500 };
     expect(await deliver(failed())).toEqual(OK);
     expect(mail().text).toContain("45.00");
     expect(mail().text).not.toContain("99.00");
@@ -436,8 +437,8 @@ describe("a failed renewal", () => {
     ["jpy", 1000, "JPY 1000"],
     ["kwd", 12340, "KWD 12.340"],
     ["isk", 100000, "ISK 1000.00"],
-  ])("says the amount in the currency's own units: %s", async (currency, amount_due, words) => {
-    await deliver(failed({ currency, amount_due }));
+  ])("says the amount in the currency's own units: %s", async (currency, amount_remaining, words) => {
+    await deliver(failed({ currency, amount_remaining }));
     for (const body of [mail().html, mail().text]) {
       expect(body).toMatch(new RegExp(`${words.replace(".", "\\.")}(?![\\d.]*\\d)`));
     }

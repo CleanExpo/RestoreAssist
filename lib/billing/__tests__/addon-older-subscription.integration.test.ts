@@ -12,13 +12,15 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 const stripeApi = vi.hoisted(() => ({
   subscriptions: { retrieve: vi.fn(), list: vi.fn() },
+  products: { retrieve: vi.fn() },
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeApi }));
 
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "../founding-trial-grant";
 import {
-  applyRecurringAddonSubscription,
+  applyRecurringAddonSubscription as handle,
+  fulfillRecurringAddonFromSession,
   syncRecurringAddonsFromStripe,
 } from "../fulfill-recurring-addon";
 
@@ -41,6 +43,14 @@ const sub = (id: string, status: Stripe.Subscription.Status, created: number) =>
     metadata: { type: "bookkeeping_addon", sku: "BOOKKEEPING", workspaceId },
     items: { data: [{ price: { id: `${S}-price` }, quantity: 1 }] },
   }) as unknown as Stripe.Subscription;
+
+/** What Stripe has of each; an event brings it up to date. */
+const now = new Map<string, Stripe.Subscription>();
+const stripeHas = (subscription: Stripe.Subscription) => now.set(subscription.id, subscription);
+const applyRecurringAddonSubscription = (subscription: Stripe.Subscription) => {
+  stripeHas(subscription);
+  return handle(subscription);
+};
 
 const hold = (
   active: boolean,
@@ -73,8 +83,11 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
 
   beforeEach(async () => {
     await prisma.featureEntitlement.deleteMany({ where: { workspaceId } });
+    now.clear();
     stripeApi.subscriptions.retrieve.mockReset();
+    stripeApi.subscriptions.retrieve.mockImplementation(async (id: string) => now.get(id));
     stripeApi.subscriptions.list.mockReset();
+    stripeApi.subscriptions.list.mockResolvedValue({ data: [] });
   });
 
   afterAll(async () => {
@@ -89,7 +102,7 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
     await hold(true, NEW);
     const both = [sub(NEW, "active", 200), sub(OLD, "canceled", 100)];
     stripeApi.subscriptions.list.mockResolvedValue({ data: both });
-    stripeApi.subscriptions.retrieve.mockImplementation(async (id: string) => both.find((s) => s.id === id));
+    both.forEach(stripeHas);
     await syncRecurringAddonsFromStripe("cus");
     expect(await row()).toEqual({ active: true, stripeSubscriptionId: NEW });
   });
@@ -102,7 +115,7 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
 
   it("a late active event for the older one, then its cancellation, changes nothing", async () => {
     await hold(true, NEW);
-    stripeApi.subscriptions.retrieve.mockResolvedValue(sub(NEW, "active", 200));
+    stripeHas(sub(NEW, "active", 200));
     await applyRecurringAddonSubscription(sub(OLD, "active", 100));
     expect(await row()).toEqual({ active: true, stripeSubscriptionId: NEW });
     await applyRecurringAddonSubscription(sub(OLD, "canceled", 100));
@@ -111,7 +124,7 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
 
   it("a new purchase takes the row from an ended one, switched off or not", async () => {
     await hold(true, OLD);
-    stripeApi.subscriptions.retrieve.mockResolvedValue(sub(OLD, "canceled", 100));
+    stripeHas(sub(OLD, "canceled", 100));
     await applyRecurringAddonSubscription(sub(NEW, "active", 200));
     expect(await row()).toEqual({ active: true, stripeSubscriptionId: NEW });
 
@@ -133,6 +146,7 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
 
   it("when the one holding the row ends, another still paid for takes it", async () => {
     await hold(true, NEW);
+    stripeHas(sub(OLD, "active", 100));
     stripeApi.subscriptions.list.mockResolvedValue({ data: [sub(OLD, "active", 100)] });
     await applyRecurringAddonSubscription({ ...sub(NEW, "canceled", 200), customer: "cus" });
     expect(await row()).toEqual({ active: true, stripeSubscriptionId: OLD });
@@ -144,13 +158,15 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
       await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { active } });
     };
     await hold(true, NEW);
-    stripeApi.subscriptions.retrieve
-      .mockImplementationOnce(async () => {
-        await touch(false);
-        await touch(true);
-        return sub(NEW, "past_due", 200);
-      })
-      .mockResolvedValue(sub(NEW, "active", 200));
+    stripeHas(sub(NEW, "active", 200));
+    let asked = false;
+    stripeApi.subscriptions.retrieve.mockImplementation(async (id: string) => {
+      if (id !== NEW || asked) return now.get(id);
+      asked = true;
+      await touch(false);
+      await touch(true);
+      return sub(NEW, "past_due", 200);
+    });
     await applyRecurringAddonSubscription(sub(OLD, "active", 100));
     expect(await row()).toEqual({ active: true, stripeSubscriptionId: NEW });
 
@@ -167,5 +183,84 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
     await applyRecurringAddonSubscription(sub(NEW, "active", 200));
     await applyRecurringAddonSubscription(sub(NEW, "canceled", 200));
     expect(await row()).toEqual({ active: true, stripeSubscriptionId: null });
+  });
+
+  const listing = (...data: Stripe.Subscription[]) => {
+    data.forEach(stripeHas);
+    stripeApi.subscriptions.list.mockResolvedValue({ data });
+  };
+  const checkout = (subscription: string) =>
+    ({
+      id: "cs_1",
+      metadata: { type: "addon_subscription", sku: "BOOKKEEPING", workspaceId },
+      subscription,
+    }) as unknown as Stripe.Checkout.Session;
+
+  it("a pack that only its product says is one is found too", async () => {
+    stripeApi.products.retrieve.mockResolvedValue({ id: "prod_1", metadata: { sku: "BOOKKEEPING" } });
+    listing({
+      ...sub(NEW, "active", 200),
+      metadata: { workspaceId },
+      items: { data: [{ price: { id: `${S}-price`, product: "prod_1" }, quantity: 1 }] },
+    } as unknown as Stripe.Subscription);
+    expect(await syncRecurringAddonsFromStripe("cus")).toEqual({ examined: 1, granted: 1 });
+    expect(await row()).toEqual({ active: true, stripeSubscriptionId: NEW });
+  });
+
+  it("an event that comes after the cancellation goes by what Stripe has now", async () => {
+    await hold(false, NEW);
+    stripeHas(sub(NEW, "canceled", 200));
+    await handle(sub(NEW, "active", 200));
+    expect(await row()).toEqual({ active: false, stripeSubscriptionId: NEW });
+  });
+
+  it("a paid checkout confirmed again after the cancellation turns nothing on, and says so", async () => {
+    await hold(false, NEW);
+    stripeHas(sub(NEW, "canceled", 200));
+    expect(await fulfillRecurringAddonFromSession(checkout(NEW))).toMatchObject({ applied: false });
+    expect(await row()).toEqual({ active: false, stripeSubscriptionId: NEW });
+  });
+
+  it("a checkout read before the cancellation is not written after it", async () => {
+    await hold(true, NEW);
+    const was = sub(NEW, "active", 200);
+    let reads = 0;
+    stripeApi.subscriptions.retrieve.mockImplementation(async () => {
+      reads += 1;
+      if (reads !== 2) return reads === 1 ? was : sub(NEW, "canceled", 200);
+      await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { active: false } });
+      return was;
+    });
+    await fulfillRecurringAddonFromSession(checkout(NEW));
+    expect(await row()).toEqual({ active: false, stripeSubscriptionId: NEW });
+  });
+
+  it("Check subscription hands the pack to the older one when the newer is found cancelled", async () => {
+    await hold(true, NEW);
+    stripeHas(sub(OLD, "active", 100));
+    // The list still has both running.
+    stripeApi.subscriptions.list.mockResolvedValue({
+      data: [sub(OLD, "active", 100), sub(NEW, "active", 200)].map((each) => ({ ...each, customer: "cus" })),
+    });
+    let asked = 0;
+    stripeApi.subscriptions.retrieve.mockImplementation(async (id: string) => {
+      if (id !== NEW) return now.get(id);
+      asked += 1;
+      // It runs when the older one is turned away, and has ended by its own turn.
+      return { ...sub(NEW, asked === 1 ? "active" : "canceled", 200), customer: "cus" };
+    });
+    await syncRecurringAddonsFromStripe("cus");
+    expect(await row()).toEqual({ active: true, stripeSubscriptionId: OLD });
+  });
+
+  it("one that is over never hides an older one with something left to pay", async () => {
+    listing(sub(OLD, "past_due", 100), sub(NEW, "canceled", 200));
+    await syncRecurringAddonsFromStripe("cus");
+    expect(await row()).toEqual({ active: false, stripeSubscriptionId: OLD });
+  });
+
+  it("two subscriptions for one pack count as one pack", async () => {
+    listing(sub(OLD, "active", 100), sub(NEW, "active", 200));
+    expect(await syncRecurringAddonsFromStripe("cus")).toEqual({ examined: 2, granted: 1 });
   });
 });

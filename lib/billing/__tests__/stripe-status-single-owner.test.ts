@@ -35,6 +35,10 @@ const ALLOWED: Record<string, [number, string]> = {
     1,
     "lifetime one-time checkout fallback, not a subscription",
   ],
+  "lib/billing/fulfill-one-time.ts::ACTIVE": [
+    1,
+    "lifetime bought in a one-time checkout, not a subscription",
+  ],
 };
 
 function walk(dir: string, out: string[]): string[] {

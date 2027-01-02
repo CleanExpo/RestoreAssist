@@ -370,17 +370,16 @@ describe("downgradeUserToCanceled", () => {
     expect(logged(warn)).toContain("sub_B");
   });
 
-  it("is still a refusal when the current id cannot be read for the log", async () => {
+  it("decides nothing when the account cannot be read again", async () => {
     const row = seedUser({ subscriptionId: "sub_A" });
     store.beforeUserWrite = () => {
       row.subscriptionId = "sub_B";
       vi.mocked(prisma.user.findFirst).mockRejectedValueOnce(new Error("down"));
     };
-    expect(await downgradeUserToCanceled("user_1", { id: "sub_A" })).toEqual({
-      applied: false,
-      reason: "changed-during-write",
-      currentSubscriptionId: null,
-    });
+    // Nothing says what it is now, so nothing is decided: the delivery is made again.
+    await expect(downgradeUserToCanceled("user_1", { id: "sub_A" })).rejects.toThrow(
+      /changed while Stripe was being read/,
+    );
   });
 
   it("a user with no id on file who gains one between the read and the write is left alone", async () => {

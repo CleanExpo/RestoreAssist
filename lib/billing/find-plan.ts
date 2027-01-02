@@ -17,21 +17,11 @@ import {
 } from "./billing-period";
 import { customerByEmail } from "./customer-by-email";
 import { planSubscriptionOf } from "./customer-subscriptions";
+import { LIFETIME_CREDITS, LIFETIME_PLAN, hasLifetime } from "./lifetime";
 import { isLiveBaseSubscription, ownerAllows, planNameOf } from "./live-base-subscription";
 import { allowanceFor } from "./monthly-reset";
 import { recordStatusChange } from "./subscription-history";
 import { subscriptionStatusFromStripe } from "./stripe-status";
-
-export const LIFETIME_CREDITS = 999999;
-
-/** Lifetime access is bought once. Such an account has no subscription to follow. */
-export const hasLifetime = (user: {
-  lifetimeAccess?: boolean | null;
-  subscriptionStatus?: unknown;
-  subscriptionPlan?: string | null;
-}) =>
-  Boolean(user.lifetimeAccess) ||
-  (user.subscriptionStatus === "ACTIVE" && user.subscriptionPlan === "Lifetime");
 
 const readAccount = (id: string) =>
   prisma.user.findUnique({
@@ -52,15 +42,26 @@ async function paidForLifetime(
   user: { id: string; email: string | null },
   customer: string,
 ): Promise<boolean> {
-  if (user.email !== LIFETIME_PRICING_EMAIL) return false;
-  const sessions = await stripe.checkout.sessions.list({ customer, limit: 10 });
-  return sessions.data.some(
-    (s) =>
-      s.mode === "payment" &&
-      s.metadata?.type === "lifetime" &&
-      s.payment_status === "paid" &&
-      ownerAllows(s, user.id),
-  );
+  // Checkout offers it to this address in any case of letters.
+  if (user.email?.toLowerCase() !== LIFETIME_PRICING_EMAIL.toLowerCase()) return false;
+  let after: string | undefined;
+  do {
+    const { data, has_more } = await stripe.checkout.sessions.list({
+      customer,
+      limit: 100,
+      ...(after ? { starting_after: after } : {}),
+    });
+    const bought = data.some(
+      (s) =>
+        s.mode === "payment" &&
+        s.metadata?.type === "lifetime" &&
+        s.payment_status === "paid" &&
+        ownerAllows(s, user.id),
+    );
+    if (bought) return true;
+    after = has_more ? data.at(-1)?.id : undefined;
+  } while (after);
+  return false;
 }
 
 export type FoundPlan =
@@ -90,15 +91,30 @@ export function findPlan(userId: string): Promise<FoundPlan> {
         if (begun) await recordStatusChange(tx, user, begun, "ACTIVE");
       });
 
-    const customerId = user.stripeCustomerId ?? (await customerByEmail(user)).id;
+    const found = user.stripeCustomerId
+      ? { id: user.stripeCustomerId, named: true }
+      : await customerByEmail(user);
+    const customerId = found.id;
     if (!customerId) {
       // A checkout can have saved one while Stripe was answering.
       await mustBeAsRead(userId, user);
       return { found: "no-customer" };
     }
 
+    // Bought for life comes before a plan that is paid by the month.
+    if (await paidForLifetime(user, customerId)) {
+      await save({
+        lifetimeAccess: true,
+        subscriptionStatus: "ACTIVE",
+        subscriptionPlan: LIFETIME_PLAN,
+        creditsRemaining: LIFETIME_CREDITS,
+        stripeCustomerId: customerId,
+      });
+      return { found: "lifetime" };
+    }
+
     // Live = active, or a trialing BASE plan (Founding Trial early upgrade).
-    const { plan, found } = await planSubscriptionOf(user, customerId, isLiveBaseSubscription);
+    const { plan, found: subscriptions } = await planSubscriptionOf(user, customerId, isLiveBaseSubscription);
     if (plan) {
       const name = planNameOf(plan);
       await save(
@@ -116,18 +132,9 @@ export function findPlan(userId: string): Promise<FoundPlan> {
       return { found: "plan", name, creditsRemaining: user.creditsRemaining };
     }
 
-    if (await paidForLifetime(user, customerId)) {
-      await save({
-        lifetimeAccess: true,
-        subscriptionStatus: "ACTIVE",
-        subscriptionPlan: "Lifetime",
-        creditsRemaining: LIFETIME_CREDITS,
-      });
-      return { found: "lifetime" };
-    }
-
-    if (!user.stripeCustomerId) await save({ stripeCustomerId: customerId });
+    // With no plan to go by, only a customer that names the account is its own.
+    if (!user.stripeCustomerId && found.named) await save({ stripeCustomerId: customerId });
     else await mustBeAsRead(userId, user);
-    return { found: "no-plan", subscriptions: found };
+    return { found: "no-plan", subscriptions };
   });
 }

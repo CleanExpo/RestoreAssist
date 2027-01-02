@@ -156,13 +156,13 @@ describe("RA-8708: the nightly Stripe check tells the holder once", () => {
     expect(state.notices.size).toBe(0);
   });
 
-  it("a lifetime account is downgraded as before and gets no base-plan words", async () => {
+  it("lifetime access outlives the plan held before it, and gets no base-plan words", async () => {
     const user = seedUser({ lifetimeAccess: true });
     stripeHolds("sub_base", "canceled");
 
     await reconcileStripe();
 
-    expect(user.subscriptionStatus).toBe("CANCELED");
+    expect(user.subscriptionStatus).toBe("ACTIVE");
     expect(state.notices.size).toBe(0);
     expect(sendsFor("subscription-ended:sub_base")).toBe(0);
   });

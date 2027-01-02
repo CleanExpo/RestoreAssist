@@ -56,6 +56,9 @@ async function owedRows(kind: string) {
 }
 type OwedRow = Awaited<ReturnType<typeof owedRows>>[number];
 
+/** For `send` to return when another run sent it first: there is nothing left to do. */
+export const ALREADY_SENT = "it was sent already";
+
 /**
  * Sends the emails that are proven not to have gone out: refused, not
  * configured, or never started. A sent or possibly-sent email is not FAILED, so

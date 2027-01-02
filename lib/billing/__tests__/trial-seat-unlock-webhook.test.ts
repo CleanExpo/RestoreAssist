@@ -27,16 +27,16 @@ const db = vi.hoisted(() => ({
         where,
         data,
       }: {
-        where: { AND: { OR: Record<string, unknown>[] }[] };
+        where: { AND: { OR?: Record<string, unknown>[] }[] };
         data: Record<string, unknown>;
       }) => {
           // Evaluate the conditions the code actually sent, including SQL null rules.
           const holdsAll = (
             r: Record<string, unknown>,
-            and: { OR: Record<string, unknown>[] }[],
+            and: { OR?: Record<string, unknown>[] }[],
           ) =>
             and.every(({ OR }) =>
-              OR.some((c) =>
+              !OR || OR.some((c) =>
                 Object.entries(c).every(([col, want]) =>
                   want && typeof want === "object" && "notIn" in want
                     ? r[col] != null &&
@@ -75,12 +75,17 @@ const db = vi.hoisted(() => ({
     ),
   },
 }));
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+vi.mock("@/lib/stripe", async () => ({
+  stripe: (await import("@/lib/billing/__tests__/stripe-delivery")).stripeOfDeliveries,
+}));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 
-import { handleRecurringAddonSubscription } from "@/app/api/webhooks/stripe/route";
+import { handleRecurringAddonSubscription as handle } from "@/app/api/webhooks/stripe/route";
+import { delivering } from "@/lib/billing/__tests__/stripe-delivery";
 import { prisma } from "@/lib/prisma";
 import { TRIAL_SEAT_PRICE_ID, isTrialSeatLocked } from "../technician-seats";
+
+const handleRecurringAddonSubscription = delivering(handle);
 
 const seatSubscription = (status: Stripe.Subscription.Status) =>
   ({
