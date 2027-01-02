@@ -112,7 +112,10 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       items: { data: [{ price: { id: "price_1" }, current_period_end: 2_000_000_000 }] },
     });
     expect((await GET(makeRequest())).status).toBe(200);
-    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    // Only marked as looked at, so that an older answer isn't written after it.
+    for (const [arg] of vi.mocked(prisma.user.updateMany).mock.calls) {
+      expect(Object.keys(arg.data)).toEqual(["updatedAt"]);
+    }
   });
 
   it("syncs an owned trialing BASE plan (Founding Trial early upgrade) as ACTIVE, never EXPIRED", async () => {

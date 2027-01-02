@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
 import { endBasePlan } from "@/app/api/webhooks/stripe/route";
+import { hasLifetime } from "@/lib/billing/lifetime";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 import {
   TECHNICIAN_SEATS_ADDON_SUBSCRIPTION_TYPE,
@@ -116,7 +117,13 @@ export async function reconcileStripe(): Promise<CronJobResult> {
       subscriptionStatus: "ACTIVE",
       subscriptionId: { not: null },
     },
-    select: { id: true, subscriptionId: true },
+    select: {
+      id: true,
+      subscriptionId: true,
+      subscriptionStatus: true,
+      subscriptionPlan: true,
+      lifetimeAccess: true,
+    },
     take: 1000,
   });
 
@@ -124,7 +131,8 @@ export async function reconcileStripe(): Promise<CronJobResult> {
   let errored = 0;
 
   for (const user of active) {
-    if (!user.subscriptionId) continue;
+    // Lifetime access stands whatever became of a plan held before it.
+    if (!user.subscriptionId || hasLifetime(user)) continue;
 
     try {
       const sub = await stripe.subscriptions.retrieve(user.subscriptionId);

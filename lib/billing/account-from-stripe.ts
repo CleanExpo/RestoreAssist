@@ -1,9 +1,10 @@
 import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
 import { billingPeriod } from "./billing-period";
-import { everySubscriptionOf, pickPlan } from "./customer-subscriptions";
+import { everySubscriptionOf, pickPlan, withProducts } from "./customer-subscriptions";
 import { isLiveBaseSubscription, planNameFromStripe } from "./live-base-subscription";
-import { subscriptionStatusFromStripe } from "./stripe-status";
+import { allowanceFor } from "./monthly-reset";
+import { subscriptionStatusFromStripe, type StripeDerivedStatus } from "./stripe-status";
 
 /** Given when a plan runs, taken when it has ended, left alone while it is late. */
 const CREDITS = { ACTIVE: 999999, PAST_DUE: undefined, CANCELED: 0, EXPIRED: 0 } as const;
@@ -16,9 +17,15 @@ const CREDITS = { ACTIVE: 999999, PAST_DUE: undefined, CANCELED: 0, EXPIRED: 0 }
  */
 export async function accountFromStripe(
   account: { id: string; subscriptionId: string | null; stripeCustomerId: string },
-  client: Pick<Stripe, "subscriptions">,
-): Promise<{ data: Prisma.UserUncheckedUpdateManyInput; source: string } | null> {
-  const all = await everySubscriptionOf(account.stripeCustomerId, client);
+  client: Pick<Stripe, "subscriptions" | "products">,
+): Promise<{
+  data: Prisma.UserUncheckedUpdateManyInput;
+  source: string;
+  plan: Stripe.Subscription;
+  status: StripeDerivedStatus;
+} | null> {
+  const listed = await everySubscriptionOf(account.stripeCustomerId, client);
+  const all = await Promise.all(listed.map((sub) => withProducts(sub, client)));
   const pick = (usable: (sub: Stripe.Subscription) => boolean) =>
     pickPlan(all, account, account.stripeCustomerId, usable).plan;
   const plan =
@@ -28,12 +35,15 @@ export async function accountFromStripe(
   // A status nobody has decided on, or a trial that isn't the plan's.
   if (!status) return null;
   return {
+    plan,
+    status,
     source: `stripe-sub:${plan.id}:${plan.status}`,
     data: {
       subscriptionStatus: status,
       subscriptionId: plan.id,
       subscriptionPlan: planNameFromStripe(plan) ?? undefined,
       ...billingPeriod(plan, account.subscriptionId),
+      ...allowanceFor(plan.id, account.subscriptionId),
       creditsRemaining: CREDITS[status],
     },
   };

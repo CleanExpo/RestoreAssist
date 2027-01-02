@@ -20,7 +20,14 @@ import {
   FOUNDING_TRIAL_SEATS,
   grantFoundingTrial,
 } from "../founding-trial-grant";
-import { applyRecurringAddonSubscription } from "../fulfill-recurring-addon";
+import { applyRecurringAddonSubscription as handle } from "../fulfill-recurring-addon";
+import { delivering } from "@/lib/billing/__tests__/stripe-delivery";
+
+const applyRecurringAddonSubscription = delivering(handle);
+
+vi.mock("@/lib/stripe", async () => ({
+  stripe: (await import("@/lib/billing/__tests__/stripe-delivery")).stripeOfDeliveries,
+}));
 
 if (process.env.RELEASE_DB_PROFILE === "1" && !process.env.DATABASE_URL) {
   throw new Error("RELEASE_DB_PROFILE requires DATABASE_URL; founding trial may not skip");

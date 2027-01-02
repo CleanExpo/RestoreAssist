@@ -6,9 +6,10 @@
 import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
 import { getAppUrl } from "@/lib/app-url";
-import { periodOf } from "@/lib/billing/billing-period";
+import { periodOf, renews } from "@/lib/billing/billing-period";
+import { readSubscription } from "@/lib/billing/customer-subscriptions";
 import { isLiveBaseSubscription, planNameFromStripe } from "@/lib/billing/live-base-subscription";
-import { resendOwedEmails } from "@/lib/billing/owed-email";
+import { ALREADY_SENT, resendOwedEmails } from "@/lib/billing/owed-email";
 import { amountFromStripe } from "@/lib/billing/stripe-amount";
 import { sendSubscriptionActivatedEmail } from "@/lib/email";
 import { deliverEmailOnce, queueEmailDelivery } from "@/lib/email-delivery-ledger";
@@ -40,7 +41,7 @@ async function deliver(
   session: Stripe.Checkout.Session,
   subscription: Stripe.Subscription,
   userId: string,
-): Promise<"no address" | null> {
+): Promise<string | null> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: { name: true, email: true },
@@ -51,9 +52,7 @@ async function deliver(
     currency && typeof session.amount_total === "number"
       ? amountFromStripe(session.amount_total, currency)
       : null;
-  // One that was told to stop is not billed again.
-  const renews = !subscription.cancel_at_period_end && !subscription.cancel_at;
-  await deliverEmailOnce({
+  const { replayed } = await deliverEmailOnce({
     ...message(session.id, userId),
     recipient: user.email,
     recipientMayChange: true,
@@ -67,10 +66,10 @@ async function deliver(
         invoiceUrl:
           typeof session.invoice === "string" ? null : (session.invoice?.hosted_invoice_url ?? null),
         dashboardUrl: `${getAppUrl()}/dashboard`,
-        nextBillingDate: (renews && periodOf(subscription).end) || null,
+        nextBillingDate: (renews(subscription) && periodOf(subscription).end) || null,
       }),
   });
-  return null;
+  return replayed ? ALREADY_SENT : null;
 }
 
 /** Never throws: the plan has begun, and a failed email must not undo that. */
@@ -101,7 +100,7 @@ export function resendUnsentReceipts(): Promise<number> {
       const subscriptionId =
         typeof session.subscription === "string" ? session.subscription : session.subscription?.id;
       if (!userId || !subscriptionId) return "the checkout names no account or no subscription";
-      const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+      const subscription = await readSubscription(subscriptionId);
       // It says the plan is running now.
       if (!isLiveBaseSubscription(subscription)) return "the subscription is no longer running";
       return deliver(session, subscription, userId);

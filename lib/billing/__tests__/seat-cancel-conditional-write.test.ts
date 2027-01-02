@@ -26,10 +26,15 @@ const db = vi.hoisted(() => ({
   },
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
+vi.mock("@/lib/stripe", async () => ({
+  stripe: (await import("@/lib/billing/__tests__/stripe-delivery")).stripeOfDeliveries,
+}));
 
-import { applyRecurringAddonSubscription } from "../fulfill-recurring-addon";
+import { applyRecurringAddonSubscription as handle } from "../fulfill-recurring-addon";
+import { delivering } from "@/lib/billing/__tests__/stripe-delivery";
 import { TRIAL_SEAT_PRICE_ID } from "../technician-seats";
+
+const applyRecurringAddonSubscription = delivering(handle);
 
 const conflict = () =>
   new Prisma.PrismaClientKnownRequestError("unique", {
@@ -133,11 +138,13 @@ describe("a cancellation event for a seat subscription", () => {
         },
         {
           OR: [
-            { active: false },
+            // Not "switched off": one that is over has nothing left to collect.
             { stripeSubscriptionId: null },
             { stripeSubscriptionId: "sub_old" },
           ],
         },
+        // And only on the row that was read.
+        expect.anything(),
       ],
     });
     expect(db.row).toEqual(paidRow);

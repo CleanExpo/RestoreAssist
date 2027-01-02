@@ -91,7 +91,7 @@ beforeEach(() => {
 
 describe("applyRecurringAddonSubscription", () => {
   it("grants ACTIVE BOOKKEEPING entitlement from subscription metadata", async () => {
-    const handled = await applyRecurringAddonSubscription({
+    const active = {
       id: "sub_bk_1",
       status: "active",
       metadata: {
@@ -101,7 +101,9 @@ describe("applyRecurringAddonSubscription", () => {
         userId: "u_1",
       },
       items: { data: [{ price: { id: "price_bk" }, quantity: 1 }] },
-    } as never);
+    } as never;
+    mockRetrieve.mockResolvedValue(active);
+    const handled = await applyRecurringAddonSubscription(active);
 
     expect(handled).toBe(true);
     expect(mockUpsert).toHaveBeenCalledWith(
@@ -122,6 +124,8 @@ describe("applyRecurringAddonSubscription", () => {
                 { stripeSubscriptionId: "sub_bk_1" },
               ],
             },
+            // Nor one that was written since it was read: there was none.
+            { id: { in: [] } },
           ],
         },
         create: expect.objectContaining({
@@ -190,6 +194,8 @@ describe("fulfillRecurringAddonFromSession", () => {
                 { stripeSubscriptionId: "sub_bk_1" },
               ],
             },
+            // Nor one that was written since it was read: there was none.
+            { id: { in: [] } },
           ],
         },
       }),

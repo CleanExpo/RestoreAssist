@@ -40,7 +40,7 @@ function updated(status: string, metadata: Record<string, string>) {
   return {
     id: "evt_1",
     type: "customer.subscription.updated",
-    data: { object: { id: "sub_x", status, metadata, items: { data: [] } } },
+    data: { object: { id: "sub_x", status, metadata, items: { data: [{ price: { id: "price_plan" } }] } } },
   };
 }
 
@@ -98,6 +98,24 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
         updatedAt: expect.any(Date),
       },
     });
+
+    // The same end again: one guarded write, which starts no usage and gives no credits.
+    vi.mocked(prisma.user.update).mockClear();
+    vi.mocked(prisma.user.findFirst).mockResolvedValue({
+      id: "u1",
+      subscriptionStatus: "ACTIVE",
+      subscriptionId: "sub_x",
+      subscriptionEndsAt: new Date(2_000_000_000 * 1000),
+      updatedAt: READ_AT,
+    } as never);
+    await handle(ev);
+    expect(prisma.user.update).toHaveBeenCalledTimes(1);
+    const [again] = vi.mocked(prisma.user.update).mock.calls[0];
+    expect(again.where).toMatchObject({ AND: [{ subscriptionId: "sub_x" }, { updatedAt: READ_AT }] });
+    expect(again.data).toMatchObject({ subscriptionEndsAt: new Date(2_000_000_000 * 1000) });
+    for (const field of ["subscriptionStatus", "monthlyReportsUsed", "monthlyResetDate", "creditsRemaining"]) {
+      expect(again.data).not.toHaveProperty(field);
+    }
 
     // Another user's subscription writes nothing.
     vi.mocked(prisma.user.update).mockClear();

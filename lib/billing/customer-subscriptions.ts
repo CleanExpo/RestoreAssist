@@ -1,9 +1,10 @@
 import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
-import { isOver } from "./billing-period";
+import { isOver, renews } from "./billing-period";
 import {
   isAddonSubscription,
   isForAccount,
+  ownerAllows,
   planItem,
   unreadProducts,
 } from "./live-base-subscription";
@@ -11,15 +12,28 @@ import {
 const PAGE = 100;
 const MAX_PAGES = 20;
 
+/**
+ * A product that is missing is not a missing subscription, which callers take
+ * as "it has ended". So the error carries no code.
+ */
+const readProduct = async (id: string, client: Pick<Stripe, "products">) => {
+  try {
+    return [id, await client.products.retrieve(id)] as const;
+  } catch (cause) {
+    throw new Error(`Stripe product ${id} could not be read`, { cause });
+  }
+};
+
 /** With the products in it read, where only they can say whether it is a plan. */
-export async function withProducts(subscription: Stripe.Subscription): Promise<Stripe.Subscription> {
+export async function withProducts(
+  subscription: Stripe.Subscription,
+  client: Pick<Stripe, "products"> = stripe,
+): Promise<Stripe.Subscription> {
   const unread = unreadProducts(subscription);
   if (unread.length === 0) return subscription;
-  const products = new Map(
-    await Promise.all(unread.map(async (id) => [id, await stripe.products.retrieve(id)] as const)),
-  );
+  const products = new Map(await Promise.all(unread.map((id) => readProduct(id, client))));
   const data = subscription.items.data.map((item) => {
-    const product = typeof item.price.product === "string" && products.get(item.price.product);
+    const product = typeof item.price?.product === "string" && products.get(item.price.product);
     return product ? { ...item, price: { ...item.price, product } } : item;
   });
   return { ...subscription, items: { ...subscription.items, data } };
@@ -83,26 +97,40 @@ export async function planSubscriptionOf(
 
 // A plan Stripe still bills, or is still trying to.
 const BILLED = ["active", "trialing", "past_due"];
+export const isBilled = (sub: Stripe.Subscription) => BILLED.includes(sub.status);
 
 /**
- * The plan to cancel or to take up again. The one on the account, unless what
- * is recorded there is an add-on, is over, or is gone from Stripe: then the
- * plan is looked for, one that is being billed first. Who it belongs to is the
- * caller's to check.
+ * The plan to cancel or to take up again: one that is being billed before one
+ * that isn't, and the one on the account before another. What is recorded there
+ * can be an add-on, over, or gone from Stripe. Who the plan belongs to is the
+ * caller's to check (mayChangePlan).
  */
 export async function planToChange(
   account: { id: string; subscriptionId: string | null },
   customerId: string,
 ): Promise<{ plan: Stripe.Subscription | null; somebodyElses: boolean }> {
+  let stored: Stripe.Subscription | null = null;
   if (account.subscriptionId) {
-    const stored = await readSubscription(account.subscriptionId).catch((err: unknown) => {
+    stored = await readSubscription(account.subscriptionId).catch((err: unknown) => {
       if ((err as { code?: string } | null)?.code === "resource_missing") return null;
       throw err;
     });
-    if (stored && !isAddonSubscription(stored) && !isOver(stored)) {
-      return { plan: stored, somebodyElses: false };
-    }
+    if (stored && (isAddonSubscription(stored) || isOver(stored))) stored = null;
+    if (stored && isBilled(stored)) return { plan: stored, somebodyElses: false };
   }
-  const billed = await planSubscriptionOf(account, customerId, (sub) => BILLED.includes(sub.status));
-  return billed.plan ? billed : planSubscriptionOf(account, customerId, (sub) => !isOver(sub));
+  const billed = await planSubscriptionOf(account, customerId, isBilled);
+  if (billed.plan) return billed;
+  if (stored) return { plan: stored, somebodyElses: false };
+  return planSubscriptionOf(account, customerId, (sub) => !isOver(sub));
 }
+
+/** A plan that Stripe will charge for again, or is still trying to. */
+export const isStillBilled = (sub: Stripe.Subscription) => isBilled(sub) && renews(sub);
+
+/**
+ * May this account cancel the plan, or take it up again? It must be billed to
+ * the account's own Stripe customer and not name somebody else.
+ */
+export const mayChangePlan = (plan: Stripe.Subscription, userId: string, customerId: string) =>
+  (typeof plan.customer === "string" ? plan.customer : plan.customer?.id) === customerId &&
+  ownerAllows(plan, userId);

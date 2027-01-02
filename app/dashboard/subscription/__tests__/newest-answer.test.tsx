@@ -7,7 +7,9 @@ vi.mock("@/components/capacitor/BillingGate", () => ({
   default: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
-vi.mock("@/components/billing/CancelSubscriptionDialog", () => ({ CancelSubscriptionDialog: () => null }));
+vi.mock("@/components/billing/CancelSubscriptionDialog", () => ({
+  CancelSubscriptionDialog: ({ subscriptionId }: { subscriptionId: string | null }) => <p>cancels {subscriptionId}</p>,
+}));
 
 import toast from "react-hot-toast";
 import SubscriptionPage from "../page";
@@ -153,5 +155,88 @@ describe("the Subscription page", () => {
     expect(await screen.findByText("The price is on your invoices")).toBeInTheDocument();
     expect(screen.getByText("Your billing dates are on your invoices")).toBeInTheDocument();
     expect(container).not.toHaveTextContent(/1970|Invalid Date|NaN/);
+  });
+
+  /** Answers one address by hand, and the others as before. */
+  const answerFor = (path: string, answer: () => Promise<Response>) => {
+    const others = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((url, init) => (String(url).startsWith(path) ? answer() : others(url, init)));
+  };
+  const PACK = { sku: "BOOKKEEPING", name: "Bookkeeping pack", description: "", amount: 29, currency: "AUD", interval: "month" };
+
+  it("brings the month's allowance up to date with the plan", async () => {
+    let allowance = 50;
+    answerFor("/api/user/profile", async () => Response.json({ profile: { planReportAllowance: allowance } }));
+    render(<SubscriptionPage />);
+    await asked[0].answer({ subscription: plan("Monthly Plan") });
+    expect(await screen.findByText("50 inspection reports per month")).toBeInTheDocument();
+    await refresh();
+    allowance = 70;
+    await asked[1].answer({ subscription: plan("Yearly Plan"), refreshed: true });
+    expect(await screen.findByText("70 inspection reports per month")).toBeInTheDocument();
+  });
+
+  it("never shows packs from before a refresh after it, and says when they can't be loaded", async () => {
+    const lists: ((body: unknown, status?: number) => Promise<void>)[] = [];
+    answerFor("/api/addons/catalog", () =>
+      new Promise<Response>((resolve) => {
+        lists.push((body, status = 200) => act(async () => resolve(Response.json(body, { status }))));
+      }),
+    );
+    render(<SubscriptionPage />);
+    await asked[0].answer({ subscription: plan("Monthly Plan") });
+    await refresh();
+    await lists[0]({ owned: ["BOOKKEEPING"], addons: [PACK] });
+    expect(screen.queryByText("Bookkeeping pack")).toBeNull();
+    await asked[1].answer({ subscription: plan("Monthly Plan"), refreshed: true });
+    await waitFor(() => expect(lists).toHaveLength(2));
+    await lists[1]({}, 500);
+    expect(await screen.findByText(/couldn.t load your add-on packs/)).toBeInTheDocument();
+    expect(screen.queryByText("Bookkeeping pack")).toBeNull();
+    expect(screen.queryByText(/No add-on packs active yet/)).toBeNull();
+  });
+
+  const lifetime = (alsoCharged: { id: string | null } | null) =>
+    plan("Lifetime", {
+      id: null,
+      currentPeriodStart: null,
+      currentPeriodEnd: null,
+      alsoCharged,
+      plan: { name: "Lifetime", amount: 0, currency: "aud", interval: "once" },
+    });
+
+  it("says when a plan from before lifetime access is still charged, and cancels that one", async () => {
+    render(<SubscriptionPage />);
+    await asked[0].answer({ subscription: lifetime({ id: "sub_earlier" }) });
+    expect(await screen.findByText(/plan you had before it is still being charged/)).toBeInTheDocument();
+    expect(screen.queryByText("Nothing more to pay")).toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel the earlier plan" })).toBeEnabled();
+    expect(screen.getByText("cancels sub_earlier")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["nothing else is charged", { id: null }, /Nothing more to pay/],
+    ["Stripe can't say", null, /couldn.t check with Stripe whether an earlier plan/],
+  ])("offers nothing to cancel with lifetime access when %s", async (_what, alsoCharged, words) => {
+    render(<SubscriptionPage />);
+    await asked[0].answer({ subscription: lifetime(alsoCharged) });
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /cancel/i })).toBeNull();
+  });
+
+  it("says it doesn't know whether the plan ends when Stripe couldn't be asked", async () => {
+    render(<SubscriptionPage />);
+    await asked[0].answer({ subscription: plan("Monthly Plan", { cancelAtPeriodEnd: null }) });
+    expect(await screen.findByText(/couldn.t check with Stripe whether your subscription is set to end/)).toBeInTheDocument();
+  });
+
+  it("names the day the plan was told to end, and takes up the plan it shows", async () => {
+    render(<SubscriptionPage />);
+    const endsAt = Date.UTC(2027, 4, 20, 2) / 1000;
+    await asked[0].answer({ subscription: plan("Monthly Plan", { cancelAtPeriodEnd: true, endsAt }) });
+    expect(await screen.findByText(/ends on .*20.*2027/)).toBeInTheDocument();
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: /reactivate/i })));
+    const sent = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/reactivate-subscription");
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ subscriptionId: "sub_1" });
   });
 });

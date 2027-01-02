@@ -20,6 +20,9 @@ it.each([
   ["--customer="],
   ["--aply"],
   ["cus_1"],
+  ["--apply --apply"],
+  ["--max=5 --max=50"],
+  ["--customer=cus_1 --customer cus_2"],
 ])("refuses %s instead of changing more than was asked", (line) => {
   expect(() => reconcileArgs(line.split(" "))).toThrow();
 });

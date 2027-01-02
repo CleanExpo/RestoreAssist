@@ -6,9 +6,11 @@
  */
 const STRIPE_TWO_DECIMALS = ["ISK", "UGX"];
 
-/** Null for what isn't a currency code. */
+const CURRENCIES = new Set(Intl.supportedValuesOf("currency"));
+
+/** Null for what isn't a currency. */
 function decimalsOf(currency: string): number | null {
-  if (!/^[a-z]{3}$/i.test(currency)) return null;
+  if (typeof currency !== "string" || !CURRENCIES.has(currency.toUpperCase())) return null;
   if (STRIPE_TWO_DECIMALS.includes(currency.toUpperCase())) return 2;
   return (
     new Intl.NumberFormat("en-AU", { style: "currency", currency }).resolvedOptions()

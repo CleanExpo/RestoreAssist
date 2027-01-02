@@ -34,12 +34,17 @@ import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
 import { PaidPlanFeatureNotice } from "@/components/billing/PaidPlanFeatureNotice";
 
 interface Subscription {
-  id: string;
+  id: string | null;
   status: string;
   /** Null when Stripe has not given the date. */
   currentPeriodStart: number | null;
   currentPeriodEnd: number | null;
-  cancelAtPeriodEnd: boolean;
+  /** Null when Stripe couldn't be asked. */
+  cancelAtPeriodEnd: boolean | null;
+  /** The day it ends, when it was told to. Null when Stripe has not given it. */
+  endsAt?: number | null;
+  /** For lifetime access: the plan still being charged beside it, if any. Null when unknown. */
+  alsoCharged?: { id: string | null } | null;
   plan: {
     name: string;
     /** Null when the price isn't known. */
@@ -79,75 +84,69 @@ function SubscriptionPageContent() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadSucceeded, setLoadSucceeded] = useState(false);
   const [activeAddons, setActiveAddons] = useState<ActiveAddon[]>([]);
+  const [packsUnknown, setPacksUnknown] = useState(false);
 
   // Only the answer to the newest request is shown. An older one can come back
   // later, and says what was so before.
   const newestRequest = useRef(0);
-  /** The same for the packs, which are asked for on their own. */
-  const catalogsAsked = useRef(0);
-  const catalogShown = useRef(0);
-  const showCatalog = (request: number) => {
-    if (request < catalogShown.current) return false;
-    catalogShown.current = request;
-    return true;
+  /** The same for the packs and the profile, which are asked for on their own. */
+  const newestPacks = useRef(0);
+  const newestProfile = useRef(0);
+
+  // RA-1252: load user status for status-specific copy when Stripe sub is null
+  const fetchProfile = async () => {
+    const request = ++newestProfile.current;
+    try {
+      const response = await fetch("/api/user/profile");
+      const data = response.ok ? await response.json() : null;
+      if (!data?.profile || request !== newestProfile.current) return;
+      setUserStatus({
+        subscriptionStatus: data.profile.subscriptionStatus,
+        basePlanIncluded: data.profile.basePlanIncluded,
+        creditsRemaining: data.profile.creditsRemaining,
+        trialEndsAt: data.profile.trialEndsAt,
+        // RA-7714: the allowance of the plan this account is on.
+        // /api/user/profile resolves it with resolveBaseReportLimit from
+        // the effective plan, so Yearly Plan (70) and Lifetime (999)
+        // customers see their own number, not the catalogue 50. Not
+        // reportLimits.baseLimit: that is 0 for a lifetime customer
+        // stored as CANCELED or null. A non-positive value is never shown.
+        reportAllowance:
+          typeof data.profile.planReportAllowance === "number" &&
+          data.profile.planReportAllowance > 0
+            ? data.profile.planReportAllowance
+            : undefined,
+      });
+    } catch {
+      // The page stands without it.
+    }
+  };
+
+  // Same FeatureEntitlement source as requireAddon / Addons "Active" badge
+  const fetchPacks = async () => {
+    const request = ++newestPacks.current;
+    let packs: ActiveAddon[] | null = null;
+    try {
+      const response = await fetch("/api/addons/catalog");
+      const data = response.ok ? await response.json() : null;
+      if (Array.isArray(data?.addons) && Array.isArray(data.owned)) {
+        const owned = new Set<string>(data.owned);
+        packs = (data.addons as ActiveAddon[])
+          .filter((addon) => owned.has(addon.sku))
+          .map(({ sku, name, amount, currency, interval }) => ({ sku, name, amount, currency, interval }));
+      }
+    } catch {
+      // Not known, which is said below.
+    }
+    // An answer from before a refresh is never shown after it.
+    if (request !== newestPacks.current) return;
+    if (packs) setActiveAddons(packs);
+    setPacksUnknown(packs === null);
   };
 
   useEffect(() => {
     fetchSubscription();
-    // RA-1252: load user status for status-specific copy when Stripe sub is null
-    fetch("/api/user/profile")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.profile) {
-          setUserStatus({
-            subscriptionStatus: data.profile.subscriptionStatus,
-            basePlanIncluded: data.profile.basePlanIncluded,
-            creditsRemaining: data.profile.creditsRemaining,
-            trialEndsAt: data.profile.trialEndsAt,
-            // RA-7714: the allowance of the plan this account is on.
-            // /api/user/profile resolves it with resolveBaseReportLimit from
-            // the effective plan, so Yearly Plan (70) and Lifetime (999)
-            // customers see their own number, not the catalogue 50. Not
-            // reportLimits.baseLimit: that is 0 for a lifetime customer
-            // stored as CANCELED or null. A non-positive value is never shown.
-            reportAllowance:
-              typeof data.profile.planReportAllowance === "number" &&
-              data.profile.planReportAllowance > 0
-                ? data.profile.planReportAllowance
-                : undefined,
-          });
-        }
-      })
-      .catch(() => {});
-
-    // Same FeatureEntitlement source as requireAddon / Addons "Active" badge
-    const catalogRequest = ++catalogsAsked.current;
-    fetch("/api/addons/catalog")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!data?.addons || !Array.isArray(data.owned) || !showCatalog(catalogRequest)) return;
-        const owned = new Set<string>(data.owned);
-        setActiveAddons(
-          data.addons
-            .filter((a: { sku: string }) => owned.has(a.sku))
-            .map(
-              (a: {
-                sku: string;
-                name: string;
-                amount: number;
-                currency: string;
-                interval: "month" | "year";
-              }) => ({
-                sku: a.sku,
-                name: a.name,
-                amount: a.amount,
-                currency: a.currency,
-                interval: a.interval,
-              }),
-            ),
-        );
-      })
-      .catch(() => {});
+    fetchPacks();
   }, []);
 
   const fetchSubscription = async (forceRefresh = false) => {
@@ -155,6 +154,8 @@ function SubscriptionPageContent() {
     const overtaken = () => request !== newestRequest.current;
     if (forceRefresh) {
       setRefreshing(true);
+      // Packs asked for before this are older than what comes of it.
+      newestPacks.current += 1;
     }
     setLoadError(null);
 
@@ -162,47 +163,18 @@ function SubscriptionPageContent() {
       const url = forceRefresh
         ? "/api/subscription?refresh=true"
         : "/api/subscription";
-      const response = await fetch(url);
+      const response = await fetch(url).finally(() => {
+        // Asking can have brought the plan up to date, and the month's allowance
+        // goes by it. A refresh also syncs the packs from Stripe.
+        void fetchProfile();
+        if (forceRefresh) void fetchPacks();
+      });
       if (response.ok) {
         const data = await response.json();
         if (overtaken()) return;
         setSubscription(data.subscription ?? null);
         setLoadSucceeded(true);
         if (forceRefresh) {
-          // Refresh also syncs recurring add-on entitlements from Stripe —
-          // reload Active packs from the same FeatureEntitlement SSOT.
-          try {
-            const catalogRequest = ++catalogsAsked.current;
-            const catalogRes = await fetch("/api/addons/catalog");
-            if (catalogRes.ok) {
-              const catalog = await catalogRes.json();
-              if (catalog?.addons && Array.isArray(catalog.owned) && showCatalog(catalogRequest)) {
-                const owned = new Set<string>(catalog.owned);
-                setActiveAddons(
-                  catalog.addons
-                    .filter((a: { sku: string }) => owned.has(a.sku))
-                    .map(
-                      (a: {
-                        sku: string;
-                        name: string;
-                        amount: number;
-                        currency: string;
-                        interval: "month" | "year";
-                      }) => ({
-                        sku: a.sku,
-                        name: a.name,
-                        amount: a.amount,
-                        currency: a.currency,
-                        interval: a.interval,
-                      }),
-                    ),
-                );
-              }
-            }
-          } catch {
-            // non-fatal — base subscription refresh still succeeded
-          }
-          if (overtaken()) return;
           const granted = data.addonSync?.granted;
           if (data.refreshed === false) {
             toast.error(
@@ -299,11 +271,13 @@ function SubscriptionPageContent() {
     try {
       const response = await fetch("/api/reactivate-subscription", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subscriptionId: subscription?.id }),
       });
 
       if (response.ok) {
         toast.success("Subscription reactivated successfully");
-        subscriptionChanged();
+        subscriptionChanged("resumed");
         fetchSubscription();
       } else {
         const data = await response.json().catch(() => null);
@@ -330,6 +304,8 @@ function SubscriptionPageContent() {
   const formatPrice = (amount: number, currency: string) =>
     new Intl.NumberFormat("en-AU", { style: "currency", currency }).format(amount);
   const isLifetime = subscription?.plan.name === "Lifetime";
+  const chargedBeside = (isLifetime && subscription?.alsoCharged?.id) || null;
+  const endsAt = subscription?.endsAt ?? subscription?.currentPeriodEnd ?? null;
   /** What the plan costs, in whole units of its currency. Null when it isn't known. */
   const planPrice =
     subscription && subscription.plan.amount !== null
@@ -518,22 +494,33 @@ function SubscriptionPageContent() {
                         : subscription.currentPeriodEnd
                           ? `Current period ends ${formatDate(subscription.currentPeriodEnd)}`
                           : isLifetime
-                            ? "Nothing more to pay"
+                            ? chargedBeside
+                              ? "Your lifetime access is paid for. The plan you had before it is still being charged."
+                              : subscription.alsoCharged === null
+                                ? "We couldn't check with Stripe whether an earlier plan is still being charged. Press Refresh to check again."
+                                : "Nothing more to pay"
                             : "Your billing dates are on your invoices"}
                     </span>
                   </div>
+
+                  {subscription.cancelAtPeriodEnd === null && (
+                    <div className="flex items-center gap-2 text-sm text-yellow-800 dark:text-yellow-400">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>
+                        We couldn&apos;t check with Stripe whether your subscription is set to end.
+                        Press Refresh to check again.
+                      </span>
+                    </div>
+                  )}
 
                   {subscription.cancelAtPeriodEnd && (
                     <>
                       <div className="flex items-center gap-2 text-sm text-yellow-800 dark:text-yellow-400">
                         <AlertCircle className="w-4 h-4" />
                         <span>
-                          Subscription will cancel at the end of the current
-                          period. You keep full access until{" "}
-                          {subscription.currentPeriodEnd
-                            ? formatDate(subscription.currentPeriodEnd)
-                            : "then"}
-                          .
+                          {endsAt
+                            ? `Your subscription ends on ${formatDate(endsAt)}. You keep full access until then.`
+                            : "Your subscription ends at the end of this billing period. You keep full access until then."}
                         </span>
                       </div>
                       {/* RA-1250: surface data export before lock-out */}
@@ -576,13 +563,13 @@ function SubscriptionPageContent() {
                       ? "Reactivating..."
                       : "Reactivate Subscription"}
                   </button>
-                ) : (
+                ) : isLifetime && !chargedBeside ? null : (
                   <button
                     onClick={handleCancelSubscription}
                     disabled={canceling}
                     className="w-full px-4 py-3 bg-gradient-to-r from-red-500 to-rose-500 rounded-lg font-medium hover:shadow-lg hover:shadow-red-500/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {canceling ? "Cancelling..." : "Cancel Subscription"}
+                    {canceling ? "Cancelling..." : chargedBeside ? "Cancel the earlier plan" : "Cancel Subscription"}
                   </button>
                 )}
 
@@ -669,7 +656,12 @@ function SubscriptionPageContent() {
                   Manage packs
                 </Link>
               </div>
-              {activeAddons.length === 0 ? (
+              {packsUnknown && (
+                <p className="mb-3 text-sm text-brand-slate dark:text-slate-400">
+                  We couldn&apos;t load your add-on packs. Press Refresh to try again.
+                </p>
+              )}
+              {packsUnknown && activeAddons.length === 0 ? null : activeAddons.length === 0 ? (
                 <p className="text-sm text-brand-slate dark:text-slate-400">
                   No add-on packs active yet.{" "}
                   <Link
@@ -919,6 +911,7 @@ function SubscriptionPageContent() {
         <CancelSubscriptionDialog
           open={showCancelDialog}
           onOpenChange={setShowCancelDialog}
+          subscriptionId={chargedBeside ?? subscription?.id ?? null}
           onCancelled={() => {
             subscriptionChanged();
             fetchSubscription();

@@ -1,10 +1,14 @@
 import type Stripe from "stripe";
 import { describe, expect, it, vi } from "vitest";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import { AccountChanged, billingPeriod, periodOf, untilAccountHolds } from "../billing-period";
-import { isAddonSubscription, isLiveBaseSubscription, unreadProducts } from "../live-base-subscription";
+import { AccountChanged, billingPeriod, periodOf, renews, stopsOn, untilAccountHolds } from "../billing-period";
+import { withProducts } from "../customer-subscriptions";
+import { hasLifetime } from "../lifetime";
+import { isAddonSubscription, isLiveBaseSubscription, planNameFromStripe, unreadProducts } from "../live-base-subscription";
 import { firstOfNextMonth } from "../monthly-reset";
 import { amountFromStripe, amountInWords } from "../stripe-amount";
+
+vi.mock("@/lib/stripe", () => ({ stripe: {} }));
 
 const START = 1_900_000_000;
 const END = START + 30 * 86_400;
@@ -73,7 +77,69 @@ describe("the dates a plan is billed for", () => {
   });
 });
 
+describe("a plan that was told to stop", () => {
+  it.each([
+    ["at the end of its period", { cancel_at_period_end: true }, END, null],
+    ["on a day within its period", { cancel_at: END - 9 }, END - 9, null],
+    ["on a day after its period", { cancel_at: END + 9 }, END, END],
+    ["not at all", {}, END, END],
+  ])("%s", (_what, told, ends, next) => {
+    const asked = sub([plan()], told);
+    expect(billingPeriod(asked, "sub_1")).toMatchObject({
+      subscriptionEndsAt: date(ends),
+      nextBillingDate: next && date(next),
+    });
+    expect(renews(asked)).toBe(next !== null);
+  });
+
+  it("says the day where Stripe gives one", () => {
+    expect(stopsOn(sub([plan()]))).toBeNull();
+    expect(stopsOn(sub([plan()], { cancel_at: END - 9 }))).toEqual(date(END - 9));
+    expect(stopsOn(sub([plan({})], { cancel_at_period_end: true }))).toBeUndefined();
+  });
+});
+
+describe("what a plan is called", () => {
+  const priced = (interval: string | null, product: unknown) =>
+    sub([{ price: { id: "price_any", product, ...(interval ? { recurring: { interval } } : {}) } }]);
+
+  it("is the plan's own name, which the allowance goes by, not the product's", () => {
+    expect(planNameFromStripe(priced("year", { name: "Annual Premium" }))).toBe("Yearly Plan");
+    expect(planNameFromStripe(priced("month", { name: "Basic" }))).toBe("Monthly Plan");
+    expect(planNameFromStripe(priced(null, { name: "Basic" }))).toBe("Basic");
+  });
+});
+
+it("lifetime access is known by its flag, or by the plan's name while it is active", () => {
+  expect(hasLifetime({ lifetimeAccess: true })).toBe(true);
+  expect(hasLifetime({ subscriptionStatus: "ACTIVE", subscriptionPlan: "Lifetime" })).toBe(true);
+  expect(hasLifetime({ subscriptionStatus: "CANCELED", subscriptionPlan: "Lifetime" })).toBe(false);
+  expect(hasLifetime({ subscriptionStatus: "ACTIVE", subscriptionPlan: "Yearly Plan" })).toBe(false);
+});
+
+describe("reading the products", () => {
+  const byId = { price: { id: "price_any", product: "prod_1" } };
+  const client = (retrieve: () => Promise<unknown>) => ({ products: { retrieve } }) as unknown as Pick<Stripe, "products">;
+
+  it("passes over a line that has no price", async () => {
+    const read = await withProducts(sub([{ price: null }, byId]), client(async () => ({ id: "prod_1", metadata: {} })));
+    expect(read.items.data[1].price.product).toMatchObject({ id: "prod_1" });
+  });
+
+  it("a product that isn't there is not told as a subscription that isn't", async () => {
+    const gone = Object.assign(new Error("No such product"), { code: "resource_missing" });
+    const failed = await withProducts(sub([byId]), client(async () => Promise.reject(gone))).catch((e: unknown) => e);
+    expect(failed).toBeInstanceOf(Error);
+    expect(failed).not.toHaveProperty("code");
+  });
+});
+
 describe("what counts as the plan", () => {
+  it("the catalogue's plan does, whatever type is written on it", () => {
+    expect(isLiveBaseSubscription(sub([plan()], { metadata: { type: "base_plan" } }))).toBe(true);
+    expect(isAddonSubscription(sub([{ price: { id: "price_any" } }], { metadata: { type: "base_plan" } }))).toBe(true);
+  });
+
   it.each([
     ["its type", sub([plan()], { metadata: { type: "technician_seats_addon" } })],
     ["only its SKU", sub([plan()], { metadata: { sku: "TECHNICIAN_SEATS" } })],
@@ -145,6 +211,8 @@ it.each([
   [99.5, "aud"],
   [9900, ""],
   [9900, "dollars"],
+  [9900, "ZZZ"],
+  [9900, ["aud"] as unknown as string],
 ])("%s of %j is no amount", (units, currency) => {
   expect(amountFromStripe(units, currency)).toBeNull();
   expect(amountInWords(units, currency)).toBeNull();

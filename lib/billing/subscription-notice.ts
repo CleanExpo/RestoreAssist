@@ -19,7 +19,9 @@
 import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
 import { getAppUrl } from "@/lib/app-url";
-import { resendOwedEmails } from "@/lib/billing/owed-email";
+import { ALREADY_SENT, resendOwedEmails } from "@/lib/billing/owed-email";
+import { readSubscription } from "@/lib/billing/customer-subscriptions";
+import { hasLifetime } from "@/lib/billing/lifetime";
 import { amountInWords } from "@/lib/billing/stripe-amount";
 import {
   isAddonSubscription,
@@ -51,6 +53,7 @@ const HOLDER_FIELDS = {
   stripeCustomerId: true,
   subscriptionPlan: true,
   subscriptionEndsAt: true,
+  subscriptionStatus: true,
   lifetimeAccess: true,
 } as const;
 
@@ -86,7 +89,7 @@ async function holderOfFailedPlan(invoice: Stripe.Invoice, subscriptionId: strin
       select: HOLDER_FIELDS,
     });
     // Nobody holds it: an add-on or an unknown subscription.
-    if (!holder || holder.lifetimeAccess) return null;
+    if (!holder || hasLifetime(holder)) return null;
     // RA-8708: the one holder rule (lib/billing/live-base-subscription.ts).
     if (!isProvenHolder(holder, { id: subscriptionId, metadata })) {
       reportError(
@@ -120,14 +123,16 @@ export async function tellHolderPaymentFailed(
   failed: Stripe.Invoice,
   subscriptionId: string,
 ): Promise<void> {
-  const holder = await holderOfFailedPlan(failed, subscriptionId);
-  if (!holder) return;
+  if (!(await holderOfFailedPlan(failed, subscriptionId))) return;
   const invoice = failed.id ? await stripe.invoices.retrieve(failed.id) : failed;
   if (invoice.status === "paid" || invoice.status === "void") return;
+  // Who is told, and where, is read after Stripe answered, not before.
+  const holder = await holderOfFailedPlan(failed, subscriptionId);
+  if (!holder) return;
   const context = { invoiceId: invoice.id, subscriptionId };
   try {
     const currency = (invoice.currency ?? "aud").toUpperCase();
-    const amount = amountInWords(invoice.amount_due, currency);
+    const amount = amountInWords(invoice.amount_remaining, currency);
     if (amount === null) throw new Error("Stripe gave no readable amount for the failed payment");
 
     await deliver(
@@ -223,7 +228,7 @@ export async function queueEndedNotice(
     where: { id: userId },
     select: HOLDER_FIELDS,
   });
-  if (!holder || holder.lifetimeAccess) return;
+  if (!holder || hasLifetime(holder)) return;
   if (!isProvenHolder(holder, subscription)) return;
   await queueEmailDelivery(
     { ...endedMessage(holder.id, subscription.id), recipient: holder.email },
@@ -255,11 +260,11 @@ async function endedNoticeOwed(
 ) {
   const holder = await prisma.user.findUnique({
     where: { id: userId },
-    select: { ...HOLDER_FIELDS, subscriptionStatus: true },
+    select: HOLDER_FIELDS,
   });
   const no = (reason: NotOwed) => ({ owed: false as const, reason });
   if (!holder) return no("no such account");
-  if (holder.lifetimeAccess) return no("the account has lifetime access");
+  if (hasLifetime(holder)) return no("the account has lifetime access");
   if (!isProvenHolder(holder, subscription, recordedHolderId)) {
     return no("the account is not proven to hold this subscription");
   }
@@ -274,7 +279,7 @@ async function endedNoticeOwed(
   };
 }
 
-/** Sends the email and writes the in-app notice, each once. */
+/** Sends the email and writes the in-app notice, each once. Says whether it found it sent. */
 async function sendEndedNotice(
   subscriptionId: string,
   { holder, endedOn }: Extract<
@@ -282,8 +287,8 @@ async function sendEndedNotice(
     { owed: true }
   >,
   stage: string,
-): Promise<void> {
-  await deliver({ stage, subscriptionId, userId: holder.id }, () =>
+): Promise<{ replayed: boolean }> {
+  const delivery = await deliver({ stage, subscriptionId, userId: holder.id }, () =>
     deliverEmailOnce({
       ...endedMessage(holder.id, subscriptionId),
       recipient: holder.email,
@@ -303,6 +308,7 @@ async function sendEndedNotice(
     endedOn,
     `subscription-ended-${subscriptionId}`,
   );
+  return { replayed: delivery?.replayed ?? false };
 }
 
 /**
@@ -355,8 +361,7 @@ export function resendUnsentEndedNotices(): Promise<number> {
     // A subscription Stripe no longer knows still has its id, which is all
     // the holder rule needs for the account that holds it.
     let goneFromStripe = false;
-    const subscription: EndedSubscription = await stripe.subscriptions
-      .retrieve(subscriptionId)
+    const subscription: EndedSubscription = await readSubscription(subscriptionId)
       .catch((err: unknown) => {
         if ((err as { code?: string } | null)?.code === "resource_missing") {
           goneFromStripe = true;
@@ -399,8 +404,8 @@ export function resendUnsentEndedNotices(): Promise<number> {
     if (!notice?.owed) {
       return notice?.reason ?? "no account holds or is named by the subscription";
     }
-    await sendEndedNotice(subscriptionId, notice, stage);
-    return null;
+    const { replayed } = await sendEndedNotice(subscriptionId, notice, stage);
+    return replayed ? ALREADY_SENT : null;
   });
 }
 
@@ -432,13 +437,14 @@ async function accountTheRowWasFor(
 }
 
 /** Waits for the send. A failure is reported and does not stop the notice. */
-async function deliver(
+async function deliver<T>(
   context: { stage: string; [key: string]: unknown },
-  send: () => Promise<unknown>,
-): Promise<void> {
+  send: () => Promise<T>,
+): Promise<T | null> {
   try {
-    await send();
+    return await send();
   } catch (error) {
     reportError(error, context);
+    return null;
   }
 }

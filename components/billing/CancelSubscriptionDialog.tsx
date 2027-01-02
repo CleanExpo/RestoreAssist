@@ -18,6 +18,8 @@ import { Loader2 } from "lucide-react";
 import toast from "react-hot-toast";
 
 interface Props {
+  /** The plan the page shows, so that another one is never cancelled for it. */
+  subscriptionId: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCancelled: () => void;
@@ -50,6 +52,7 @@ const REASONS: { value: Reason; label: string }[] = [
  * RA-1243.
  */
 export function CancelSubscriptionDialog({
+  subscriptionId,
   open,
   onOpenChange,
   onCancelled,
@@ -68,7 +71,7 @@ export function CancelSubscriptionDialog({
       const res = await fetch("/api/cancel-subscription", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason, comment: comment.trim() || undefined }),
+        body: JSON.stringify({ reason, comment: comment.trim() || undefined, subscriptionId }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));

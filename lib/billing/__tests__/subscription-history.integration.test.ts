@@ -182,10 +182,12 @@ describe.skipIf(!HAS_DB)("an account's subscription history", () => {
     await endBasePlan({ userId: who.id, subscription: sub, cause: "refund" });
     const stamped = async () =>
       (await prisma.user.findUniqueOrThrow({ where: { id: who.id }, select: { subscriptionEndsAt: true } })).subscriptionEndsAt;
-    const first = await stamped();
-    await handleSubscriptionDeleted(event("customer.subscription.deleted", { ...sub, status: "canceled", ended_at: unix(0) }));
+    expect(await stamped()).toBeInstanceOf(Date);
+    const ended = unix(0);
+    await handleSubscriptionDeleted(event("customer.subscription.deleted", { ...sub, status: "canceled", ended_at: ended }));
     expect(await changes(who)).toEqual(["ended"]);
-    expect(await stamped()).toEqual(first);
+    // To the second Stripe says, which is the better word for it.
+    expect(await stamped()).toEqual(new Date(ended * 1000));
   });
 
   it("keeps the end of the last one, when the next took its place before Stripe said so", async () => {

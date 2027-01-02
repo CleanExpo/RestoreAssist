@@ -21,6 +21,9 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { isStillBilled, mayChangePlan, planToChange } from "@/lib/billing/customer-subscriptions";
+import { LIFETIME_CREDITS, LIFETIME_PLAN } from "@/lib/billing/lifetime";
+import { reportError } from "@/lib/observability";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import type Stripe from "stripe";
 
@@ -46,18 +49,45 @@ export async function fulfillLifetimeFromSession(
   const customerId =
     typeof session.customer === "string" ? session.customer : (session.customer?.id ?? null);
 
-  await prisma.user.update({
+  const account = await prisma.user.update({
     where: { id: userId },
+    select: { subscriptionId: true, stripeCustomerId: true },
     data: {
       lifetimeAccess: true,
       subscriptionStatus: "ACTIVE",
-      subscriptionPlan: "Lifetime",
-      creditsRemaining: 999999,
+      subscriptionPlan: LIFETIME_PLAN,
+      creditsRemaining: LIFETIME_CREDITS,
       ...(customerId ? { stripeCustomerId: customerId } : {}),
     },
   });
+  await reportPlanStillCharged(userId, account);
 
   return { applied: true };
+}
+
+/**
+ * A plan from before the purchase goes on being charged until it is cancelled.
+ * The subscription page says so and can cancel it; this tells us, so that
+ * nobody has to find it on a card statement. Never fails the purchase.
+ */
+async function reportPlanStillCharged(
+  userId: string,
+  account: { subscriptionId: string | null; stripeCustomerId: string | null },
+): Promise<void> {
+  const customerId = account?.stripeCustomerId;
+  if (!customerId) return;
+  const context = { stage: "lifetime:other-plan", userId };
+  try {
+    const { plan } = await planToChange({ id: userId, subscriptionId: account.subscriptionId }, customerId);
+    if (plan && isStillBilled(plan) && mayChangePlan(plan, userId, customerId)) {
+      reportError(
+        new Error("Lifetime access was bought while a plan is still being charged: check whether to cancel it"),
+        { ...context, subscriptionId: plan.id },
+      );
+    }
+  } catch (error) {
+    reportError(error, context);
+  }
 }
 
 /**

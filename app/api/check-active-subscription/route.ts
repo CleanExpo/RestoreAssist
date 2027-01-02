@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { AccountChanged } from "@/lib/billing/billing-period";
-import { LIFETIME_CREDITS, findPlan } from "@/lib/billing/find-plan";
+import { findPlan } from "@/lib/billing/find-plan";
+import { LIFETIME_CREDITS } from "@/lib/billing/lifetime";
 
 const active = (plan: string, creditsRemaining: number | null) =>
   NextResponse.json({
